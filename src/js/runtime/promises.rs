@@ -87,6 +87,7 @@ enum Job {
 #[derive(Default)]
 pub(super) struct Host {
     queue: VecDeque<Job>,
+    unhandled: Vec<(ObjectId, Value)>,
     running: bool,
 }
 
@@ -190,6 +191,10 @@ impl Job {
 
 impl Host {
     pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
+        for (id, reason) in &self.unhandled {
+            mark.object(*id);
+            mark.value(reason);
+        }
         for job in &self.queue {
             job.trace(mark);
         }
@@ -437,6 +442,9 @@ impl Realm {
             return;
         };
         let reactions = mem::take(reactions);
+        if rejected && reactions.is_empty() && self.dom.is_some() {
+            self.promises.unhandled.push((promise, value.clone()));
+        }
         *state = State::Settled {
             rejected,
             value: value.clone(),
@@ -484,6 +492,7 @@ impl Realm {
     }
 
     fn add_reaction(&mut self, promise: ObjectId, reaction: Reaction) -> RuntimeResult<()> {
+        self.promises.unhandled.retain(|(id, _)| *id != promise);
         self.allocate()?;
         let ObjectKind::Promise(state) = &mut self.objects[promise.0].kind else {
             unreachable!()
@@ -504,8 +513,13 @@ impl Realm {
     }
 
     pub(super) fn discard_microtasks(&mut self) {
+        #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64", not(miri)))]
+        {
+            self.numeric_kernel = None;
+        }
         self.reset_mutation_observer_notification();
         self.promises.queue.clear();
+        self.promises.unhandled.clear();
         self.weak_refs.discard_jobs();
     }
 
@@ -535,6 +549,23 @@ impl Realm {
                     self.cap_task_budget();
                 }
                 self.charge(1).and_then(|()| self.run_job(job))
+            } else if self
+                .dom
+                .as_ref()
+                .is_some_and(|d| d.platform_events_pending())
+            {
+                self.charge(1).and_then(|()| self.flush_platform_events())
+            } else if let Some((promise, reason)) = self.promises.unhandled.pop() {
+                self.charge(1).map(|()| {
+                    self.fire_event(
+                        ObjectId::GLOBAL,
+                        "unhandledrejection",
+                        false,
+                        None,
+                        &[("promise", Value::Object(promise)), ("reason", reason)],
+                        true,
+                    );
+                })
             } else if let Some(id) = self.weak_refs.pending.pop_front() {
                 self.charge(1)
                     .and_then(|()| self.run_finalization_cleanup(id))
@@ -552,6 +583,10 @@ impl Realm {
             }
         }
         self.promises.running = false;
+        #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64", not(miri)))]
+        {
+            self.numeric_kernel = None;
+        }
         self.weak_refs.clear_kept();
         self.maybe_collect();
         errors

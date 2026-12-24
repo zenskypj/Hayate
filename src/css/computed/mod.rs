@@ -1,6 +1,7 @@
 pub(super) mod alignment;
 mod animation;
 pub(super) mod aspect;
+mod attributes;
 pub use aspect::AspectRatio;
 mod background;
 pub(super) mod borders;
@@ -12,6 +13,13 @@ pub(super) mod contain;
 pub(super) mod decorations;
 pub(crate) use decorations::{Decoration, LineStyle};
 mod filter;
+pub use filter::InkShadow;
+mod gradient;
+mod shapes;
+mod motion_path;
+pub(crate) use shapes::{ClipPath, ClipShape};
+pub(crate) use gradient::{PaintStop, mix as mix_colors};
+pub use gradient::{GradientShape, LinearGradient, RadialSize};
 pub(super) mod flex;
 pub(super) mod font;
 pub(super) mod grid;
@@ -20,13 +28,16 @@ mod markers;
 mod math_serialization;
 pub(crate) use filter::ColorFilter;
 mod paint_image;
+mod playback;
 mod query;
 mod registration;
 pub(super) use query::QueryStyle;
 mod rollback;
 pub(crate) use registration::Registration;
 mod serialized;
+mod svg;
 mod text;
+pub(crate) use svg::ATTRIBUTES as SVG_ATTRIBUTES;
 pub(super) mod typography;
 pub(crate) use serialized::{STYLE_NAMES, css_px};
 use text::{TabSize, TextIndent};
@@ -34,22 +45,20 @@ use values::color_space::{self, FloatColor};
 pub(super) use values::{is_named_color, specified_opacity};
 mod values;
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::{rc::Rc, sync::Arc};
 
 use super::{
     Cascade, Component, Token, Viewport,
-    cascade::{Entry, Rollback},
+    cascade::{Entry, Rollback, SharedStyle},
 };
 use crate::html::{Document, NodeId, forms::FormState};
 
 pub use grid::{GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Track, TrackBreadth};
 pub(crate) use grid::{GridRepeat, MAX_TRACKS};
+pub(crate) use playback::MotionEvent;
 pub(crate) use paint_image::{PaintImage, PaintSize, Repeat};
-pub use values::{BoxShadow, Color, Length, LinearGradient, ObjectFit, Size, TransformOp};
+pub use values::{BoxShadow, Color, Length, ObjectFit, Outline, Size, TransformOp};
 use values::{
     box_shadow as box_shadow_value, color, corner_radius, deferred_size, ident, length, non_space,
     number, opacity, radius, size, transform_ops, transform_origin,
@@ -73,6 +82,7 @@ pub(crate) fn svg_intrinsic_length(
         size(
             value,
             Units {
+                zoom: 1.0,
                 length_percentage: true,
                 font,
                 root,
@@ -261,6 +271,7 @@ pub(super) fn media_length(value: &Component, viewport: Viewport) -> Option<f64>
 impl Units {
     pub(super) fn media(viewport: Viewport) -> Self {
         Self {
+            zoom: 1.0,
             length_percentage: false,
             font: 16.0,
             root: 16.0,
@@ -284,13 +295,13 @@ impl LineHeight {
 pub struct Font {
     #[serde(default)]
     pub(crate) web_context: Option<u64>,
-    pub family: String,
+    pub family: super::Name,
     pub size: f64,
     pub weight: i32,
     pub italic: bool,
-    pub(crate) language: Option<String>,
+    pub(crate) language: Option<super::Name>,
     #[serde(default)]
-    pub(crate) features: String,
+    pub(crate) features: super::Name,
     #[serde(default)]
     pub letter_spacing: f64,
     #[serde(default)]
@@ -315,12 +326,6 @@ pub struct Border {
     pub width: Length,
     pub style: BorderStyle,
     pub color: Option<Color>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ClipPath {
-    Inset([Length; 4]),
-    Rect([Option<Length>; 4]),
 }
 
 impl Default for Border {
@@ -420,7 +425,7 @@ impl CustomProperties {
     }
 
     fn keys(&self) -> impl Iterator<Item = &String> {
-        let mut visible = HashMap::new();
+        let mut visible = HashMap::default();
         let mut current = Some(self);
         while let Some(layer) = current {
             for (key, value) in &layer.local {
@@ -460,6 +465,7 @@ pub struct ComputedStyle {
     pub(crate) scrollbar_width: ScrollbarWidth,
     pub(crate) isolate: bool,
     animation: animation::Animation,
+    more_animations: animation::Others,
     pub(crate) paint_animation: Option<Arc<PaintAnimation>>,
     transition: transition::Transitions,
     pub radius: [[Length; 2]; 4],
@@ -557,12 +563,56 @@ pub struct ComputedStyle {
     pub overflow_y: Overflow,
     pub(crate) overflow_clip_margin: (BackgroundBox, f64),
     pub clip_rect: Option<[Option<Length>; 4]>,
-    pub(crate) clip_path: Option<ClipPath>,
+    pub(crate) clip_path: Option<Arc<ClipPath>>,
+    pub(crate) text_shadows: Option<Arc<Vec<InkShadow>>>,
+    pub(crate) backdrop_filters: Vec<ColorFilter>,
+    pub(crate) transform_origin_z: f64,
+    pub(crate) perspective_origin: [Length; 2],
+    offset_path: Option<Arc<motion_path::OffsetPath>>,
+    offset_distance: Length,
+    offset_rotate: motion_path::OffsetRotate,
+    pub(crate) float_shape: Option<Arc<shapes::FloatShape>>,
+    pub(crate) shape_margin: Length,
+    pub(crate) zoom: Zoom,
     pub visible: bool,
     pub(crate) content: Option<String>,
     pub(crate) pointer_events: bool,
     custom: Rc<CustomProperties>,
     typography: typography::Properties,
+}
+
+/// The `zoom` of an element, multiplied with those of its ancestors, and the
+/// part of that which root-relative units already include.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Zoom {
+    pub own: f64,
+    pub total: f64,
+    root: f64,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self {
+            own: 1.0,
+            total: 1.0,
+            root: 1.0,
+        }
+    }
+}
+
+fn zoom_factor(value: &[Component]) -> Option<f64> {
+    let values = non_space(value);
+    let [value] = values.as_slice() else {
+        return None;
+    };
+    match value {
+        Component::Token(Token::Percentage(share)) => Some(share.value / 100.0),
+        Component::Token(Token::Ident(word)) if word.eq_ignore_ascii_case("normal") => Some(1.0),
+        _ => number(value),
+    }
+    .filter(|factor| factor.is_finite() && *factor >= 0.0)
+    // Zero means no zoom, for compatibility.
+    .map(|factor| if factor == 0.0 { 1.0 } else { factor })
 }
 
 impl Default for ComputedStyle {
@@ -576,14 +626,14 @@ impl Default for ComputedStyle {
             font_size_basis: FontSizeBasis::Keyword(3),
             font: Font {
                 web_context: None,
-                family: "serif".to_string(),
+                family: "serif".into(),
                 size: 16.0,
                 weight: 400,
                 italic: false,
                 language: None,
                 letter_spacing: 0.0,
                 word_spacing: 0.0,
-                features: String::new(),
+                features: super::Name::default(),
             },
             color: Color::BLACK,
             svg_fill: None,
@@ -601,6 +651,7 @@ impl Default for ComputedStyle {
             scrollbar_width: ScrollbarWidth::Auto,
             isolate: false,
             animation: animation::Animation::default(),
+            more_animations: None,
             paint_animation: None,
             transition: transition::Transitions::default(),
             radius: [[Length::ZERO; 2]; 4],
@@ -699,6 +750,19 @@ impl Default for ComputedStyle {
             overflow_clip_margin: (BackgroundBox::Padding, 0.),
             clip_rect: None,
             clip_path: None,
+            text_shadows: None,
+            backdrop_filters: Vec::new(),
+            transform_origin_z: 0.0,
+            perspective_origin: [Length::percent(0.5); 2],
+            offset_path: None,
+            offset_distance: Length::ZERO,
+            offset_rotate: motion_path::OffsetRotate {
+                auto: true,
+                degrees: 0.0,
+            },
+            float_shape: None,
+            shape_margin: Length::ZERO,
+            zoom: Zoom::default(),
             visible: true,
             content: None,
             pointer_events: true,
@@ -728,15 +792,23 @@ impl Cascade {
         shadow: &Cascade,
         document: &Document,
         node: NodeId,
-        parent: &ComputedStyle,
+        parent: &Rc<ComputedStyle>,
         root_font: f64,
         viewport: Viewport,
         forms: Option<&FormState>,
     ) -> Rc<ComputedStyle> {
         let entries = self.with_host_rules(shadow, document, node, forms);
-        let style =
-            self.compute_entries(entries, document, node, parent, root_font, viewport, None);
-        let result = self.sample_transitions(node, Rc::new(style));
+        let style = self.share_entries(
+            entries,
+            shadow.serial,
+            document,
+            node,
+            parent,
+            root_font,
+            viewport,
+            None,
+        );
+        let result = self.sample_transitions(node, style);
         for scope in [self, shadow] {
             scope.record_query_style(document, node, &result, parent, root_font, viewport);
         }
@@ -752,34 +824,78 @@ impl Cascade {
         viewport: Viewport,
         forms: Option<&FormState>,
     ) -> Rc<ComputedStyle> {
-        let finish = |style| {
-            let style = self.sample_transitions(node, style);
-            self.record_query_style(document, node, &style, parent, root_font, viewport);
-            style
-        };
-        let entries = self.ordered(document, node, forms);
-        if !self.share_styles {
-            return finish(Rc::new(self.compute_entries(
-                entries, document, node, parent, root_font, viewport, None,
-            )));
-        }
-        let (signature, signature_high) = style_signature(document, node, &entries);
-        let key = (Rc::as_ptr(parent) as usize, signature, signature_high);
-        if let Some(shared) = self.style_cache.borrow().get(&key) {
-            return finish(Rc::clone(shared));
-        }
-        let computed = Rc::new(
-            self.compute_entries(entries, document, node, parent, root_font, viewport, None),
-        );
-        let mut cache = self.style_cache.borrow_mut();
-        if cache.len() < 8192 {
-            cache.insert(key, Rc::clone(&computed));
-        }
-        drop(cache);
-        finish(computed)
+        let target = self.computed_target(document, node, parent, root_font, viewport, forms);
+        let style = self.sample_transitions(node, target);
+        self.record_query_style(document, node, &style, parent, root_font, viewport);
+        style
     }
 
-    fn sample_transitions(&self, node: NodeId, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+    /// The style before transitions.
+    pub(crate) fn computed_target(
+        &self,
+        document: &Document,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        root_font: f64,
+        viewport: Viewport,
+        forms: Option<&FormState>,
+    ) -> Rc<ComputedStyle> {
+        let entries = self.ordered(document, node, forms);
+        self.share_entries(entries, 0, document, node, parent, root_font, viewport, None)
+    }
+
+    fn share_entries(
+        &self,
+        entries: Vec<Entry<'_>>,
+        host: u64,
+        document: &Document,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        root_font: f64,
+        viewport: Viewport,
+        pseudo: Option<super::PseudoElement>,
+    ) -> Rc<ComputedStyle> {
+        if !self.share_styles {
+            return Rc::new(self.compute_entries(
+                entries, document, node, parent, root_font, viewport, pseudo,
+            ));
+        }
+        let (signature, signature_high) = style_signature(document, node, &entries, host, pseudo);
+        let key = (
+            Rc::as_ptr(parent) as usize,
+            root_font.to_bits(),
+            signature,
+            signature_high,
+        );
+        let pass = self.style_pass.get();
+        let shared = self.style_cache.borrow_mut().get_mut(&key).map(|shared| {
+            shared.pass = pass;
+            Rc::clone(&shared.style)
+        });
+        if let Some(shared) = shared {
+            return shared;
+        }
+        self.unshared.set(false);
+        let computed = Rc::new(self.compute_entries(
+            entries, document, node, parent, root_font, viewport, pseudo,
+        ));
+        let mut cache = self.style_cache.borrow_mut();
+        if cache.len() < 8192 && !self.unshared.get() {
+            let moving = computed.animated_by(&self.keyframes);
+            cache.insert(
+                key,
+                SharedStyle {
+                    style: Rc::clone(&computed),
+                    _parent: Rc::clone(parent),
+                    pass,
+                    moving,
+                },
+            );
+        }
+        computed
+    }
+
+    pub(crate) fn sample_transitions(&self, node: NodeId, style: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
         let Some(transitions) = &self.transitions else {
             return style;
         };
@@ -820,15 +936,20 @@ impl Cascade {
         &self,
         document: &Document,
         node: NodeId,
-        parent: &ComputedStyle,
+        parent: &Rc<ComputedStyle>,
         root_font: f64,
         viewport: Viewport,
         forms: &FormState,
         pseudo: super::PseudoElement,
-    ) -> Option<ComputedStyle> {
+    ) -> Option<Rc<ComputedStyle>> {
         let entries = self.ordered_for(document, node, Some(forms), Some(pseudo));
         let placeholder = pseudo == super::PseudoElement::Placeholder;
-        let marker = pseudo == super::PseudoElement::Marker;
+        let marker = matches!(
+            pseudo,
+            super::PseudoElement::Marker
+                | super::PseudoElement::Backdrop
+                | super::PseudoElement::FileSelectorButton
+        );
         if entries.is_empty()
             || !placeholder
                 && !marker
@@ -838,8 +959,9 @@ impl Cascade {
         {
             return None;
         }
-        let result = self.compute_entries(
+        let result = self.share_entries(
             entries,
+            0,
             document,
             node,
             parent,
@@ -870,14 +992,47 @@ impl Cascade {
             pseudo.is_some(),
             parent.writing_mode != WritingMode::HorizontalTb,
         );
+        // Every other length depends on the zoom.
+        let zoom = entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.declaration.name == "zoom")
+            .find_map(|entry| {
+                let word = non_space(&entry.declaration.value);
+                match word.as_slice() {
+                    [word] if ident(word).is_some_and(|w| w.eq_ignore_ascii_case("inherit")) => {
+                        Some(parent.zoom.own)
+                    }
+                    [word] if matches!(ident(word), Some("initial" | "unset")) => Some(1.0),
+                    _ => zoom_factor(&entry.declaration.value),
+                }
+            })
+            .unwrap_or(1.0);
+        let zoom = Zoom {
+            own: zoom,
+            total: parent.zoom.total * zoom,
+            root: if is_root { zoom } else { parent.zoom.root },
+        };
+        result.zoom = zoom;
+        if zoom.own != 1.0 {
+            // Inherited lengths follow the zoom too.
+            result.font.size *= zoom.own;
+            result.font.letter_spacing *= zoom.own;
+            result.font.word_spacing *= zoom.own;
+            if let LineHeight::Pixels(height) = &mut result.line_height {
+                *height *= zoom.own;
+            }
+        }
         let preliminary = Units {
+            zoom: zoom.total,
             length_percentage: true,
             font: parent.font.size,
-            root: if is_root { 16. } else { root_font },
+            root: if is_root { 16. } else { root_font } * zoom.total / zoom.root,
             container,
             viewport,
         };
         result.custom = self.custom_properties(
+            node,
             &entries,
             parent,
             document,
@@ -897,15 +1052,32 @@ impl Cascade {
                     {
                         let mut remaining = 8192;
                         std::borrow::Cow::Owned(
-                            substitute(declaration, custom, &mut HashSet::new(), &mut remaining, 0)
-                                .unwrap_or_else(|| {
-                                    vec![Component::Token(Token::Ident("unset".to_owned()))]
-                                }),
+                            substitute(
+                                declaration,
+                                custom,
+                                &mut HashSet::default(),
+                                &mut remaining,
+                                0,
+                            )
+                            .unwrap_or_else(|| {
+                                vec![Component::Token(Token::Ident("unset".to_owned()))]
+                            }),
                         )
                     } else {
                         std::borrow::Cow::Borrowed(declaration.as_slice())
                     };
+                    if attributes::used_in(&value) {
+                        self.unshared.set(true);
+                        value = std::borrow::Cow::Owned(
+                            attributes::substitute(&value, document.node(node), preliminary, 0)
+                                .unwrap_or_else(|| {
+                                    vec![Component::Token(Token::Ident("unset".to_owned()))]
+                                }),
+                        );
+                    }
                     if has_sibling_function(&value) {
+                        self.unshared.set(true);
+                        self.positional.set(true);
                         let (before, after) = document.sibling_slices(node);
                         let count = |nodes: &[NodeId]| {
                             nodes
@@ -936,6 +1108,7 @@ impl Cascade {
                                 && let [attribute] = non_space(arguments).as_slice()
                                 && let Some(attribute) = ident(attribute)
                             {
+                                self.unshared.set(true);
                                 *part = Component::Token(Token::String(
                                     document
                                         .node(node)
@@ -964,9 +1137,10 @@ impl Cascade {
             parent,
             &initial,
             Units {
+                zoom: zoom.total,
                 length_percentage: true,
-                font: parent.font.size,
-                root: root_font,
+                font: parent.font.size * zoom.own,
+                root: root_font * zoom.total / zoom.root,
                 container,
                 viewport,
             },
@@ -977,6 +1151,7 @@ impl Cascade {
         {
             // Resolve typed colors before consumers such as color: var(--ink).
             result.custom = self.custom_properties(
+                node,
                 &entries,
                 parent,
                 document,
@@ -992,9 +1167,10 @@ impl Cascade {
             parent,
             &initial,
             Units {
+                zoom: zoom.total,
                 length_percentage: true,
-                font: parent.font.size,
-                root: if is_root { 16.0 } else { root_font },
+                font: parent.font.size * zoom.own,
+                root: if is_root { 16.0 } else { root_font } * zoom.total / zoom.root,
                 container,
                 viewport,
             },
@@ -1002,9 +1178,14 @@ impl Cascade {
         );
         result.adjust_generic_font_size(parent);
         let units = Units {
+            zoom: zoom.total,
             length_percentage: true,
             font: result.font.size,
-            root: if is_root { result.font.size } else { root_font },
+            root: if is_root {
+                result.font.size
+            } else {
+                root_font * zoom.total / zoom.root
+            },
             container,
             viewport,
         };
@@ -1016,6 +1197,7 @@ impl Cascade {
             // Resolve relative units in registered values in the element's own
             // font context. Inheriting children then receive absolute lengths.
             result.custom = self.custom_properties(
+                node,
                 &entries,
                 parent,
                 document,
@@ -1033,29 +1215,61 @@ impl Cascade {
             units,
             rollback::Pass::Remainder,
         );
-        if let Some(frames) = result
-            .animation
-            .name
-            .as_ref()
-            .and_then(|name| self.keyframes.get(name))
-        {
-            let (progress, active) = result.animation.sample(self.animation_time);
+        let others = result.more_animations.clone();
+        let others = others.iter().flat_map(|list| list.iter());
+        let animations = std::iter::once(&result.animation)
+            .chain(others)
+            .filter(|animation| {
+                animation
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| self.keyframes.contains_key(name))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let times = if let Some((state, now)) = self.transitions.as_ref().zip(self.animation_time) {
+            let shown = result.display != Display::None;
+            let list = if shown { animations.as_slice() } else { &[] };
+            if !list.is_empty() {
+                // Equal styles can be at different times.
+                self.unshared.set(true);
+            }
+            let times = state.borrow_mut().play(node, pseudo, list, now);
+            times.into_iter().map(Some).collect::<Vec<_>>()
+        } else {
+            animations
+                .iter()
+                .map(|animation| {
+                    self.animation_time
+                        .map(|time| if animation.paused { 0.0 } else { time })
+                })
+                .collect()
+        };
+        for (current, time) in animations.into_iter().zip(times) {
+            let Some(frames) = current.name.as_ref().and_then(|name| self.keyframes.get(name))
+            else {
+                continue;
+            };
+            let (progress, active) = current.sample(time);
             // Only properties we can actually sample need another layout.
             let animated = active
                 && result.display != Display::None
                 && frames.iter().any(|(_, declaration)| {
-                    animation::PROPERTIES.contains(&declaration.name.as_str())
-                        && !entries.iter().any(|entry| {
-                            entry.declaration.important
-                                && entry.declaration.name == declaration.name
-                        })
+                    animation::PROPERTIES.iter().any(|property| {
+                        animation::covers(&declaration.name, property)
+                            && !entries.iter().any(|entry| {
+                                entry.declaration.important
+                                    && animation::covers(&entry.declaration.name, property)
+                            })
+                    })
                 });
             // An infinite decorative pulse can be sampled by the painter.
             // Leave geometry, event targets and finite completion to layout.
             let mut paint = (animated
                 && progress.is_some()
-                && result.animation.iterations.is_infinite()
-                && result.animation.delay <= self.animation_time.unwrap_or_default()
+                && result.more_animations.is_none()
+                && current.iterations.is_infinite()
+                && current.delay <= time.unwrap_or_default()
                 && matches!(
                     pseudo,
                     Some(super::PseudoElement::Before | super::PseudoElement::After)
@@ -1064,10 +1278,7 @@ impl Cascade {
                     .iter()
                     .all(|(_, d)| matches!(d.name.as_str(), "opacity" | "transform")))
             .then(|| {
-                PaintAnimation::new(
-                    result.animation.clone(),
-                    self.animation_time.unwrap_or_default(),
-                )
+                PaintAnimation::new(current.clone(), time.unwrap_or_default())
             });
             if animated && paint.is_none() {
                 self.pending_animation.set(true);
@@ -1077,7 +1288,10 @@ impl Cascade {
                 for &name in animation::PROPERTIES {
                     if entries
                         .iter()
-                        .any(|entry| entry.declaration.important && entry.declaration.name == name)
+                        .any(|entry| {
+                            entry.declaration.important
+                                && animation::covers(&entry.declaration.name, name)
+                        })
                     {
                         continue;
                     }
@@ -1085,7 +1299,7 @@ impl Cascade {
                     let mut after = None;
                     for (offset, declaration) in frames
                         .iter()
-                        .filter(|(_, declaration)| declaration.name == name)
+                        .filter(|(_, declaration)| animation::covers(&declaration.name, name))
                     {
                         if *offset <= progress {
                             before = Some((*offset, declaration));
@@ -1105,11 +1319,17 @@ impl Cascade {
                             if let Some(value) = substitute(
                                 &declaration.value,
                                 &base.custom,
-                                &mut HashSet::new(),
+                                &mut HashSet::default(),
                                 &mut remaining,
                                 0,
                             ) {
-                                style.apply(name, &value, parent, &initial, units);
+                                style.apply(
+                                    &declaration.name,
+                                    &value,
+                                    parent,
+                                    &initial,
+                                    units,
+                                );
                             }
                             offset
                         } else {
@@ -1130,8 +1350,18 @@ impl Cascade {
                     let (start, from) = apply_frame(before, 0.0);
                     let (end, to) = apply_frame(after, 1.0);
                     let position = if end > start && progress != start {
-                        base.animation
-                            .timing
+                        // A keyframe can choose the pace until the next one.
+                        frames
+                            .iter()
+                            .rfind(|(offset, declaration)| {
+                                before.is_some()
+                                    && *offset == start
+                                    && declaration.name == "animation-timing-function"
+                            })
+                            .and_then(|(_, declaration)| {
+                                animation::Timing::parse(non_space(&declaration.value).first()?)
+                            })
+                            .unwrap_or_else(|| current.timing.clone())
                             .map((progress - start) / (end - start))
                     } else {
                         0.0
@@ -1179,16 +1409,33 @@ impl Cascade {
                     && tag
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-                .then(|| tag.to_ascii_lowercase())
+                .then(|| tag.to_ascii_lowercase().into())
             })
             .unwrap_or_else(|| parent.font.language.clone());
-        result.font.features = result.typography.font_features();
+        result.font.features = result.typography.font_features().into();
         result.resolve_decoration();
         result
     }
 }
 
 impl ComputedStyle {
+    pub(super) fn animated_by(&self, keyframes: &HashMap<String, Vec<(f64, super::Declaration)>>) -> bool {
+        self.animation
+            .name
+            .as_ref()
+            .is_some_and(|name| keyframes.contains_key(name))
+            || self
+                .more_animations
+                .iter()
+                .flat_map(|list| list.iter())
+                .any(|animation| {
+                    animation
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| keyframes.contains_key(name))
+                })
+    }
+
     fn inherited_last_alignment(&self) -> TextAlignLast {
         let value = self.text_align_last;
         match value {
@@ -1231,6 +1478,15 @@ impl ComputedStyle {
             TextAlign::End => TextAlign::Right,
             physical => physical,
         }
+    }
+
+    /// Form controls keep their native look until an author removes it.
+    pub(crate) fn native_appearance(&self) -> bool {
+        !matches!(self.typography.get("appearance"), None | Some("none"))
+    }
+
+    pub(crate) fn accent_color(&self) -> Option<Color> {
+        canvas_color(self.typography.get("accent-color")?)
     }
 
     pub(crate) fn fixed_table_layout(&self) -> bool {
@@ -1312,7 +1568,56 @@ impl ComputedStyle {
         self.translate.is_some()
             || self.rotate.is_some()
             || self.scale.is_some()
+            || self.offset_path.is_some()
             || !self.transform.is_empty()
+    }
+
+    /// Distance of the viewer from the plane of this box.
+    pub(crate) fn perspective(&self) -> Option<f64> {
+        self.typography
+            .get("perspective")?
+            .strip_suffix("px")?
+            .parse()
+            .ok()
+    }
+
+    pub(crate) fn preserves_3d(&self) -> bool {
+        // Grouping properties flatten the children, CSS Transforms 2.
+        self.typography.get("transform-style") == Some("preserve-3d")
+            && !self.clips_overflow()
+            && self.opacity >= 1.0
+            && self.filters.is_empty()
+            && self.clip_path.is_none()
+            && self.mask_image.source.is_none()
+            && self.mask_image.gradient.is_none()
+    }
+
+    pub(crate) fn hides_back(&self) -> bool {
+        self.typography.get("backface-visibility") == Some("hidden")
+    }
+
+    /// Whether `will-change` names a property that creates a stacking context.
+    pub(crate) fn announces_stacking(&self) -> bool {
+        self.typography.get("will-change").is_some_and(|names| {
+            names.split(", ").any(|name| {
+                matches!(
+                    name,
+                    "opacity"
+                        | "transform"
+                        | "translate"
+                        | "rotate"
+                        | "scale"
+                        | "filter"
+                        | "backdrop-filter"
+                        | "perspective"
+                        | "clip-path"
+                        | "mask"
+                        | "mask-image"
+                        | "isolation"
+                        | "mix-blend-mode"
+                )
+            })
+        })
     }
 
     pub(crate) fn individual_transforms(&self) -> impl Iterator<Item = TransformOp> {
@@ -1323,6 +1628,13 @@ impl ComputedStyle {
         ]
         .into_iter()
         .flatten()
+        .chain(self.offset_path.iter().flat_map(|path| {
+            path.transform(
+                self.offset_distance,
+                self.offset_rotate,
+                self.transform_origin,
+            )
+        }))
     }
 
     pub(crate) fn anonymous(parent: &Self) -> Self {
@@ -1337,6 +1649,7 @@ impl ComputedStyle {
             precise_color: parent.precise_color.clone(),
             color_scheme: parent.color_scheme,
             text_gradient: parent.text_gradient.clone(),
+            text_shadows: parent.text_shadows.clone(),
             line_height: parent.line_height,
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
@@ -1360,6 +1673,10 @@ impl ComputedStyle {
             caption_side: parent.caption_side,
             custom: Rc::clone(&parent.custom),
             typography: parent.typography.inherited(),
+            zoom: Zoom {
+                own: 1.0,
+                ..parent.zoom
+            },
             ..Self::default()
         }
     }
@@ -1627,6 +1944,12 @@ impl ComputedStyle {
                 }
             }
             "fill" | "stroke" => {
+                if let Some(target) = first.and_then(svg::reference) {
+                    self.typography.store(name, Some(target));
+                    return true;
+                }
+                let server = wide(true).and_then(|s| s.typography.get(name));
+                self.typography.store(name, server.map(str::to_owned));
                 let paint = match word.as_deref() {
                     Some("none") => Some(Some(Color::TRANSPARENT)),
                     _ => first.and_then(|v| color(v, self.color)).map(Some),
@@ -1708,6 +2031,58 @@ impl ComputedStyle {
                 false,
                 transition::list(input, animation::Timing::parse)
             ),
+            "transition-behavior" => field!(
+                transition.discrete,
+                false,
+                transition::list(input, transition::behavior)
+            ),
+            name if name.starts_with("animation-")
+                && !matches!(name, "animation-composition" | "animation-timeline")
+                && input
+                    .iter()
+                    .any(|value| matches!(value, Component::Token(Token::Comma))) =>
+            {
+                // One value for each animation, repeated if there are fewer.
+                let mut parts = Vec::new();
+                for part in input.split(|v| matches!(v, Component::Token(Token::Comma))) {
+                    let mut style = Self::default();
+                    if part
+                        .iter()
+                        .any(|v| matches!(v, Component::Token(Token::Comma)))
+                        || !style.apply(name, part, parent, initial, units)
+                    {
+                        return false;
+                    }
+                    parts.push(style.animation);
+                }
+                let mut all = vec![self.animation.clone()];
+                all.extend(
+                    self.more_animations
+                        .iter()
+                        .flat_map(|list| list.iter().cloned()),
+                );
+                if name == "animation-name" {
+                    let first = all[0].clone();
+                    all.resize(parts.len(), first);
+                }
+                for (index, animation) in all.iter_mut().enumerate() {
+                    let part = &parts[index % parts.len()];
+                    match name {
+                        "animation-name" => animation.name.clone_from(&part.name),
+                        "animation-duration" => animation.duration = part.duration,
+                        "animation-delay" => animation.delay = part.delay,
+                        "animation-iteration-count" => animation.iterations = part.iterations,
+                        "animation-fill-mode" => animation.fill = part.fill,
+                        "animation-timing-function" => animation.timing = part.timing.clone(),
+                        "animation-direction" => animation.direction = part.direction,
+                        "animation-play-state" => animation.paused = part.paused,
+                        _ => return false,
+                    }
+                }
+                self.animation = all.remove(0);
+                self.more_animations = (!all.is_empty()).then(|| Rc::new(all));
+                return true;
+            }
             "animation-name" => field!(
                 animation.name,
                 false,
@@ -1746,7 +2121,17 @@ impl ComputedStyle {
                 false,
                 first.and_then(animation::play_state)
             ),
-            "animation" => field!(animation, false, animation::Animation::shorthand(&values)),
+            "animation" => {
+                let value = match wide(false) {
+                    Some(style) => Some((style.animation.clone(), style.more_animations.clone())),
+                    None => animation::Animation::list(&values),
+                };
+                if let Some((first, others)) = value {
+                    self.animation = first;
+                    self.more_animations = others;
+                    return true;
+                }
+            }
             "content" => field!(
                 content,
                 false,
@@ -1780,6 +2165,42 @@ impl ComputedStyle {
                 true,
                 first.and_then(|v| text::spacing(v, units))
             ),
+            "offset-path" => field!(
+                offset_path,
+                false,
+                first
+                    .filter(|_| values.len() == 1)
+                    .and_then(motion_path::OffsetPath::parse)
+            ),
+            "offset-distance" => field!(
+                offset_distance,
+                false,
+                first
+                    .filter(|_| values.len() == 1)
+                    .and_then(|v| length(v, units))
+            ),
+            "offset-rotate" => field!(
+                offset_rotate,
+                false,
+                motion_path::OffsetRotate::parse(&values)
+            ),
+            "shape-outside" => field!(
+                float_shape,
+                false,
+                shapes::FloatShape::parse(&values, units)
+            ),
+            "shape-margin" => field!(
+                shape_margin,
+                false,
+                first
+                    .filter(|_| values.len() == 1)
+                    .and_then(|v| length(v, units))
+                    .filter(|v| v.pixels >= 0.0 && v.percent >= 0.0)
+            ),
+            "zoom" => {
+                // Lengths depend on it, so that it was applied before them.
+                return wide(false).is_some() || zoom_factor(input).is_some();
+            }
             "translate" => field!(
                 translate,
                 false,
@@ -1825,12 +2246,27 @@ impl ComputedStyle {
             "transform-origin" | "-webkit-transform-origin" => {
                 if let Some(style) = wide(false) {
                     self.transform_origin = style.transform_origin;
+                    self.transform_origin_z = style.transform_origin_z;
                     return true;
                 }
-                let Some(origin) = transform_origin(&non_space(input), units) else {
+                // A third value moves the origin along the z axis.
+                let mut plane = values.as_slice();
+                let origin_pair;
+                let mut depth = 0.0;
+                if let [x, y, z] = plane {
+                    let Some(z) = length(z, units).filter(|z| z.percent == 0.0) else {
+                        return false;
+                    };
+                    depth = z.pixels;
+                    origin_pair = [*x, *y];
+                    plane = &origin_pair;
+                }
+                let Some(origin) = transform_origin(plane, units) else {
                     return false;
                 };
+                self.transform_origin_z = depth;
                 self.transform_origin = origin;
+                self.typography.store(svg::ORIGIN, Some("set".into()));
                 return true;
             }
             "box-shadow" => {
@@ -1895,12 +2331,24 @@ impl ComputedStyle {
                 self.radius[corner] = value;
                 return true;
             }
-            "mask" | "-webkit-mask" => field!(mask_image, false, paint_image::mask(&values, units)),
-            "mask-image" | "-webkit-mask-image" => field!(
-                mask_image.source,
-                false,
-                first.and_then(paint_image::source)
-            ),
+            "mask" | "-webkit-mask" => field!(mask_image, false, paint_image::mask(&values, self.color, units)),
+            "mask-image" | "-webkit-mask-image" => {
+                let source = if let Some(style) = wide(false) {
+                    Some((
+                        style.mask_image.source.clone(),
+                        style.mask_image.gradient.clone(),
+                    ))
+                } else if values.len() == 1 {
+                    first.and_then(|v| paint_image::mask_source(v, self.color, units))
+                } else {
+                    None
+                };
+                if let Some((source, gradient)) = source {
+                    self.mask_image.source = source;
+                    self.mask_image.gradient = gradient;
+                    return true;
+                }
+            }
             "mask-size" | "-webkit-mask-size" => field!(
                 mask_image.size,
                 false,
@@ -2490,7 +2938,24 @@ impl ComputedStyle {
                     return true;
                 }
             }
-            "filter" => field!(filters, false, filter::parse(&values)),
+            "filter" | "-webkit-filter" => {
+                field!(filters, false, filter::parse(&values, self.color, units))
+            }
+            "backdrop-filter" | "-webkit-backdrop-filter" => field!(
+                backdrop_filters,
+                false,
+                filter::parse(&values, self.color, units)
+            ),
+            "text-shadow" => field!(
+                text_shadows,
+                true,
+                InkShadow::list(input, self.color, units)
+            ),
+            "perspective-origin" => field!(
+                perspective_origin,
+                false,
+                paint_image::position(&values, units)
+            ),
             "scrollbar-width" => field!(
                 scrollbar_width,
                 false,
@@ -2538,7 +3003,7 @@ impl ComputedStyle {
             "clip-path" => field!(
                 clip_path,
                 false,
-                first.and_then(|value| clip_path(value, units))
+                first.and_then(|value| shapes::parse(value, units))
             ),
             "visibility" => field!(
                 visible,
@@ -3018,6 +3483,7 @@ pub(crate) fn canvas_text_font(
 ) -> Option<Font> {
     let components = super::syntax::group(value);
     let units = Units {
+        zoom: 1.0,
         length_percentage: true,
         font: parent.size,
         root,
@@ -3057,6 +3523,7 @@ pub(crate) fn canvas_letter_spacing(
         return None;
     };
     let units = Units {
+        zoom: 1.0,
         length_percentage: true,
         font: font_size,
         root: 16.0,
@@ -3073,6 +3540,7 @@ pub(super) fn specified_color(value: &Component) -> Option<String> {
 
 fn validation_units() -> Units {
     Units {
+        zoom: 1.0,
         length_percentage: true,
         font: 16.0,
         root: 16.0,
@@ -3110,7 +3578,7 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
         resolved = match substitute(
             value,
             &CustomProperties::default(),
-            &mut HashSet::new(),
+            &mut HashSet::default(),
             &mut 8192,
             0,
         ) {
@@ -3185,6 +3653,12 @@ fn declaration_variables(values: &[Component]) -> Option<bool> {
                 }
                 if let Some(fallback) = parts.next() {
                     declaration_variables(fallback)?;
+                }
+                variables = true;
+            }
+            Component::Function { name, arguments } if name.eq_ignore_ascii_case("attr") => {
+                if !attributes::valid(arguments) {
+                    return None;
                 }
                 variables = true;
             }
@@ -3341,7 +3815,9 @@ impl ComputedStyle {
         let fixed = self.monospace_default() as usize;
         match self.font_size_basis {
             FontSizeBasis::Absolute => {}
-            FontSizeBasis::Keyword(index) => self.font.size = FONT_SIZES[fixed][index],
+            FontSizeBasis::Keyword(index) => {
+                self.font.size = FONT_SIZES[fixed][index] * self.zoom.total;
+            }
             FontSizeBasis::Relative => {
                 let inherited = parent.monospace_default() as usize;
                 if fixed != inherited {
@@ -3535,6 +4011,7 @@ impl Cascade {
     /// same values over the same parent style share one materialised map.
     fn custom_properties(
         &self,
+        node: NodeId,
         entries: &[Entry<'_>],
         parent: &ComputedStyle,
         document: &Document,
@@ -3557,7 +4034,7 @@ impl Cascade {
         {
             return Rc::clone(&parent.custom);
         }
-        let mut history = HashMap::<&str, Vec<(usize, Option<&[Component]>)>>::new();
+        let mut history = HashMap::<&str, Vec<(usize, Option<&[Component]>)>>::default();
         let mut raw: Vec<(String, Option<Vec<Component>>)> = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
             let declaration = &entry.declaration;
@@ -3604,6 +4081,13 @@ impl Cascade {
             };
             previous.push((index, value));
             let owned = value.map(<[Component]>::to_vec);
+            let owned = match owned {
+                Some(value) if attributes::used_in(&value) => {
+                    self.unshared.set(true);
+                    attributes::substitute(&value, document.node(node), units, 0)
+                }
+                owned => owned,
+            };
             match raw.iter_mut().find(|(existing, _)| existing == name) {
                 Some(slot) => slot.1 = owned,
                 None => raw.push((name.to_owned(), owned)),
@@ -3614,7 +4098,7 @@ impl Cascade {
             for (key, value) in raw {
                 values.local.insert(key, value.map(Rc::new));
             }
-            let mut defaults = HashMap::new();
+            let mut defaults = HashMap::default();
             for reg in document.registered_properties.values().chain(
                 self.registrations
                     .values()
@@ -3670,7 +4154,7 @@ impl Cascade {
             key.push('\u{2}');
         }
         let cache_key = (Rc::as_ptr(&parent.custom) as usize, key);
-        if let Some(cached) = self.custom_cache.borrow().get(&cache_key) {
+        if let Some([cached, _]) = self.custom_cache.borrow().get(&cache_key) {
             return Rc::clone(cached);
         }
         let mut values = CustomProperties::inherit(&parent.custom);
@@ -3684,7 +4168,7 @@ impl Cascade {
         // Resolve siblings against the same snapshot, including cyclic references.
         let mut computed = Vec::with_capacity(unresolved.len());
         for name in unresolved {
-            let mut stack = HashSet::from([name.clone()]);
+            let mut stack = HashSet::from_iter([name.clone()]);
             let mut remaining = 8192;
             let value = values
                 .get(&name)
@@ -3695,7 +4179,7 @@ impl Cascade {
         let values = Rc::new(values);
         let mut cache = self.custom_cache.borrow_mut();
         if cache.len() < 1024 {
-            cache.insert(cache_key, Rc::clone(&values));
+            cache.insert(cache_key, [Rc::clone(&values), Rc::clone(&parent.custom)]);
         }
         values
     }
@@ -3787,42 +4271,6 @@ fn substitute(
 
 pub(in crate::css) use serialized::serialize_components;
 
-fn clip_path(value: &Component, units: Units) -> Option<Option<ClipPath>> {
-    if ident(value).is_some_and(|word| word.eq_ignore_ascii_case("none")) {
-        return Some(None);
-    }
-    let Component::Function { name, arguments } = value else {
-        return None;
-    };
-    if name.eq_ignore_ascii_case("rect") {
-        let values = non_space(arguments);
-        let [top, right, bottom, left] = values.as_slice() else {
-            return None;
-        };
-        let mut sides = [None; 4];
-        for (side, value) in sides.iter_mut().zip([top, right, bottom, left]) {
-            if !ident(value).is_some_and(|word| word.eq_ignore_ascii_case("auto")) {
-                *side = Some(length(value, units)?);
-            }
-        }
-        return Some(Some(ClipPath::Rect(sides)));
-    }
-    if !name.eq_ignore_ascii_case("inset") {
-        return None;
-    }
-    let values = non_space(arguments)
-        .into_iter()
-        .map(|value| length(value, units))
-        .collect::<Option<Vec<_>>>()?;
-    Some(Some(ClipPath::Inset(match values.as_slice() {
-        [a] => [*a; 4],
-        [a, b] => [*a, *b, *a, *b],
-        [a, b, c] => [*a, *b, *c, *b],
-        [a, b, c, d] => [*a, *b, *c, *d],
-        _ => return None,
-    })))
-}
-
 fn overflow_clip_margin(values: &[&Component], units: Units) -> Option<(BackgroundBox, f64)> {
     if !(1..=2).contains(&values.len()) {
         return None;
@@ -3902,30 +4350,31 @@ fn contains_var(value: &[Component]) -> bool {
 /// driven styling always shows up either as a matched rule (selectors) or as an
 /// inline/presentational entry, so the matched rules plus those entries fully
 /// describe the result — unique `id`/`data-*` attributes must not defeat it.
-fn style_signature(document: &Document, node: NodeId, entries: &[Entry<'_>]) -> (u64, u64) {
+fn style_signature(
+    document: &Document,
+    node: NodeId,
+    entries: &[Entry<'_>],
+    host: u64,
+    pseudo: Option<super::PseudoElement>,
+) -> (u64, u64) {
     use std::hash::{Hash, Hasher};
-    // Two independently seeded 64-bit halves keep the chance of serving a style
-    // computed from different inputs negligible.
+    // Hash structured CSS directly. Formatting inline tokens for each
+    // lookup allocated a temporary string per component. Give the two
+    // hash streams distinct prefixes, including for an empty rule set.
     let mut low = std::collections::hash_map::DefaultHasher::new();
     let mut high = std::collections::hash_map::DefaultHasher::new();
+    high.write_u64(1);
+    (host, pseudo).hash(&mut low);
+    (host, pseudo).hash(&mut high);
     for entry in entries {
-        match entry.rule {
-            Some(index) => {
-                index.hash(&mut low);
-                index.hash(&mut high);
-            }
-            None => {
-                entry.declaration.name.hash(&mut low);
-                entry.declaration.name.hash(&mut high);
-                for component in entry.declaration.value.iter() {
-                    let text = format!("{component:?}");
-                    text.hash(&mut low);
-                    text.hash(&mut high);
-                }
-            }
+        let header = (entry.rule, entry.inline, entry.declaration.important);
+        header.hash(&mut low);
+        header.hash(&mut high);
+        if entry.rule.is_none() {
+            let input = (&entry.declaration.name, &entry.declaration.value);
+            input.hash(&mut low);
+            input.hash(&mut high);
         }
-        entry.inline.hash(&mut low);
-        entry.inline.hash(&mut high);
     }
     // `lang` is read directly while finishing the style, so it must take part in
     // the key or a sibling with a different language would reuse this style.

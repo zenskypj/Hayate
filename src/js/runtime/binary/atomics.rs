@@ -32,6 +32,13 @@ impl Agent {
         }
     }
 
+    /// Whether the owner of this worker asked it to stop.
+    pub(in crate::js::runtime) fn stopped(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Acquire))
+    }
+
     pub(in crate::js::runtime) fn worker(&self, stop: Arc<AtomicBool>) -> Self {
         Self {
             cluster: self.cluster.clone(),

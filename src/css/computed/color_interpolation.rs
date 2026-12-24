@@ -73,7 +73,7 @@ impl FloatColor {
         result
     }
 
-    fn interpolate(mut self, mut other: Self, q: f64, method: &str) -> Self {
+    pub(super) fn interpolate(mut self, mut other: Self, q: f64, method: &str) -> Self {
         let p = 1.0 - q;
         let missing = std::array::from_fn(|i| self.missing[i] && other.missing[i]);
         for i in 0..3 {
@@ -116,6 +116,28 @@ impl FloatColor {
     }
 }
 
+/// `in <space>`, optionally followed by a hue interpolation method.
+pub(super) fn parse_method(values: &[&Component]) -> Option<(Space, &'static str)> {
+    let [_, key, tail @ ..] = values else {
+        return None;
+    };
+    let space = Space::parse(ident(key)?)?;
+    let method = match tail {
+        [] => "shorter",
+        [m, hue] if space.hue_index().is_some() && ident(hue)?.eq_ignore_ascii_case("hue") => {
+            match ident(m)?.to_ascii_lowercase().as_str() {
+                "shorter" => "shorter",
+                "longer" => "longer",
+                "increasing" => "increasing",
+                "decreasing" => "decreasing",
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((space, method))
+}
+
 pub(super) struct Mix<'a> {
     pub space: Space,
     pub method: &'static str,
@@ -135,23 +157,7 @@ pub(super) fn parse_mix(values: &[Component]) -> Option<Mix<'_>> {
         .and_then(|v| ident(v))
         .is_some_and(|v| v.eq_ignore_ascii_case("in"))
     {
-        let [_, key, tail @ ..] = parts.next()? else {
-            return None;
-        };
-        space = Space::parse(ident(key)?)?;
-        method = match tail {
-            [] => "shorter",
-            [m, hue] if space.hue_index().is_some() && ident(hue)?.eq_ignore_ascii_case("hue") => {
-                match ident(m)?.to_ascii_lowercase().as_str() {
-                    "shorter" => "shorter",
-                    "longer" => "longer",
-                    "increasing" => "increasing",
-                    "decreasing" => "decreasing",
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        }
+        (space, method) = parse_method(parts.next()?)?;
     }
     let mut stops = Vec::new();
     for part in parts {

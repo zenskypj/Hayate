@@ -2,6 +2,7 @@
 //! objects need no hash table, and consecutive array indices need no key
 //! in the value vector. Sparse and named properties use the general map.
 use super::{IndexMap, PropertyKey, Value, array_index};
+use std::borrow::Cow;
 
 const SMALL_LIMIT: usize = 8;
 
@@ -11,17 +12,20 @@ pub(super) enum OwnProperties {
     Empty,
     One(PropertyKey, Value),
     Small(Vec<(PropertyKey, Value)>),
-    Dense(Vec<Value>),
+    // Two elements fit in the space already occupied by Many. Preserve a
+    // contiguous slice when a longer array moves to the heap.
+    Dense(smallvec::SmallVec<[Value; 2]>),
     Many(IndexMap<PropertyKey, Value>),
 }
 
 impl OwnProperties {
     pub(super) fn dense_array() -> Self {
-        Self::Dense(Vec::new())
+        Self::Dense(smallvec::SmallVec::new())
     }
 
     fn promote(&mut self, additional: usize) -> &mut IndexMap<PropertyKey, Value> {
-        let mut map = IndexMap::with_capacity(self.len() + additional);
+        let mut map =
+            IndexMap::with_capacity_and_hasher(self.len() + additional, Default::default());
         match std::mem::take(self) {
             Self::Empty => {}
             Self::One(key, value) => {
@@ -53,18 +57,18 @@ impl OwnProperties {
         }
     }
 
-    pub(super) fn get_full(&self, key: &PropertyKey) -> Option<(usize, &PropertyKey, &Value)> {
+    pub(super) fn get_full(&self, key: &PropertyKey) -> Option<(usize, &Value)> {
         match self {
-            Self::One(k, v) if key == k => Some((0, k, v)),
+            Self::One(k, v) if key == k => Some((0, v)),
             Self::Small(entries) => entries
                 .iter()
                 .enumerate()
-                .find_map(|(i, (k, v))| (key == k).then_some((i, k, v))),
+                .find_map(|(i, (k, v))| (key == k).then_some((i, v))),
             Self::Dense(values) => {
                 let index = array_index(key.units())? as usize;
-                Some((index, PropertyKey::cached_index(index)?, values.get(index)?))
+                Some((index, values.get(index)?))
             }
-            Self::Many(map) => map.get_full(key),
+            Self::Many(map) => map.get_full(key).map(|(i, _, v)| (i, v)),
             _ => None,
         }
     }
@@ -74,7 +78,7 @@ impl OwnProperties {
     }
 
     pub(super) fn get(&self, key: &PropertyKey) -> Option<&Value> {
-        self.get_full(key).map(|(_, _, v)| v)
+        self.get_full(key).map(|(_, v)| v)
     }
 
     pub(super) fn get_mut(&mut self, key: &PropertyKey) -> Option<&mut Value> {
@@ -89,11 +93,12 @@ impl OwnProperties {
         }
     }
 
-    pub(super) fn get_index(&self, index: usize) -> Option<(&PropertyKey, &Value)> {
+    pub(super) fn stored_slot(&self, index: usize) -> Option<(&PropertyKey, &Value)> {
         match self {
             Self::One(k, v) if index == 0 => Some((k, v)),
             Self::Small(entries) => entries.get(index).map(|(k, v)| (k, v)),
-            Self::Dense(values) => Some((PropertyKey::cached_index(index)?, values.get(index)?)),
+            // Dense slots have implicit indices and no stored key.
+            Self::Dense(_) => None,
             Self::Many(map) => map.get_index(index),
             _ => None,
         }
@@ -124,7 +129,7 @@ impl OwnProperties {
                     if let Some(current) = values.get_mut(index) {
                         return Some(std::mem::replace(current, value));
                     }
-                    if index == values.len() && index < PropertyKey::CACHED_INDEX_COUNT {
+                    if index == values.len() {
                         values.push(value);
                         return None;
                     }
@@ -142,7 +147,7 @@ impl OwnProperties {
         match self {
             Self::Many(map) => map.reserve(additional),
             Self::Dense(values) => {
-                values.reserve(capacity.min(PropertyKey::CACHED_INDEX_COUNT) - len);
+                values.reserve(additional);
             }
             _ if capacity > SMALL_LIMIT => {
                 self.promote(additional);
@@ -199,31 +204,47 @@ impl OwnProperties {
         *self = Self::Empty;
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&PropertyKey, &Value)> {
-        let (one, small, dense, many) = match self {
-            Self::Empty => (None, None, None, None),
-            Self::One(k, v) => (Some((k, v)), None, None, None),
-            Self::Small(entries) => (None, Some(entries.iter()), None, None),
-            Self::Dense(values) => (None, None, Some(values.iter()), None),
-            Self::Many(map) => (None, None, None, Some(map.iter())),
+    // Only explicit keys can reference symbols or carry a string budget.
+    pub(super) fn stored_entries(&self) -> impl Iterator<Item = (&PropertyKey, &Value)> {
+        let (one, small, many) = match self {
+            Self::Empty | Self::Dense(_) => (None, None, None),
+            Self::One(k, v) => (Some((k, v)), None, None),
+            Self::Small(entries) => (None, Some(entries.iter()), None),
+            Self::Many(map) => (None, None, Some(map.iter())),
         };
         one.into_iter()
             .chain(small.into_iter().flatten().map(|(k, v)| (k, v)))
-            .chain(dense.into_iter().flatten().enumerate().map(|(i, value)| {
-                (
-                    PropertyKey::cached_index(i).expect("dense index is bounded"),
-                    value,
-                )
-            }))
             .chain(many.into_iter().flatten())
     }
 
-    pub(super) fn keys(&self) -> impl Iterator<Item = &PropertyKey> {
+    pub(super) fn dense_values(&self) -> &[Value] {
+        match self {
+            Self::Dense(values) => values,
+            _ => &[],
+        }
+    }
+
+    // Enumerate implicit keys on demand. Large indices never enter the
+    // process-wide cache, even when JS asks for all of an array's keys.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (Cow<'_, PropertyKey>, &Value)> {
+        self.stored_entries()
+            .map(|(k, v)| (Cow::Borrowed(k), v))
+            .chain(self.dense_values().iter().enumerate().map(|(i, value)| {
+                let key = PropertyKey::cached_index(i)
+                    .map(Cow::Borrowed)
+                    .unwrap_or_else(|| Cow::Owned(PropertyKey::index(i)));
+                (key, value)
+            }))
+    }
+
+    pub(super) fn keys(&self) -> impl Iterator<Item = Cow<'_, PropertyKey>> {
         self.iter().map(|(k, _)| k)
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &Value> {
-        self.iter().map(|(_, v)| v)
+        self.stored_entries()
+            .map(|(_, v)| v)
+            .chain(self.dense_values())
     }
 }
 
@@ -250,12 +271,15 @@ fn slot_order_survives_replacement_reservation_deletion_and_reinsertion() {
     assert_eq!(props.get_full(&first).unwrap().0, 0);
     assert_eq!(props.shift_remove(&first), Some(Value::Undefined));
     props.insert(first.clone(), Value::Null);
-    assert_eq!(props.get_index(0).unwrap().0, &second);
+    assert_eq!(props.stored_slot(0).unwrap().0, &second);
     assert_eq!(props.get_full(&first).unwrap().0, 1);
     props.clear();
     props.insert(first.clone(), Value::Null);
     props.insert(second.clone(), Value::Null);
-    assert_eq!(props.keys().collect::<Vec<_>>(), [&first, &second]);
+    assert_eq!(
+        props.keys().map(Cow::into_owned).collect::<Vec<_>>(),
+        [first, second]
+    );
 }
 
 #[test]
@@ -272,7 +296,7 @@ fn dense_arrays_preserve_holes_named_keys_and_insertion_order_on_promotion() {
     props.insert("1".into(), Value::Number(10.0));
     props.insert("01".into(), Value::Number(11.0));
     assert_eq!(props.get_full(&"1".into()).unwrap().0, 2);
-    assert_eq!(props.get_index(1).unwrap().0, &PropertyKey::index(2));
+    assert_eq!(props.stored_slot(1).unwrap().0, &PropertyKey::index(2));
     props.truncate_array(1);
     assert!(!props.contains_key(&"2".into()));
     assert_eq!(props.get(&"01".into()), Some(&Value::Number(11.0)));
@@ -286,7 +310,56 @@ fn small_map_preserves_indices_when_building_its_hash_table() {
     }
     assert!(matches!(&props, OwnProperties::Many(map) if map.len() == SMALL_LIMIT + 1));
     for (i, (key, value)) in props.iter().enumerate() {
-        assert_eq!(key, &PropertyKey::index(i));
+        assert_eq!(key.as_ref(), &PropertyKey::index(i));
         assert_eq!(value, &Value::Number(i as f64));
     }
+}
+
+#[test]
+fn dense_storage_is_independent_of_decimal_key_cache() {
+    let n = PropertyKey::CACHED_INDEX_COUNT + 3;
+    let mut props = OwnProperties::dense_array();
+    props.reserve(n);
+    for i in 0..n {
+        props.insert(PropertyKey::index(i), Value::Number(i as f64));
+    }
+    assert_eq!(props.dense_values().len(), n);
+    assert_eq!(props.stored_entries().count(), 0);
+    assert_eq!(props.values().count(), n);
+    assert_eq!(
+        props.keys().last().unwrap().as_ref(),
+        &PropertyKey::index(n - 1)
+    );
+    props.truncate_array((n - 1) as u32);
+    assert_eq!(
+        props.shift_remove(&PropertyKey::index(n - 2)),
+        Some(Value::Number((n - 2) as f64))
+    );
+    assert_eq!(props.dense_values().len(), n - 2);
+    props.insert("label".into(), Value::Null);
+    assert_eq!(
+        props.get(&PropertyKey::index(n - 3)),
+        Some(&Value::Number((n - 3) as f64))
+    );
+    assert_eq!(props.get(&"label".into()), Some(&Value::Null));
+}
+
+#[test]
+fn short_dense_arrays_do_not_allocate_a_separate_value_buffer() {
+    let mut props = OwnProperties::dense_array();
+    for i in 0..2 {
+        props.insert(PropertyKey::index(i), Value::Number(i as f64));
+        assert!(matches!(&props, OwnProperties::Dense(items) if !items.spilled()));
+    }
+    props.insert(PropertyKey::index(2), Value::Null);
+    assert!(matches!(&props, OwnProperties::Dense(items) if items.spilled()));
+    assert_eq!(
+        props.dense_values(),
+        &[Value::Number(0.), Value::Number(1.), Value::Null]
+    );
+    assert_eq!(
+        props.shift_remove(&PropertyKey::index(0)),
+        Some(Value::Number(0.))
+    );
+    assert_eq!(props.get(&PropertyKey::index(2)), Some(&Value::Null));
 }

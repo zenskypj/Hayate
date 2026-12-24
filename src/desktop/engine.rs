@@ -501,7 +501,16 @@ impl Client {
                 ("MALLOC_MMAP_THRESHOLD_", "131072"),
                 (
                     "_RJEM_MALLOC_CONF",
-                    "narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,tcache:false",
+                    // Keep freed pages briefly: scripts that repeatedly
+                    // resize large values otherwise spend most of their
+                    // time returning and faulting in the same memory. The
+                    // background thread releases them in idle tabs, and the
+                    // small thread caches keep ten tabs within about 2%.
+                    concat!(
+                        "background_thread:true,narenas:1,",
+                        "dirty_decay_ms:100,muzzy_decay_ms:0,",
+                        "tcache_max:512,tcache_nslots_small_max:32",
+                    ),
                 ),
             ] {
                 if std::env::var_os(key).is_none() {
@@ -1300,8 +1309,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                 }
                                 continue;
                             }
-                            let spare = cache.take_buffer(&request);
-                            let reusable = !spare.is_empty();
+                            let reusable = cache.has_buffer(&request);
                             let started = timestamp();
                             let tile = frame
                                 .map(|(_, frame)| frame)
@@ -1312,14 +1320,9 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
                                     ))
                                 })
                                 .and_then(|frame| {
-                                    frame
-                                        .tile_into(
-                                            request.width,
-                                            request.height,
-                                            crate::desktop::dpi::page(request.zoom),
-                                            [request.left, request.top],
-                                            spare,
-                                        )
+                                    let scale = crate::desktop::dpi::page(request.zoom);
+                                    cache
+                                        .paint(&request, &frame, scale)
                                         .map_err(|error| error.to_string())
                                 });
                             // The sign of the trace-only completion timestamp

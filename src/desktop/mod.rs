@@ -224,6 +224,25 @@ fn paint_region(width: i32, height: i32, scroll: f64, page: f64) -> Option<(f64,
     Some((top, height + 2 * margin))
 }
 
+/// Whether the last layout may be shown on a canvas of another size until the
+/// page has laid out again. A busy script can delay that for seconds. Without
+/// anything on screen a document of the wrong size is better than none. A new
+/// height alone, as when a bar above the page disappears, moves little.
+fn shows_previous_layout(empty: bool, layout: (i32, i32), canvas: (i32, i32)) -> bool {
+    empty || layout.0 == canvas.0
+}
+
+#[cfg(test)]
+#[test]
+fn a_page_shows_its_first_layout_while_a_new_size_is_pending() {
+    // Leaving the home page hides the bookmarks bar.
+    assert!(shows_previous_layout(true, (1200, 700), (1200, 735)));
+    assert!(shows_previous_layout(false, (1200, 700), (1200, 735)));
+    // A new width wraps text elsewhere. Keep the pixels already on screen.
+    assert!(shows_previous_layout(true, (1200, 700), (900, 700)));
+    assert!(!shows_previous_layout(false, (1200, 700), (900, 700)));
+}
+
 #[cfg(test)]
 #[test]
 fn scroll_paint_region_covers_nearby_viewports_and_respects_the_pixel_limit() {
@@ -683,7 +702,10 @@ impl Tab {
             });
             // Keep the last displayed tile while the worker lays out the new size.
             self.paint_key = None;
-            self.first_paint_sequence = self.paint_sequence + 1;
+            // The first pixels of a document are still worth showing.
+            if self.tile.is_some() || zoom != self.zoom {
+                self.first_paint_sequence = self.paint_sequence + 1;
+            }
             if self.zoom != zoom {
                 self.jump_left = Some(
                     self.jump_left.unwrap_or_else(|| self.left_pixels()) / self.scale() * scale,
@@ -878,6 +900,17 @@ impl Tab {
             })
     }
 
+    fn layout_previews(&self) -> bool {
+        self.rendered_zoom != self.zoom
+            || self.rendered_viewport.is_some_and(|viewport| {
+                shows_previous_layout(
+                    self.tile.is_none(),
+                    engine::canvas_size(viewport, self.rendered_zoom),
+                    engine::canvas_size(self.viewport, self.zoom),
+                )
+            })
+    }
+
     fn tile_matches_scroll(&self) -> bool {
         self.tile_left == self.left_pixels()
             && self
@@ -907,7 +940,7 @@ impl Tab {
         if self.paint_pending {
             return;
         }
-        let use_preview = live_resize || self.rendered_zoom != self.zoom;
+        let use_preview = live_resize || self.layout_previews();
         if self.page_height.is_none() || !self.engine_online || !use_preview && !self.layout_fits()
         {
             return;
@@ -983,7 +1016,7 @@ impl Tab {
         {
             return;
         }
-        if !(self.layout_fits() || live_resize || self.rendered_zoom != self.zoom)
+        if !(self.layout_fits() || live_resize || self.layout_previews())
             || self.paint_dpi != unsafe { gtk_widget_get_scale_factor(self.canvas) }
         {
             self.paint_key = None;
@@ -1067,10 +1100,12 @@ impl Tab {
 
     fn show_editor(&mut self, editor: Option<Editor>, callbacks: *mut c_void) {
         let create = self.editor.as_ref().map(|e| e.id) != editor.as_ref().map(|e| e.id);
+        let mut closed_dropdown = false;
         if create {
             if let Some(previous) = self.editor.take()
                 && matches!(previous.kind, NativeControl::Dropdown(_))
             {
+                closed_dropdown = true;
                 unsafe { gtk_widget_destroy(previous.widget) }
             }
             self.input.reset();
@@ -1100,7 +1135,11 @@ impl Tab {
                 credential_has_login: editor.credential_has_login,
             });
             if create {
-                unsafe { gtk_widget_grab_focus(self.canvas) };
+                // A click has already focused the page. A script must not take
+                // the keyboard away from the address bar or a panel.
+                if closed_dropdown {
+                    unsafe { gtk_widget_grab_focus(self.canvas) };
+                }
                 self.input.focus(self.canvas);
             }
             self.position_editor();

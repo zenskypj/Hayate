@@ -1,5 +1,5 @@
+use crate::hash::HashMap;
 use std::{
-    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -76,9 +76,9 @@ impl SvgUses {
             }
         }
 
-        let mut current = HashMap::new();
-        let mut definitions = HashMap::new();
-        let mut uses = HashMap::new();
+        let mut current = HashMap::default();
+        let mut definitions = HashMap::default();
+        let mut uses = HashMap::default();
         for (id, node) in document.walk(Document::ROOT) {
             if node.namespace() != Some(Namespace::Svg) || node.name() != Some("use") {
                 continue;

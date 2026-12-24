@@ -1,6 +1,6 @@
 //! Third-party social resource policy and script-free X post previews.
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use serde::Deserialize;
 use url::Url;

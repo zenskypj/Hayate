@@ -26,7 +26,21 @@ mod number_bits {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl std::hash::Hash for Number {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Equality treats signed zeros as equal.
+        (if self.value == 0. {
+            0
+        } else {
+            self.value.to_bits()
+        })
+        .hash(state);
+        self.integer.hash(state);
+        self.spelling.hash(state);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Hash, Serialize, Deserialize)]
 pub enum Token {
     Whitespace,
     Ident(String),

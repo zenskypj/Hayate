@@ -75,6 +75,7 @@ pub(super) enum Formatter {
         locale: String,
         compact: bool,
         percent: bool,
+        currency: Option<(String, String)>,
         grouping: bool,
         minimum: usize,
         maximum: Option<usize>,
@@ -386,7 +387,7 @@ impl Realm {
             _ => self.to_object(value.clone())?,
         };
         let length = self.array_like_length(object)?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         let mut result = Vec::new();
         for i in 0..length {
             self.charge(1)?;
@@ -644,12 +645,41 @@ impl Realm {
                     .unwrap_or_else(|| self.web_preferences.preferred_language());
                 let mut compact = false;
                 let mut percent = false;
+                let mut currency = None;
                 let mut grouping = true;
                 let mut minimum = 0;
+                let mut explicit_minimum = false;
                 let mut maximum = None;
                 if let Some(id) = options {
                     let style = self.read_property(&Value::Object(id), &"style".into())?;
-                    percent = self.as_string(style)?.to_string_lossy() == "percent";
+                    let style = self.as_string(style)?.to_string_lossy();
+                    percent = style == "percent";
+                    if style == "currency" {
+                        let code = self.read_property(&Value::Object(id), &"currency".into())?;
+                        if code == Value::Undefined {
+                            return Err(Error::new(ErrorKind::Type, "currency is required").into());
+                        }
+                        let code = self.as_string(code)?.to_string_lossy().to_ascii_uppercase();
+                        if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+                            return Err(Error::new(ErrorKind::Range, "Invalid currency").into());
+                        }
+                        let display =
+                            self.read_property(&Value::Object(id), &"currencyDisplay".into())?;
+                        let display = if display == Value::Undefined {
+                            "symbol".into()
+                        } else {
+                            self.as_string(display)?.to_string_lossy()
+                        };
+                        if !matches!(
+                            display.as_str(),
+                            "symbol" | "code" | "name" | "narrowSymbol"
+                        ) {
+                            return Err(
+                                Error::new(ErrorKind::Range, "Invalid currencyDisplay").into()
+                            );
+                        }
+                        currency = Some((code, display));
+                    }
                     let notation = self.read_property(&Value::Object(id), &"notation".into())?;
                     compact = self.as_string(notation)?.to_string_lossy() == "compact";
                     for key in ["minimumFractionDigits", "maximumFractionDigits"] {
@@ -664,6 +694,7 @@ impl Realm {
                                 .into());
                             }
                             if key == "minimumFractionDigits" {
+                                explicit_minimum = true;
                                 minimum = digits as usize;
                             } else {
                                 maximum = Some(digits as usize);
@@ -673,10 +704,22 @@ impl Realm {
                     let group = self.read_property(&Value::Object(id), &"useGrouping".into())?;
                     grouping = group == Value::Undefined || group.truthy();
                 }
+                if let Some((code, _)) = &currency {
+                    let digits = match code.as_str() {
+                        "JPY" | "KRW" | "VND" | "CLP" => 0,
+                        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 3,
+                        _ => 2,
+                    };
+                    if !explicit_minimum {
+                        minimum = digits.min(maximum.unwrap_or(digits));
+                    }
+                    maximum.get_or_insert(digits.max(minimum));
+                }
                 Formatter::Number {
                     locale,
                     compact,
                     percent,
+                    currency,
                     grouping,
                     minimum,
                     maximum,
@@ -833,6 +876,7 @@ impl Realm {
                 Formatter::Number {
                     locale,
                     compact,
+                    currency,
                     percent,
                     grouping,
                     minimum,
@@ -843,10 +887,31 @@ impl Realm {
                 for (key, value) in [
                     ("locale", locale.as_str()),
                     ("numberingSystem", "latn"),
-                    ("style", if *percent { "percent" } else { "decimal" }),
+                    (
+                        "style",
+                        if currency.is_some() {
+                            "currency"
+                        } else if *percent {
+                            "percent"
+                        } else {
+                            "decimal"
+                        },
+                    ),
                     ("notation", if *compact { "compact" } else { "standard" }),
                 ] {
                     self.create_data_property(result, key.into(), Value::String(value.into()))?;
+                }
+                if let Some((code, display)) = currency {
+                    self.create_data_property(
+                        result,
+                        "currency".into(),
+                        Value::String(code.as_str().into()),
+                    )?;
+                    self.create_data_property(
+                        result,
+                        "currencyDisplay".into(),
+                        Value::String(display.as_str().into()),
+                    )?;
                 }
                 let group = if *grouping {
                     Value::String(if *compact { "min2" } else { "auto" }.into())
@@ -872,6 +937,8 @@ impl Realm {
             (
                 FormatMethod::NumberFormat | FormatMethod::NumberFormatToParts,
                 Formatter::Number {
+                    currency,
+                    locale,
                     compact,
                     percent,
                     grouping,
@@ -899,6 +966,23 @@ impl Realm {
                 let mut parts = Vec::new();
                 if value.is_sign_negative() && !value.is_nan() {
                     parts.push(("minusSign", "-"));
+                }
+                if let Some((code, display)) = currency
+                    && display != "name"
+                {
+                    let symbol = match (code.as_str(), display.as_str()) {
+                        (_, "code") => code.as_str(),
+                        ("JPY", _) if locale.split('-').next() == Some("ja") => "￥",
+                        ("JPY", _) => "¥",
+                        ("USD", _) => "$",
+                        ("EUR", _) => "€",
+                        ("GBP", _) => "£",
+                        _ => code.as_str(),
+                    };
+                    parts.push(("currency", symbol));
+                    if symbol == code {
+                        parts.push(("literal", " "));
+                    }
                 }
                 let default_precision = if *compact {
                     usize::from(value.abs() < 10.0)
@@ -936,6 +1020,19 @@ impl Realm {
                 }
                 if *percent {
                     parts.push(("percentSign", "%"));
+                }
+                if let Some((code, display)) = currency
+                    && display == "name"
+                {
+                    parts.push(("literal", " "));
+                    parts.push((
+                        "currency",
+                        if code == "JPY" && locale.starts_with("ja") {
+                            "円"
+                        } else {
+                            code.as_str()
+                        },
+                    ));
                 }
                 if matches!(method, FormatMethod::NumberFormat) {
                     let output: String = parts.into_iter().map(|(_, text)| text).collect();

@@ -213,6 +213,7 @@ impl Realm {
         let since_epoch = super::date::epoch_millis().floor();
         self.timers.time_origin = since_epoch;
         let performance = self.builtin(ObjectKind::Performance(start));
+        self.brand_platform_object(performance, "Performance");
         self.timers.performance = Some(performance);
         let mut parent = None;
         for name in [
@@ -251,6 +252,7 @@ impl Realm {
                 ("entryType", Value::String("navigation".into())),
                 ("type", Value::String("navigate".into())),
                 ("activationStart", Value::Number(0.0)),
+                ("domInteractive", Value::Number(0.0)),
                 ("startTime", Value::Number(0.0)),
                 ("duration", Value::Number(0.0)),
             ] {
@@ -1001,9 +1003,9 @@ impl Realm {
             }
             Handler::Source(source) => {
                 let source = source.to_string_lossy();
-                let result = self
-                    .check_string_compilation()
-                    .and_then(|()| self.execute_parsed(&source, || super::parser::parse(&source)));
+                let result = self.check_string_compilation().and_then(|()| {
+                    self.execute_parsed(&source, || super::parser::parse_once(&source))
+                });
                 let result = if self.dom.is_some() {
                     self.report_page_result(result, None)
                 } else {

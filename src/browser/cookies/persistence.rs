@@ -1,7 +1,8 @@
 //! Desktop-owned persistent cookie database. Each save applies only changed
 //! keys, so a second browser process cannot delete unrelated cookies.
 
-use std::{collections::HashMap, io, path::Path, time::Duration as StdDuration};
+use crate::hash::HashMap;
+use std::{io, path::Path, time::Duration as StdDuration};
 
 use super::*;
 use rusqlite::{Connection, params};
@@ -154,7 +155,7 @@ impl Database {
 
     pub(super) fn save(&mut self, contents: &Contents) -> io::Result<()> {
         let now = OffsetDateTime::now_utc();
-        let mut current = HashMap::new();
+        let mut current = HashMap::default();
         for entry in &contents.cookies {
             let CookieExpiration::AtUtc(expires) = entry.cookie.expires else {
                 continue;

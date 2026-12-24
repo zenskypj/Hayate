@@ -10,7 +10,7 @@ use crate::css::computed::{
 };
 
 impl Space {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Srgb => "srgb",
             Self::SrgbLinear => "srgb-linear",
@@ -291,6 +291,7 @@ pub(super) fn specified(value: &Component, depth: usize) -> Option<String> {
             &super::contextual(
                 value,
                 super::Units {
+                    zoom: 1.0,
                     length_percentage: false,
                     font: 16.0,
                     root: 16.0,

@@ -10,12 +10,13 @@ impl Session {
         &mut self,
         document: u64,
         field: Option<NodeId>,
-        event: KeyboardInput,
+        mut event: KeyboardInput,
         scroll: f64,
     ) {
         if self.document != document || self.loading {
             return;
         }
+        self.sync_editing();
         let Some(page) = self.page.as_mut() else {
             return;
         };
@@ -30,8 +31,23 @@ impl Session {
             .editing
             .map(|e| e.0)
             .filter(|&id| page.editable_value(id).is_some());
-        if field != editing {
-            return;
+        // The window learns about a new focus only with the next frame. Keys
+        // sent before that belong to the field that has the focus now.
+        if field.is_none()
+            && let Some(id) = editing
+        {
+            let m = event.modifiers;
+            if event.key == "Enter" && !event.release {
+                let cancel = self.background_cancel.clone();
+                self.commit(id, m, scroll, &cancel);
+                return;
+            }
+            if event.text.is_none()
+                && event.key.chars().count() == 1
+                && !(m.control || m.alt || m.meta)
+            {
+                event.text = Some(event.key.clone());
+            }
         }
         let target = editing
             .or(focus)
@@ -79,6 +95,14 @@ impl Session {
             self.update_media_controls(scroll);
             return;
         }
+        if !m.control
+            && !m.alt
+            && !m.meta
+            && let Some(id) = focus
+            && self.control_key(id, &event.key, scroll, &cancel)
+        {
+            return;
+        }
         if event.key == "Enter"
             && let Some(id) = focus
         {
@@ -113,6 +137,31 @@ impl Session {
             _ => return,
         };
         self.emit(None, Some(offset.max(0.)), false);
+    }
+
+    /// Default actions of keys on a focused control that has no text caret.
+    /// Returns false when the key should act on the page instead.
+    fn control_key(&mut self, id: NodeId, key: &str, scroll: f64, cancel: &AtomicBool) -> bool {
+        let Some(page) = self.page.as_mut() else {
+            return false;
+        };
+        let doc = page.document();
+        if key == " " && forms::pressed_by_space(doc, id) {
+            self.activate_node(id, PointerClick::default(), scroll, cancel);
+            return true;
+        }
+        if let Some(next) = forms::arrow_radio(doc, id, key) {
+            let _ = page.scripts().focus_element(Some(next));
+            self.activate_node(next, PointerClick::default(), scroll, cancel);
+            return true;
+        }
+        if !page.scripts().control_key(id, key).unwrap_or(false) {
+            return false;
+        }
+        if !self.poll_navigation(scroll, cancel) {
+            self.render(None, false);
+        }
+        true
     }
 
     pub(super) fn field_key(&mut self, id: NodeId, event: &KeyboardInput) {
@@ -317,6 +366,141 @@ mod tests {
         assert_eq!(
             s.page.as_ref().unwrap().editable_value(id).unwrap().0,
             "a日本語"
+        );
+    }
+
+    #[test]
+    fn typing_follows_focus_moved_by_scripts() {
+        let (sender, _views) = mpsc::channel();
+        let mut s = Session::new(sender, Network::default(), 100);
+        let mut page = s
+            .network
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts()
+            .evaluate(
+                r#"
+        document.body.innerHTML='<input id=a><input id=b><button id=c>x</button>';
+        const seen=[], a=document.getElementById("a"), b=document.getElementById("b");
+        a.addEventListener("change",()=>seen.push("change"));
+        a.addEventListener("input",()=>{if(a.value.length===2)b.focus()});
+        a.focus();
+        "#,
+            )
+            .unwrap();
+        let [a, b] = ["a", "b"].map(|id| page.document().element_by_id(id).unwrap());
+        s.page = Some(page);
+        s.loading = false;
+        // The window has not heard of the field yet, then still names the old one.
+        for (field, key) in [(None, "1"), (Some(a), "2"), (Some(a), "3"), (Some(b), "4")] {
+            let event = KeyboardInput {
+                key: key.into(),
+                text: field.map(|_| key.into()),
+                ..Default::default()
+            };
+            s.keyboard(s.document, field, event, 0.);
+        }
+        let page = s.page.as_mut().unwrap();
+        assert_eq!(
+            page.scripts()
+                .evaluate("[a.value,b.value,seen.join()].join('|')")
+                .unwrap(),
+            crate::js::Value::String("12|34|change".into())
+        );
+        assert_eq!(s.editing, Some((b, true)));
+        let page = s.page.as_mut().unwrap();
+        page.scripts()
+            .evaluate("document.getElementById('c').focus()")
+            .unwrap();
+        s.emit(None, None, false);
+        assert_eq!(s.editing, None);
+        // An untouched field focused by a script does not count as user work.
+        s.page
+            .as_mut()
+            .unwrap()
+            .scripts()
+            .evaluate("a.focus()")
+            .unwrap();
+        s.emit(None, None, false);
+        assert_eq!(s.editing, Some((a, false)));
+        assert!(!s.user_editing());
+        s.page
+            .as_mut()
+            .unwrap()
+            .scripts()
+            .evaluate("a.blur(); b.setAttribute('autofocus', '')")
+            .unwrap();
+        s.emit(None, None, false);
+        assert_eq!(s.editing, None);
+        s.document += 1;
+        s.emit(None, None, false);
+        assert_eq!(s.editing, Some((b, false)));
+    }
+
+    #[test]
+    fn keys_operate_focused_controls_instead_of_scrolling() {
+        let (sender, _views) = mpsc::channel();
+        let mut s = Session::new(sender, Network::default(), 100);
+        let mut page = s
+            .network
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts()
+            .evaluate(
+                r#"
+        document.body.innerHTML=`<input type=range id=range min=0 max=1 step=0.1 value=0.5>
+            <select id=select><option>a<option disabled>b<option>c</select>
+            <input type=radio name=g id=r1 checked><input type=radio name=g id=r2 disabled>
+            <input type=radio name=g id=r3><input type=checkbox id=check>
+            <button type=button id=button>x</button>`;
+        let seen=[];
+        for(const type of ["input","change","click"])
+            document.addEventListener(type,e=>seen.push(e.target.id+":"+type));
+        "#,
+            )
+            .unwrap();
+        s.page = Some(page);
+        s.loading = false;
+        for (id, key, expected) in [
+            ("range", "ArrowRight", "0.6|range:input,range:change"),
+            ("range", "End", "1|range:input,range:change"),
+            ("range", "ArrowUp", "1|"),
+            ("select", "ArrowDown", "c|select:input,select:change"),
+            ("select", "ArrowDown", "c|"),
+            ("select", "Home", "a|select:input,select:change"),
+            ("r1", "ArrowDown", "on|r3:click,r3:input,r3:change"),
+            ("check", " ", "on|check:click,check:input,check:change"),
+            ("button", " ", "|button:click"),
+        ] {
+            let page = s.page.as_mut().unwrap();
+            let node = page.document().element_by_id(id).unwrap();
+            page.scripts().focus_element(Some(node)).unwrap();
+            let event = KeyboardInput {
+                key: key.into(),
+                ..Default::default()
+            };
+            s.keyboard(s.document, None, event, 0.);
+            assert_eq!(
+                s.page
+                    .as_mut()
+                    .unwrap()
+                    .scripts()
+                    .evaluate(&format!(
+                        "document.getElementById('{id}').value+'|'+seen.splice(0).join(',')"
+                    ))
+                    .unwrap(),
+                crate::js::Value::String(expected.into()),
+                "{id} {key}"
+            );
+        }
+        assert_eq!(
+            s.page
+                .as_mut()
+                .unwrap()
+                .scripts()
+                .evaluate("[r1.checked,r3.checked,check.checked,document.activeElement.id].join()")
+                .unwrap(),
+            crate::js::Value::String("false,true,true,button".into())
         );
     }
 }

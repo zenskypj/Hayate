@@ -33,7 +33,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
     }
 
-    fn list_number(&mut self, id: NodeId) -> i64 {
+    pub(super) fn list_number(&mut self, id: NodeId) -> i64 {
         if let Some(&number) = self.list_numbers.get(&id) {
             return number;
         }

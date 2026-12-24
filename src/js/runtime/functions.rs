@@ -7,7 +7,14 @@ use super::{
 pub(super) struct Bound {
     pub(super) target: Value,
     receiver: Value,
-    arguments: Vec<Value>,
+    arguments: Box<[Value]>,
+    // For ordinary calls only, the innermost chain supplying every
+    // observable parameter. It is always reachable via target.
+    call_prefix: Option<ObjectId>,
+    arity: usize,
+    prefix_len: usize,
+    layers: usize,
+    base_cost: usize,
 }
 
 impl Bound {
@@ -149,7 +156,38 @@ impl Realm {
             }
             name.extend_from_slice(target_name.units());
         }
+        // Each new argument contributes to the charge of its own layer
+        // and every inner layer. Store totals, never flattened copies.
+        let (prefix, depth, cost, arity, call_prefix) = match &self.objects[id.0].kind {
+            ObjectKind::BoundFunction(inner) => (
+                inner.prefix_len,
+                inner.layers,
+                inner.base_cost,
+                inner.arity,
+                inner
+                    .call_prefix
+                    .or_else(|| (inner.prefix_len >= inner.arity).then_some(id)),
+            ),
+            // Only use AST metadata. The public length is configurable and
+            // neither proxies nor functions observing arguments can be cut.
+            ObjectKind::Function(closure)
+                if closure.function.kind == parser::FunctionKind::Ordinary
+                    && !closure.function.needs_arguments
+                    && closure.function.rest.is_none() =>
+            {
+                (0, 0, 0, closure.function.parameters.len(), None)
+            }
+            _ => (0, 0, 0, usize::MAX, None),
+        };
+        let layers = depth + 1;
         let function = self.object(ObjectKind::BoundFunction(Box::new(Bound {
+            arity,
+            call_prefix,
+            prefix_len: prefix.saturating_add(arguments.len()),
+            layers,
+            base_cost: cost
+                .saturating_add(1)
+                .saturating_add(layers.saturating_mul(arguments.len())),
             target,
             receiver,
             arguments: arguments.collect(),
@@ -166,66 +204,88 @@ impl Realm {
         arguments: Vec<Value>,
         mut new_target: Option<&mut ObjectId>,
     ) -> RuntimeResult<(Value, Option<Value>, Vec<Value>)> {
-        if !matches!(target, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::BoundFunction(_)))
-        {
+        let Value::Object(first) = target else {
             return Ok((target, receiver, arguments));
-        }
-        let first = target.clone();
-        let mut count = arguments.len();
-        let mut layers = 0;
-        while let Value::Object(id) = target
-            && let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind
+        };
+        let ObjectKind::BoundFunction(bound) = &self.objects[first.0].kind else {
+            return Ok((target, receiver, arguments));
+        };
+        let prefix = bound.prefix_len;
+        let shortcut = bound
+            .call_prefix
+            .filter(|_| receiver.is_some() && new_target.is_none());
+        let arity = bound.arity;
+        let count = prefix.saturating_add(arguments.len());
+        let period = if self.profile.is_some() { 128 } else { 4096 };
+        let cost = bound
+            .base_cost
+            .saturating_add(bound.layers.saturating_mul(arguments.len()));
+        if count <= self.limits.value_units()
+            && cost < usize::MAX
+            && cost <= self.steps
+            && bound.layers < (period - self.charge_ticks % period) as usize
         {
-            count = count.saturating_add(bound.arguments.len());
-            // Preserve the previous per-layer budget, even though the actual
-            // copies below are now linear in the final argument count.
-            self.charge_arguments(count)?;
-            let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind else {
+            self.steps -= cost;
+            self.charge_ticks += bound.layers as u32;
+        } else {
+            // Keep every poll and the first failing charge in the same place.
+            let mut running = arguments.len();
+            let mut current = first;
+            while let ObjectKind::BoundFunction(layer) = &self.objects[current.0].kind {
+                running = running.saturating_add(layer.arguments.len());
+                let Value::Object(next) = layer.target else {
+                    unreachable!()
+                };
+                current = next;
+                self.charge_arguments(running)?;
+            }
+        }
+        // Charge the full logical chain first. Construction must still
+        // visit every layer to perform new.target substitution.
+        let mut id = shortcut.unwrap_or(first);
+        let mut combined = Vec::with_capacity(if shortcut.is_some() {
+            arity + 8
+        } else if prefix == 0 {
+            0
+        } else {
+            count
+        });
+        loop {
+            let ObjectKind::BoundFunction(layer) = &self.objects[id.0].kind else {
+                unreachable!()
+            };
+            let Value::Object(next) = layer.target else {
                 unreachable!()
             };
             if let Some(new_target) = new_target.as_deref_mut()
                 && *new_target == id
-                && let Value::Object(next) = &bound.target
             {
-                *new_target = *next;
+                *new_target = next;
             }
-            target = bound.target.clone();
-            if receiver.is_some() {
-                receiver = Some(bound.receiver.clone());
+            let take = if shortcut.is_some() {
+                arity
+                    .saturating_sub(layer.prefix_len - layer.arguments.len())
+                    .min(layer.arguments.len())
+            } else {
+                layer.arguments.len()
+            };
+            combined.extend(layer.arguments[..take].iter().rev().cloned());
+            if layer.layers == 1 {
+                target = Value::Object(next);
+                if receiver.is_some() {
+                    receiver = Some(layer.receiver.clone());
+                }
+                break;
             }
-            layers += 1;
+            id = next;
         }
-
-        let prefix = count - arguments.len();
-        if prefix == 0 {
+        if prefix == 0 && shortcut.is_none() {
             return Ok((target, receiver, arguments));
         }
-        let mut combined = Vec::with_capacity(count);
-        if layers == 1 {
-            let Value::Object(id) = first else {
-                unreachable!()
-            };
-            let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind else {
-                unreachable!()
-            };
-            combined.extend(bound.arguments.iter().cloned());
-        } else {
-            // Walking outer to inner and filling backwards gives the final
-            // inner -> outer -> call ordering without a temporary chain Vec.
-            combined.resize(prefix, Value::Undefined);
-            let mut end = prefix;
-            let mut current = first;
-            while let Value::Object(id) = current
-                && let ObjectKind::BoundFunction(bound) = &self.objects[id.0].kind
-            {
-                let start = end - bound.arguments.len();
-                combined[start..end].clone_from_slice(&bound.arguments);
-                end = start;
-                current = bound.target.clone();
-            }
-            debug_assert_eq!(end, 0);
+        combined.reverse();
+        if shortcut.is_none() {
+            combined.extend(arguments);
         }
-        combined.extend(arguments);
         Ok((target, receiver, combined))
     }
 

@@ -47,6 +47,8 @@ pub(in crate::js::runtime) struct Bitmap {
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::js::runtime) enum Paint {
+    GetTransform,
+    IsContextLost,
     Begin,
     Close,
     Move,
@@ -232,6 +234,8 @@ impl Realm {
             ("transform", 6, Paint::Transform(3)),
             ("setTransform", 6, Paint::Transform(4)),
             ("resetTransform", 0, Paint::Transform(5)),
+            ("getTransform", 0, Paint::GetTransform),
+            ("isContextLost", 0, Paint::IsContextLost),
             ("clip", 0, Paint::Clip),
             ("setLineDash", 1, Paint::SetLineDash),
             ("getLineDash", 0, Paint::GetLineDash),
@@ -1021,6 +1025,17 @@ impl Realm {
                     *style = snapshot;
                 }
                 return Ok(Value::Undefined);
+            }
+            Paint::IsContextLost => {
+                return Ok(Value::Boolean(
+                    !self.canvas_document().canvas_styles.contains_key(&node),
+                ));
+            }
+            Paint::GetTransform => {
+                let values =
+                    self.array_values(self.canvas_transform(node).into_iter().map(Value::Number))?;
+                let ctor = self.property(&Value::Object(ObjectId::GLOBAL), &"DOMMatrix".into());
+                return self.construct(ctor, vec![values]);
             }
             Paint::Transform(kind) => {
                 let mut values = [0.0; 6];
@@ -2289,7 +2304,7 @@ impl Realm {
         };
         font.language = language
             .filter(|language| !language.is_empty())
-            .map(str::to_owned);
+            .map(Into::into);
         let inherited_direction = || {
             ancestors()
                 .filter_map(|id| document.node(id).attribute("dir"))
@@ -2413,7 +2428,7 @@ fn path_bounds(path: &[PathPart]) -> Option<[f64; 4]> {
 }
 
 /// Flattens a device-space canvas path into closed polygons.
-fn flatten_path(path: &[PathPart]) -> Vec<Vec<[f64; 2]>> {
+pub(in crate::js::runtime) fn flatten_path(path: &[PathPart]) -> Vec<Vec<[f64; 2]>> {
     let mut subpaths = Vec::new();
     let mut current: Vec<[f64; 2]> = Vec::new();
     fn finish(current: &mut Vec<[f64; 2]>, subpaths: &mut Vec<Vec<[f64; 2]>>) {

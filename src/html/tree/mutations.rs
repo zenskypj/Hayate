@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use super::{Document, NodeId, NodeKind, forms};
 
@@ -90,7 +90,9 @@ impl Document {
     pub(crate) fn set_owner_document(&mut self, id: NodeId, owner: NodeId) {
         let mut pending = vec![id];
         while let Some(node) = pending.pop() {
-            self.nodes[node.index()].owner = owner;
+            if self.node(node).owner != owner {
+                self.nodes[node.index()].owner = owner;
+            }
             pending.extend(self.nodes[node.index()].children.iter().copied());
         }
     }
@@ -170,9 +172,12 @@ impl Document {
             InsertPosition::Before(None) | InsertPosition::Move(None) => current.len(),
             InsertPosition::ReplaceAll => usize::from(self.template_content(parent).is_some()),
         };
-        let ancestors =
-            std::iter::successors(Some(parent), |id| self.node(*id).parent).collect::<HashSet<_>>();
-        if node.is_some_and(|node| ancestors.contains(&node)) {
+        // A fragment contains each of its children, so testing the incoming
+        // root once also rules out cycles through any of those children.
+        if let Some(node) = node
+            && std::iter::successors(Some(parent), |id| self.node(*id).parent)
+                .any(|ancestor| ancestor == node)
+        {
             return Err(TreeError::Hierarchy);
         }
         let added = match node {
@@ -196,42 +201,48 @@ impl Document {
         {
             return Err(TreeError::Hierarchy);
         }
-        if added.iter().any(|&id| {
-            ancestors.contains(&id)
-                || match self.node(id).kind {
-                    NodeKind::Document | NodeKind::Fragment => true,
-                    NodeKind::Doctype { .. } => !document,
-                    NodeKind::Text(_) => document,
-                    _ => false,
-                }
+        if added.iter().any(|&id| match self.node(id).kind {
+            NodeKind::Document | NodeKind::Fragment => true,
+            NodeKind::Doctype { .. } => !document,
+            NodeKind::Text(_) => document,
+            _ => false,
         }) {
             return Err(TreeError::Hierarchy);
         }
 
-        let moving = added.iter().copied().collect::<HashSet<_>>();
-        let mut children = Vec::with_capacity(current.len() + added.len());
+        // Appending nodes from elsewhere leaves every existing sibling in
+        // place. Defer extending the actual list until after notifications
+        // and adoption, just as for a fully rebuilt child list.
+        let append = !document
+            && matches!(position, InsertPosition::Before(None))
+            && added.iter().all(|&id| self.node(id).parent != Some(parent));
         let mut removed = Vec::new();
-        let mut new_index = 0;
-        for (index, &child) in current.iter().enumerate() {
-            if index == insertion {
+        let mut new_index = current.len();
+        let mut children = Vec::new();
+        if !append {
+            let moving = added.iter().copied().collect::<HashSet<_>>();
+            children.reserve(current.len() + added.len());
+            for (index, &child) in current.iter().enumerate() {
+                if index == insertion {
+                    new_index = children.len();
+                    children.extend_from_slice(&added);
+                }
+                if moving.contains(&child) {
+                    if matches!(position, InsertPosition::ReplaceAll) {
+                        removed.push(child);
+                    }
+                    continue;
+                }
+                match position {
+                    InsertPosition::Replace(replaced) if child == replaced => removed.push(child),
+                    InsertPosition::ReplaceAll if index >= insertion => removed.push(child),
+                    _ => children.push(child),
+                }
+            }
+            if insertion == current.len() {
                 new_index = children.len();
                 children.extend_from_slice(&added);
             }
-            if moving.contains(&child) {
-                if matches!(position, InsertPosition::ReplaceAll) {
-                    removed.push(child);
-                }
-                continue;
-            }
-            match position {
-                InsertPosition::Replace(replaced) if child == replaced => removed.push(child),
-                InsertPosition::ReplaceAll if index >= insertion => removed.push(child),
-                _ => children.push(child),
-            }
-        }
-        if insertion == current.len() {
-            new_index = children.len();
-            children.extend_from_slice(&added);
         }
         if document {
             let mut element = false;
@@ -246,13 +257,24 @@ impl Document {
             }
         }
 
+        self.queries.clear();
         let fragment = node.filter(|&node| matches!(self.node(node).kind, NodeKind::Fragment));
         if let Some(fragment) = fragment {
+            // Live iterators can inspect adjacent siblings during removal.
+            // With no cursors the list can instead be drained in one pass.
+            let adjust = !self.cursors.is_empty();
             for &child in &added {
-                self.cursor_remove(child, fragment, 0);
+                if adjust {
+                    self.cursor_remove(child, fragment, 0);
+                }
                 self.preserve_subtree_observers(fragment, child);
                 self.nodes[child.index()].parent = None;
-                self.nodes[fragment.index()].children.remove(0);
+                if adjust {
+                    self.nodes[fragment.index()].children.remove(0);
+                }
+            }
+            if !adjust {
+                self.nodes[fragment.index()].children.clear();
             }
             if self.observers.is_some() {
                 self.queue_child_list(fragment, Vec::new(), added.clone(), None, None);
@@ -273,16 +295,23 @@ impl Document {
                 }
             }
         }
+        let adjust = !self.cursors.is_empty();
         for &child in &removed {
             self.picture_child_changed(parent, child);
-            if let Some(index) = self.dom_children(parent).iter().position(|&id| id == child) {
+            if adjust
+                && let Some(index) = self.dom_children(parent).iter().position(|&id| id == child)
+            {
                 self.cursor_remove(child, parent, index);
             }
             self.preserve_subtree_observers(parent, child);
             self.nodes[child.index()].parent = None;
-            self.nodes[parent.index()]
-                .children
-                .retain(|&id| id != child);
+            // Only live cursors need the intermediate sibling lists.
+            // The completed replacement below already excludes these nodes.
+            if adjust {
+                self.nodes[parent.index()]
+                    .children
+                    .retain(|&id| id != child);
+            }
         }
         let dom_index =
             new_index.saturating_sub(usize::from(self.template_content(parent).is_some()));
@@ -297,6 +326,8 @@ impl Document {
         if self.observers.is_some() {
             let (previous, next) = if matches!(position, InsertPosition::ReplaceAll) {
                 (None, None)
+            } else if append {
+                (self.nodes[parent.index()].children.last().copied(), None)
             } else {
                 (
                     new_index.checked_sub(1).map(|index| children[index]),
@@ -317,7 +348,13 @@ impl Document {
                 }
             }
         }
-        self.nodes[parent.index()].children = children;
+        if append {
+            self.nodes[parent.index()]
+                .children
+                .extend_from_slice(&added);
+        } else {
+            self.nodes[parent.index()].children = children;
+        }
         for id in added {
             self.picture_child_changed(parent, id);
         }

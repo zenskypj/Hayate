@@ -2,18 +2,18 @@
 //! Every use checks its current document, origin and attachment. A reference
 //! for an old document cannot become a reference to a new occupant of the
 //! same iframe, even if the heaps happen to reuse the same object index.
-use super::super::{PropertyKey, gc::Mark, structured_clone::Graph};
+use super::super::{PropertyKey, callback_clock::DispatchTime, gc::Mark, structured_clone::Graph};
 use super::{
     Fault, MAX_BYTES, Native, ObjectId, ObjectKind, Realm, RuntimeResult, ScriptPage, Value,
     Windows,
 };
+use crate::hash::HashMap;
 use crate::{
     browser::Page,
     html::{Document, NodeId},
 };
 use std::{
     cell::RefCell,
-    collections::HashMap,
     rc::{Rc, Weak},
     sync::Arc,
 };
@@ -69,9 +69,13 @@ impl ScriptPage {
             child.binding = Binding {
                 page: page.map(Rc::downgrade).unwrap_or_default(),
                 generation: windows.access.generation,
-                wrappers: HashMap::new(),
+                wrappers: HashMap::default(),
             };
         }
+    }
+
+    pub(crate) fn has_parent_activity(&self) -> bool {
+        self.realm.windows.access.parent_activity
     }
 
     /// Flush promise reactions only once the parent has returned to the
@@ -93,7 +97,7 @@ impl Realm {
         let child = self.windows.children.get(&node)?;
         if child.binding.generation != reference.generation
             || dom.tree_root(node, true) != Document::ROOT
-            || dom.document.node(node).attribute("sandbox").is_some()
+            || crate::browser::frame_sandbox::Restrictions::of(dom.document.node(node)).inert
             || dom.document.node(node).attribute("srcdoc").is_some()
         {
             return None;
@@ -265,11 +269,38 @@ impl Realm {
             child.reset_budget();
             child.windows.access.parent_activity = true;
         }
-        if let Some(end) = self.deadline {
-            child.deadline = Some(child.deadline.map_or(end, |d| d.min(end)));
-        }
+        // Synchronous cross-frame calls execute on the caller's thread.
+        // Loan the earlier watchdog (including its single CPU credit) for
+        // this call only. A later parent task must not inherit its deadline.
+        let original = child.deadline;
+        let borrow = self
+            .deadline
+            .is_some_and(|end| original.is_none_or(|d| end < d));
+        let saved = if borrow {
+            child.deadline = self.deadline;
+            let mut clock = self.callback_clock;
+            if let (Some(clock), Some(limit)) = (&mut clock, original) {
+                clock.clamp(limit);
+            }
+            std::mem::replace(&mut child.callback_clock, clock)
+        } else {
+            None
+        };
         let before = child.steps;
         let result = op(self, child);
+        if borrow {
+            let clock = std::mem::replace(&mut child.callback_clock, saved);
+            // A child event may impose a shorter local cap. Do not carry
+            // that cap or its clock back into the caller.
+            if clock.is_none() && self.callback_clock.is_some() {
+                // The child used the caller's single credit or timed out.
+                self.callback_clock = None;
+                if child.deadline > self.deadline {
+                    self.deadline = child.deadline;
+                }
+            }
+            child.deadline = original;
+        }
         let charge = self.charge(before.saturating_sub(child.steps));
         // The child watchdog zeros its step counter when it fires. Keep the
         // original diagnostic even if charging that task exhausted our budget.
@@ -437,7 +468,8 @@ impl Realm {
         let Some(reference) = self.reference_for(id) else {
             return Err(self.frame_security_error());
         };
-        self.access_frame(reference, |parent, child| {
+        let mut dispatch = None;
+        let value = self.access_frame(reference, |parent, child| {
             let mut args = Vec::with_capacity(arguments.len());
             let mut events = Vec::new();
             for argument in arguments {
@@ -457,7 +489,22 @@ impl Realm {
             let function = Value::Object(reference.object);
             let result = if let Some(receiver) = receiver {
                 let receiver = parent.import_to_frame(child, reference, receiver)?;
-                child.call(function, receiver, args)
+                // Only a completed native dispatch in a live child counts.
+                // Synthetic events in this realm and arbitrary functions
+                // accepting an Event argument keep the ordinary budget.
+                let started = matches!(
+                    child.objects[reference.object.0].kind,
+                    ObjectKind::Native(Native::Event(super::super::events::Method::Dispatch))
+                )
+                .then(DispatchTime::now);
+                let result = child.call(function, receiver, args);
+                if let Some(start) = started
+                    && result.is_ok()
+                    && child.steps != 0
+                {
+                    dispatch = Some((start, DispatchTime::now()));
+                }
+                result
             } else {
                 child.construct(function, args)
             };
@@ -474,7 +521,13 @@ impl Realm {
                     ))
                 }
             }
-        })
+        })?;
+        if let Some((start, end)) = dispatch
+            && let (Some(clock), Some(deadline)) = (&mut self.callback_clock, &mut self.deadline)
+        {
+            clock.finish_dispatch(deadline, start, end);
+        }
+        Ok(value)
     }
 
     pub(in crate::js::runtime) fn frame_constructor(

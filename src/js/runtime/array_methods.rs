@@ -418,6 +418,9 @@ impl Realm {
     }
 
     pub(super) fn array_like_length(&mut self, object: ObjectId) -> RuntimeResult<i64> {
+        if let ObjectKind::Array(length) = self.objects[object.0].kind {
+            return Ok(i64::from(length));
+        }
         let length = self.get(&Reference::Property(Value::Object(object), "length".into()))?;
         Ok(integer_or_zero(self.as_number(length)?).clamp(0.0, 9_007_199_254_740_991.0) as i64)
     }
@@ -897,6 +900,10 @@ impl Realm {
             }
             ToReversed => {
                 let result = self.copying_array_result(length)?;
+                if let Some(values) = self.packed_source(object, length) {
+                    let copy = values.iter().rev().cloned().collect();
+                    return self.finish_packed_copy(result, copy);
+                }
                 for index in 0..length {
                     let value = self.read_property(&receiver, &index_key(length - index - 1))?;
                     self.create_data_property(result, index_key(index), value)?;
@@ -946,6 +953,14 @@ impl Realm {
                     .into());
                 }
                 let result = self.copying_array_result(new_length)?;
+                // Recheck after argument coercions, which can mutate the source.
+                if let Some(values) = self.packed_source(object, length) {
+                    let mut copy = Vec::with_capacity(new_length as usize);
+                    copy.extend_from_slice(&values[..start as usize]);
+                    copy.extend(args.into_iter().skip(2));
+                    copy.extend_from_slice(&values[(start + delete) as usize..]);
+                    return self.finish_packed_copy(result, copy);
+                }
                 let mut target = 0;
                 for source in 0..start {
                     let value = self.read_property(&receiver, &index_key(source))?;
@@ -967,6 +982,114 @@ impl Realm {
             }
             _ => unreachable!(),
         }
+    }
+
+    // A fresh copy immediately consumed by one indexed read cannot escape.
+    // Require the actual builtin, a complete packed source and an own result
+    // index. Otherwise a trap, coercion or inherited getter may observe it.
+    pub(super) fn projected_copy(&self, operands: &[Value], key: &Value) -> Option<(Value, usize)> {
+        let [Value::Object(source), Value::Object(callee), args @ ..] = operands else {
+            return None;
+        };
+        let function = &self.objects[callee.0];
+        let ObjectKind::Native(Native::ArrayMethod(method)) = function.kind else {
+            return None;
+        };
+        if function.realm != self.intrinsics.id
+            || self.call_depth >= self.limits.call_depth
+            || self.allocation_profile.is_some()
+        {
+            return None;
+        }
+        let ObjectKind::Array(len) = self.objects[source.0].kind else {
+            return None;
+        };
+        let values = self.packed_source(*source, i64::from(len))?;
+        let Value::Number(index) = *key else {
+            return None;
+        };
+        let i = index as usize;
+        if i as f64 != index || i >= u32::MAX as usize {
+            return None;
+        }
+        let len = values.len();
+        let (value, size) = match method {
+            Method::ToReversed => (values.get(len.checked_sub(i + 1)?)?, len),
+            Method::ToSpliced => {
+                let start = match args.first() {
+                    None => 0,
+                    Some(Value::Number(n)) => relative_index(integer_or_zero(*n), len as i64)
+                        .clamp(0., len as f64)
+                        as usize,
+                    _ => return None,
+                };
+                let delete = match args.get(1) {
+                    None if args.is_empty() => 0,
+                    None => len - start,
+                    Some(Value::Number(n)) => {
+                        integer_or_zero(*n).clamp(0., (len - start) as f64) as usize
+                    }
+                    _ => return None,
+                };
+                let inserted = args.len().saturating_sub(2);
+                let size = len - delete + inserted;
+                if size > u32::MAX as usize || i >= size {
+                    return None;
+                }
+                let value = if i < start {
+                    &values[i]
+                } else if i < start + inserted {
+                    &args[2 + i - start]
+                } else {
+                    &values[i - inserted + delete]
+                };
+                (value, size)
+            }
+            _ => return None,
+        };
+        Some((value.clone(), size))
+    }
+
+    pub(super) fn charge_projected_copy(&mut self, size: usize) -> RuntimeResult<()> {
+        // Match call_in_scope and copying_array_result. The virtual object
+        // and its own properties consume the same allocation budget.
+        self.schedule_mutation_observers()?;
+        self.charge(1)?;
+        self.allocate()?;
+        self.charge(size)?;
+        if self.limits.allocations.saturating_sub(self.allocations) < size {
+            for _ in 0..size {
+                self.allocate()?;
+            }
+        } else {
+            self.allocations += size;
+        }
+        self.schedule_mutation_observers()
+    }
+
+    fn packed_source(&self, id: ObjectId, length: i64) -> Option<&[Value]> {
+        let object = &self.objects[id.0];
+        if matches!(object.kind, ObjectKind::Array(n) if i64::from(n) == length)
+            && object.descriptors.is_empty()
+            && let super::own_properties::OwnProperties::Dense(values) = &object.properties
+            && values.len() == length as usize
+        {
+            Some(values)
+        } else {
+            None
+        }
+    }
+
+    // Fresh arrays have default data attributes. Avoid storing a descriptor
+    // and key for every index, but keep the normal property allocation budget.
+    fn finish_packed_copy(&mut self, result: ObjectId, values: Vec<Value>) -> RuntimeResult<Value> {
+        for _ in 0..values.len() {
+            self.allocate()?;
+            self.objects[result.0].charges += 1;
+        }
+        self.objects[result.0].properties =
+            super::own_properties::OwnProperties::Dense(values.into());
+        Ok(Value::Object(result))
     }
 
     fn copying_array_result(&mut self, length: i64) -> RuntimeResult<ObjectId> {

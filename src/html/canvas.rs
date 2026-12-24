@@ -94,7 +94,7 @@ impl Default for CanvasTextStyle {
                 language: None,
                 letter_spacing: 0.0,
                 word_spacing: 0.0,
-                features: String::new(),
+                features: Default::default(),
             },
             font_css: "10px sans-serif".into(),
             align: "start",

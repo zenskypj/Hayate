@@ -1,4 +1,5 @@
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use crate::hash::HashMap;
+use std::{rc::Rc, sync::Arc};
 
 use super::{
     BindingKind, Closure, Error, ErrorKind, Expr, Function, ObjectId, ObjectKind, PropertyKey,
@@ -75,6 +76,12 @@ pub(super) struct PrivateElements {
 }
 
 impl PrivateElements {
+    pub(super) fn associate(&self, mark: &mut super::gc::Mark) {
+        for &id in self.elements.keys() {
+            mark.associate(id);
+        }
+    }
+
     pub(super) fn trace_object(&self, id: ObjectId, mark: &mut super::gc::Mark) {
         if let Some(elements) = self.elements.get(&id) {
             for element in elements.values() {
@@ -529,7 +536,7 @@ impl Realm {
     }
 
     fn declare_private_names(&mut self, scope: ScopeId, class: &Class) -> RuntimeResult<()> {
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         for element in &class.elements {
             if let Expr::PrivateName(name) = &element.key
                 && !names.contains_key(name)

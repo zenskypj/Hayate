@@ -1220,7 +1220,7 @@ mod tests {
     #[test]
     fn every_module_has_unique_art_and_resolvable_parents() {
         let html = module_store(&Settings::default(), None);
-        let mut art = std::collections::HashSet::new();
+        let mut art = crate::hash::HashSet::default();
         for item in html.split("data-item=\"").skip(1) {
             let id = item.split('"').next().unwrap();
             let path = preview::artwork(id);

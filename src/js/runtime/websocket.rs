@@ -479,7 +479,7 @@ struct Target {
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 fn valid_protocols(protocols: &[String]) -> bool {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::hash::HashSet::default();
     protocols.iter().all(|protocol| {
         !protocol.is_empty()
             && protocol

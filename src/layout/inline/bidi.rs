@@ -198,6 +198,7 @@ impl Inline {
                     .unwrap_or(bidi.paragraph_level);
                 t.rtl = level.is_rtl();
                 t.override_direction |= needs_override(&t.text, t.rtl);
+                piece.flipped = level.is_rtl();
                 pieces.push(piece);
                 runs.push(level);
                 continue;
@@ -226,6 +227,15 @@ impl Inline {
                     measure.measure(&t.font, &t.text).advance.min(remaining)
                 };
                 part.fragment.rect.width = width;
+                part.flipped = level.is_rtl();
+                if let Some(sides) = &mut part.sides {
+                    if start != range.start {
+                        sides.opened.clear();
+                    }
+                    if end != range.end {
+                        sides.closed.clear();
+                    }
+                }
                 remaining -= width;
                 pieces.push(part);
                 runs.push(level);
@@ -234,8 +244,9 @@ impl Inline {
         }
         let mut x = 0.0;
         for i in BidiInfo::reorder_visual(&runs) {
-            pieces[i].fragment.rect.x = x;
-            x += pieces[i].fragment.rect.width;
+            let [before, after] = pieces[i].around();
+            pieces[i].fragment.rect.x = x + before;
+            x += before + pieces[i].fragment.rect.width + after;
         }
         self.line = pieces;
         true

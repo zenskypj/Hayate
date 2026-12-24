@@ -1,8 +1,7 @@
 pub(super) mod modules;
-use std::{
-    collections::{HashSet, VecDeque},
-    sync::Arc,
-};
+mod resources;
+use crate::hash::HashSet;
+use std::{collections::VecDeque, sync::Arc};
 
 use super::{
     Error, JsString,
@@ -213,6 +212,13 @@ pub(super) enum ImportPhase {
     Source,
 }
 
+/// Where a call appears. A direct `eval` needs the strictness of that code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CallSite {
+    pub offset: usize,
+    pub strict: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Expr {
     Number(f64),
@@ -238,7 +244,7 @@ pub(super) enum Expr {
     SuperCall(Vec<Expr>),
     SuperMember(Box<Expr>),
     Member(Box<Expr>, Box<Expr>, usize),
-    Call(Box<Expr>, Vec<Expr>, usize),
+    Call(Box<Expr>, Vec<Expr>, CallSite),
     OptionalChain(Box<Expr>, Vec<ChainPart>),
     Template(Arc<Template>),
     TaggedTemplate(Box<Expr>, Arc<Template>),
@@ -285,9 +291,26 @@ pub(super) fn parse(source: &str) -> Result<Arc<[Stmt]>, Error> {
 }
 
 pub(super) fn parse_script(source: &str) -> Result<(Arc<[Stmt]>, bool), Error> {
+    parse_owned(source).map(|(statements, strict)| (statements.into(), strict))
+}
+
+/// Parse the source of an `eval` call. Direct calls inherit strict mode.
+pub(super) fn parse_eval(source: &str, strict: bool) -> Result<(Vec<Stmt>, bool), Error> {
     let mut parser = Parser::new(source);
-    let (statements, strict) = parser.directive_statements(Context::default(), false)?;
-    Ok((statements.into(), strict))
+    parser.strict = strict;
+    let (statements, use_strict) = parser.directive_statements(Context::default(), false)?;
+    Ok((statements, strict || use_strict))
+}
+
+// One-shot evaluations can consume the parser's buffer without copying
+// top-level statements into a reference-counted allocation.
+pub(super) fn parse_once(source: &str) -> Result<Vec<Stmt>, Error> {
+    parse_owned(source).map(|(statements, _)| statements)
+}
+
+fn parse_owned(source: &str) -> Result<(Vec<Stmt>, bool), Error> {
+    let mut parser = Parser::new(source);
+    parser.directive_statements(Context::default(), false)
 }
 
 pub(super) fn parse_dynamic_function(parameters: &str, body: &str) -> Result<Arc<Function>, Error> {
@@ -376,7 +399,7 @@ struct Parser<'a> {
 
 #[derive(Default)]
 struct PrivateContext {
-    declarations: std::collections::HashMap<String, (bool, u8)>,
+    declarations: crate::hash::HashMap<String, (bool, u8)>,
     references: Vec<(String, usize)>,
 }
 
@@ -391,7 +414,7 @@ impl<'a> Parser<'a> {
             remaining_depth: MAX_SYNTAX_DEPTH,
             labels: Vec::new(),
             next_label: 0,
-            rejected_arrow_heads: HashSet::new(),
+            rejected_arrow_heads: HashSet::default(),
             super_context: None,
             arguments_references: 0,
             function_kind: FunctionKind::Ordinary,
@@ -597,10 +620,12 @@ impl<'a> Parser<'a> {
 
     fn statements(&mut self, context: Context, block: bool) -> Result<Vec<Stmt>, Error> {
         let mut statements = Vec::new();
+        let mut resources = resources::Resources::default();
         while self.current().kind != Kind::Eof && !(block && self.punct("}")) {
-            statements.push(self.statement(context)?);
+            statements.push(self.resource_statement(context, &mut resources)?);
         }
-        Ok(statements)
+        self.validate_declarations(&statements, true)?;
+        Ok(resources.finish(statements))
     }
 
     fn directive_statements(
@@ -609,6 +634,7 @@ impl<'a> Parser<'a> {
         block: bool,
     ) -> Result<(Vec<Stmt>, bool), Error> {
         let mut statements = Vec::new();
+        let mut resources = resources::Resources::default();
         let mut directives = true;
         let mut legacy_directive = None;
         let mut use_strict = false;
@@ -617,7 +643,11 @@ impl<'a> Parser<'a> {
             if directives && self.current().legacy_literal {
                 legacy_directive.get_or_insert(offset);
             }
-            let statement = self.statement(context)?;
+            let statement = if block {
+                self.resource_statement(context, &mut resources)?
+            } else {
+                self.statement(context)?
+            };
             directives &= matches!(&statement, Stmt::Expression(Expr::String(_)))
                 && matches!(self.source.as_bytes().get(offset), Some(b'\'' | b'"'));
             if directives {
@@ -636,7 +666,7 @@ impl<'a> Parser<'a> {
             statements.push(statement);
         }
         self.validate_declarations(&statements, false)?;
-        Ok((statements, use_strict))
+        Ok((resources.finish(statements), use_strict))
     }
 
     fn function_block(&mut self, context: Context) -> Result<(Arc<[Stmt]>, bool), Error> {
@@ -649,7 +679,6 @@ impl<'a> Parser<'a> {
     fn block(&mut self, context: Context) -> Result<Arc<[Stmt]>, Error> {
         self.expect("{")?;
         let statements = self.statements(context, true)?;
-        self.validate_declarations(&statements, true)?;
         self.expect("}")?;
         Ok(statements.into())
     }
@@ -858,7 +887,7 @@ impl<'a> Parser<'a> {
             let catch = if self.eat("catch") {
                 let parameter = if self.eat("(") {
                     let name = self.parameter_pattern()?;
-                    let mut seen = HashSet::new();
+                    let mut seen = HashSet::default();
                     for binding in name.names() {
                         if !seen.insert(binding)
                             || self.strict && matches!(binding, "arguments" | "eval")
@@ -1243,6 +1272,10 @@ impl<'a> Parser<'a> {
         })?;
         let body_strict = self.strict;
         self.strict = strict_before;
+        // Only arrow functions share the enclosing arguments object.
+        let needs_arguments =
+            std::mem::replace(&mut self.arguments_references, arguments_references)
+                != arguments_references;
         if use_strict
             && (rest.is_some() || parameters.iter().any(|parameter| !parameter.is_simple()))
         {
@@ -1265,7 +1298,7 @@ impl<'a> Parser<'a> {
             arrow: false,
             strict: body_strict,
             constructible: kind == FunctionKind::Ordinary,
-            needs_arguments: self.arguments_references != arguments_references,
+            needs_arguments,
             kind,
         }))
     }
@@ -1318,6 +1351,14 @@ impl<'a> Parser<'a> {
     }
 
     fn class(&mut self, declaration: bool, start: usize) -> Result<Class, Error> {
+        // Every part of a class is strict mode code, including its heritage.
+        let strict = std::mem::replace(&mut self.strict, true);
+        let class = self.class_parts(declaration, start);
+        self.strict = strict;
+        class
+    }
+
+    fn class_parts(&mut self, declaration: bool, start: usize) -> Result<Class, Error> {
         self.enclosed(|parser| {
             let name = if declaration || !(parser.word("extends") || parser.punct("{")) {
                 Some(parser.identifier()?)
@@ -1522,8 +1563,8 @@ impl<'a> Parser<'a> {
     // All clauses in a switch share one lexical scope. Check conflicts
     // during parsing, including in dead code and never-called functions.
     fn validate_declarations(&mut self, body: &[Stmt], block: bool) -> Result<(), Error> {
-        let mut lexical = HashSet::new();
-        let mut sloppy_functions = HashSet::new();
+        let mut lexical = HashSet::default();
+        let mut sloppy_functions = HashSet::default();
         for statement in body {
             match statement {
                 Stmt::Bindings(BindingKind::Let | BindingKind::Const, bindings) => {
@@ -1576,7 +1617,7 @@ impl<'a> Parser<'a> {
     fn validate_static_declarations(&mut self, body: &[Stmt]) -> Result<(), Error> {
         let mut vars = Vec::new();
         collect_var_names(body, &mut vars);
-        let mut lexical = HashSet::new();
+        let mut lexical = HashSet::default();
         for statement in body {
             if let Stmt::Bindings(BindingKind::Let | BindingKind::Const, bindings) = statement {
                 for name in bindings.iter().flat_map(|binding| binding.pattern.names()) {
@@ -1940,7 +1981,13 @@ impl<'a> Parser<'a> {
                             }
                             ChainPart::Call {
                                 arguments, offset, ..
-                            } => Expr::Call(Box::new(base), arguments, offset),
+                            } => {
+                                let site = CallSite {
+                                    offset,
+                                    strict: self.strict,
+                                };
+                                Expr::Call(Box::new(base), arguments, site)
+                            }
                         },
                     };
                 }
@@ -2556,7 +2603,7 @@ fn duplicate_parameters(parameters: &[Parameter], rest: Option<&ParameterPattern
     if let Some(rest) = rest {
         rest.collect_names(&mut names);
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     names.into_iter().any(|name| !seen.insert(name))
 }
 

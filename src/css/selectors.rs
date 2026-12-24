@@ -1,6 +1,10 @@
-use std::{collections::HashSet, sync::Arc};
+use crate::hash::HashSet;
+use std::sync::Arc;
 
-use super::{Component, Token};
+use super::{
+    Component, Token,
+    invalidation::{Condition, Dependencies, Reach},
+};
 use crate::html::{
     AttributeNamespace, Document, Namespace, Node, NodeId, NodeKind,
     forms::{self, FormState, Input},
@@ -21,6 +25,7 @@ impl Specificity {
 
 #[derive(Clone, Debug)]
 pub struct Selector {
+    boundary_selector: Option<Box<Selector>>,
     compounds: Vec<Vec<Simple>>,
     combinators: Vec<Combinator>,
     pub specificity: Specificity,
@@ -34,9 +39,12 @@ pub(crate) enum PseudoElement {
     After,
     Placeholder,
     Marker,
+    Backdrop,
+    FileSelectorButton,
     FirstLine,
     FirstLetter,
     Slotted,
+    Part,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +79,8 @@ enum Simple {
     Nesting,
     Parent(Arc<[Selector]>),
     Host,
+    /// `:host()`, or `:host-context()` if the flag is set.
+    HostLike(Vec<Selector>, bool),
     /// `:defined`. Built-in elements are always defined; undefined custom
     /// elements share the same markup, so this matches them as well.
     Defined,
@@ -88,6 +98,10 @@ enum Simple {
     Disabled(bool),
     Required(bool),
     Valid(bool),
+    UserValid(bool),
+    PopoverOpen,
+    Fullscreen,
+    State(String),
     Focus,
     FocusWithin,
     ReadWrite(bool),
@@ -103,6 +117,22 @@ enum Simple {
     Any(Vec<Selector>, bool),
     Not(Vec<Selector>),
     Has(Vec<(Combinator, Selector)>),
+    InScope(Arc<Scoped>),
+}
+
+/// The prelude of `@scope`.
+#[derive(Debug, Default)]
+pub(super) struct Scoping {
+    roots: Vec<Selector>,
+    limits: Vec<Selector>,
+}
+
+/// A selector inside of `@scope`.
+#[derive(Debug)]
+struct Scoped {
+    scope: Arc<Scoping>,
+    selector: Selector,
+    specificity: Specificity,
 }
 
 #[derive(Clone, Debug)]
@@ -220,6 +250,7 @@ impl Selector {
                 }
                 Simple::Any(list, _)
                 | Simple::Not(list)
+                | Simple::HostLike(list, _)
                 | Simple::Nth(Nth {
                     filter: Some(list), ..
                 }) => {
@@ -254,6 +285,180 @@ impl Selector {
     }
 }
 
+impl Scoping {
+    /// Parses `(roots) to (limits)`. `outer` is the scope around this one and
+    /// `parent` holds the selectors of a style rule around it.
+    pub(super) fn parse(
+        prelude: &[Component],
+        outer: Option<&Arc<Self>>,
+        parent: Option<&Arc<[Selector]>>,
+    ) -> Option<Arc<Self>> {
+        let parts = prelude
+            .iter()
+            .filter(|part| !space(part))
+            .collect::<Vec<_>>();
+        let block = |part: &Component| match part {
+            Component::Block { open: '(', values } => Some(values.clone()),
+            _ => None,
+        };
+        let is_to = |part: &Component| matches!(part, Component::Token(Token::Ident(word)) if word.eq_ignore_ascii_case("to"));
+        let (roots, limits) = match parts.as_slice() {
+            [roots] => (block(roots)?, None),
+            [roots, to, limits] if is_to(to) => (block(roots)?, Some(block(limits)?)),
+            _ => return None,
+        };
+        let mut roots = parse_list(&roots, true, 0, false)?;
+        for root in &mut roots {
+            root.bind_context(None, parent);
+        }
+        if let Some(outer) = outer {
+            roots = roots
+                .into_iter()
+                .map(|root| outer.contain(root, false))
+                .collect();
+        }
+        let limits = limits.map_or(Some(Vec::new()), |limits| {
+            limits
+                .split(|part| matches!(part, Component::Token(Token::Comma)))
+                .filter(|item| !trim(item).is_empty())
+                .map(|item| Some(scope_relative(item)?.0))
+                .collect()
+        })?;
+        Some(Arc::new(Self { roots, limits }))
+    }
+
+    pub(super) fn selectors(self: &Arc<Self>, prelude: &[Component]) -> Option<Vec<Selector>> {
+        prelude
+            .split(|item| matches!(item, Component::Token(Token::Comma)))
+            .map(|item| {
+                let (selector, implicit) = scope_relative(item)?;
+                Some(self.contain(selector, implicit))
+            })
+            .collect()
+    }
+
+    fn contain(self: &Arc<Self>, selector: Selector, implicit: bool) -> Selector {
+        if selector.boundary_selector.is_some() {
+            return selector;
+        }
+        let mut specificity = selector.specificity;
+        if implicit {
+            // Only an explicit `:scope` counts.
+            specificity.1 -= 1;
+        }
+        Selector {
+            pseudo: selector.pseudo,
+            boundary_selector: None,
+            combinators: Vec::new(),
+            relational: selector.relational
+                || self
+                    .roots
+                    .iter()
+                    .chain(&self.limits)
+                    .any(|part| part.relational),
+            specificity,
+            compounds: vec![vec![Simple::InScope(Arc::new(Scoped {
+                scope: Arc::clone(self),
+                specificity: Specificity(
+                    specificity.0,
+                    specificity.1,
+                    specificity.2 - u32::from(selector.pseudo.is_some()),
+                ),
+                selector: Selector {
+                    pseudo: None,
+                    ..selector
+                },
+            }))]],
+        }
+    }
+
+    /// Scoping roots around an element, the closest first, with their distance.
+    fn around<'a>(
+        &'a self,
+        document: &'a Document,
+        node: NodeId,
+        forms: Option<&'a FormState>,
+    ) -> impl Iterator<Item = (u32, NodeId)> + 'a {
+        let mut path = Vec::new();
+        std::iter::once(node)
+            .chain(ancestors(document, node))
+            .take_while(|&id| document.node(id).name().is_some())
+            .enumerate()
+            .filter_map(move |(distance, root)| {
+                let matched = self
+                    .roots
+                    .iter()
+                    .any(|selector| selector.matches_with_forms(document, root, forms));
+                let open = matched
+                    && !self.limits.iter().any(|limit| {
+                        let mut limit = limit.clone();
+                        limit.scope_to(root);
+                        path.iter()
+                            .any(|&id| limit.matches_with_forms(document, id, forms))
+                    });
+                path.push(root);
+                open.then_some((distance as u32, root))
+            })
+    }
+}
+
+/// Selectors inside of a scope select descendants of its root, unless they
+/// mention it. The flag tells whether this added the root.
+fn scope_relative(item: &[Component]) -> Option<(Selector, bool)> {
+    fn mentions(selector: &Selector) -> bool {
+        selector
+            .compounds
+            .iter()
+            .flatten()
+            .any(|simple| match simple {
+                Simple::Scope(_) | Simple::Nesting => true,
+                Simple::Any(list, _)
+                | Simple::Not(list)
+                | Simple::Nth(Nth {
+                    filter: Some(list), ..
+                }) => list.iter().any(mentions),
+                Simple::Has(list) => list.iter().any(|(_, selector)| mentions(selector)),
+                _ => false,
+            })
+    }
+    let item = trim(item);
+    let leading = explicit_combinator(item.first()?);
+    let source = if leading.is_some() {
+        trim(&item[1..])
+    } else {
+        item
+    };
+    let mut selector = parse_selector(source, 0, false)?;
+    let implicit =
+        selector.boundary_selector.is_none() && (leading.is_some() || !mentions(&selector));
+    if implicit {
+        selector.compounds.insert(0, vec![Simple::Scope(None)]);
+        selector
+            .combinators
+            .insert(0, leading.unwrap_or(Combinator::Descendant));
+        selector.specificity = selector.specificity.add(Specificity(0, 1, 0));
+    }
+    Some((selector, implicit))
+}
+
+impl Scoped {
+    fn distance(
+        &self,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
+    ) -> Option<u32> {
+        self.scope
+            .around(document, node, forms)
+            .find(|&(_, root)| {
+                let mut selector = self.selector.clone();
+                selector.scope_to(root);
+                selector.matches_with_forms(document, node, forms)
+            })
+            .map(|(distance, _)| distance)
+    }
+}
+
 pub(super) fn supports_selector(prelude: &[Component]) -> bool {
     parse_selector(trim(prelude), 0, true).is_some()
 }
@@ -285,15 +490,56 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
     if let [prefix @ .., Component::Token(Token::Colon), last] = source {
         pseudo = match last {
             Component::Function { name, arguments }
-                if name.eq_ignore_ascii_case("slotted")
+                if (name.eq_ignore_ascii_case("slotted") || name.eq_ignore_ascii_case("part"))
                     && matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
             {
-                // ::slotted takes exactly one compound selector.
-                let (_, rest) = parse_compound(trim(arguments), depth + 1, strict)?;
-                if !rest.is_empty() {
+                if depth != 0 {
                     return None;
                 }
-                Some(PseudoElement::Slotted)
+                let mut prefix = prefix[..prefix.len() - 1].to_vec();
+                if prefix
+                    .last()
+                    .is_none_or(|c| space(c) || explicit_combinator(c).is_some())
+                {
+                    prefix.push(Component::Token(Token::Delim('*')));
+                }
+                let boundary = parse_selector(&prefix, depth + 1, strict)?;
+                let mut specificity = boundary.specificity.add(Specificity(0, 0, 1));
+                let (pseudo, compound) = if name.eq_ignore_ascii_case("part") {
+                    let mut parts = Vec::new();
+                    for arg in trim(arguments).iter().filter(|c| !space(c)) {
+                        let Component::Token(Token::Ident(part)) = arg else {
+                            return None;
+                        };
+                        parts.push(Simple::Attribute(Attribute {
+                            name: "part".into(),
+                            any_namespace: false,
+                            comparison: Some((AttributeOperator::Includes, part.clone())),
+                            ignore_case: Some(false),
+                        }));
+                    }
+                    if parts.is_empty() {
+                        return None;
+                    }
+                    (PseudoElement::Part, parts)
+                } else {
+                    let (compound, rest) = parse_compound(trim(arguments), depth + 1, strict)?;
+                    if !rest.is_empty() {
+                        return None;
+                    }
+                    for simple in &compound {
+                        specificity = specificity.add(simple.specificity());
+                    }
+                    (PseudoElement::Slotted, compound)
+                };
+                return Some(Selector {
+                    specificity,
+                    relational: true,
+                    boundary_selector: Some(Box::new(boundary)),
+                    pseudo: Some(pseudo),
+                    compounds: vec![compound],
+                    combinators: Vec::new(),
+                });
             }
             Component::Token(Token::Ident(name)) => match name.to_ascii_lowercase().as_str() {
                 "first-line" => Some(PseudoElement::FirstLine),
@@ -307,6 +553,14 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
                 }
                 "placeholder" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
                     Some(PseudoElement::Placeholder)
+                }
+                "backdrop" if matches!(prefix.last(), Some(Component::Token(Token::Colon))) => {
+                    Some(PseudoElement::Backdrop)
+                }
+                "file-selector-button" | "-webkit-file-upload-button"
+                    if matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
+                {
+                    Some(PseudoElement::FileSelectorButton)
                 }
                 _ => None,
             },
@@ -355,6 +609,7 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
         }
     }
     Some(Selector {
+        boundary_selector: None,
         relational: compounds.iter().flatten().any(Simple::relational),
         compounds,
         combinators,
@@ -459,7 +714,7 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "root" => Some(Simple::Root),
             "target" => Some(Simple::Target),
             "scope" => Some(Simple::Scope(None)),
-            "host" if !strict => Some(Simple::Host),
+            "host" => Some(Simple::Host),
             "defined" => Some(Simple::Defined),
             "link" | "any-link" => Some(Simple::Link),
             "visited" => Some(Simple::Visited),
@@ -472,11 +727,15 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "out-of-range" => Some(Simple::InRange(false)),
             "focus-visible" => Some(Simple::FocusVisible),
             "open" => Some(Simple::Open),
+            "popover-open" => Some(Simple::PopoverOpen),
+            "fullscreen" => Some(Simple::Fullscreen),
             "modal" => Some(Simple::Modal),
             "disabled" => Some(Simple::Disabled(true)),
             "enabled" => Some(Simple::Disabled(false)),
             "required" => Some(Simple::Required(true)),
             "optional" => Some(Simple::Required(false)),
+            "user-valid" => Some(Simple::UserValid(true)),
+            "user-invalid" => Some(Simple::UserValid(false)),
             "valid" => Some(Simple::Valid(true)),
             "invalid" => Some(Simple::Valid(false)),
             "focus" => Some(Simple::Focus),
@@ -494,6 +753,10 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             _ => None,
         },
         Component::Function { name, arguments } => match name.to_ascii_lowercase().as_str() {
+            "state" => match trim(arguments) {
+                [Component::Token(Token::Ident(name))] => Some(Simple::State(name.clone())),
+                _ => None,
+            },
             "dir" => match trim(arguments) {
                 [Component::Token(Token::Ident(value))] => {
                     Some(Simple::Dir(value.to_ascii_lowercase()))
@@ -532,6 +795,15 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
                     of_type,
                     filter,
                 }))
+            }
+            "host" | "host-context" => {
+                let list = parse_list(arguments, false, depth + 1, strict)?;
+                let [selector] = list.as_slice() else {
+                    return None;
+                };
+                (selector.compounds.len() == 1 && selector.pseudo.is_none()).then(|| {
+                    Simple::HostLike(list.clone(), name.eq_ignore_ascii_case("host-context"))
+                })
             }
             "is" | "where" => Some(Simple::Any(
                 parse_list(arguments, !strict, depth + 1, strict)?,
@@ -865,6 +1137,23 @@ pub(super) fn class_bit(class: &str) -> u64 {
     1 << (hash.wrapping_mul(0x9e3779b9) >> 26)
 }
 
+fn compound_subject(compound: &[Simple]) -> Option<Subject<'_>> {
+    compound
+        .iter()
+        .filter_map(|simple| match simple {
+            Simple::Id(value) => Some((0, Subject::Id(value))),
+            Simple::Class(value) => Some((1, Subject::Class(value))),
+            Simple::Tag(value) => Some((3, Subject::Tag(value))),
+            Simple::Attribute(attribute) => Some((2, Subject::Attribute(&attribute.name))),
+            Simple::InScope(scoped) => {
+                Some((0, compound_subject(scoped.selector.compounds.last()?)?))
+            }
+            _ => None,
+        })
+        .min_by_key(|(priority, _)| *priority)
+        .map(|(_, subject)| subject)
+}
+
 impl Selector {
     pub(super) fn required_ancestor_classes(&self) -> u64 {
         // A sibling combinator stays at the same depth. Only compounds
@@ -883,19 +1172,64 @@ impl Selector {
         bits
     }
 
-    pub(super) fn subject(&self) -> Option<Subject<'_>> {
-        let compound = self.compounds.last()?;
-        compound
+    /// Generations between the element and the root of its `@scope`.
+    pub(super) fn scope_distance(
+        &self,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
+    ) -> u32 {
+        self.compounds
             .iter()
-            .filter_map(|simple| match simple {
-                Simple::Id(value) => Some((0, Subject::Id(value))),
-                Simple::Class(value) => Some((1, Subject::Class(value))),
-                Simple::Tag(value) => Some((3, Subject::Tag(value))),
-                Simple::Attribute(attribute) => Some((2, Subject::Attribute(&attribute.name))),
+            .flatten()
+            .find_map(|simple| match simple {
+                Simple::InScope(scoped) => scoped.distance(document, node, forms),
                 _ => None,
             })
-            .min_by_key(|(priority, _)| *priority)
-            .map(|(_, subject)| subject)
+            .unwrap_or(u32::MAX)
+    }
+
+    pub(crate) fn simple_id(&self) -> Option<&str> {
+        let [compound] = self.compounds.as_slice() else {
+            return None;
+        };
+        let [Simple::Id(id)] = compound.as_slice() else {
+            return None;
+        };
+        self.pseudo.is_none().then_some(id)
+    }
+
+    pub(super) fn subject(&self) -> Option<Subject<'_>> {
+        compound_subject(self.compounds.last()?)
+    }
+
+    /// Records what this selector reads beyond the element it selects.
+    pub(super) fn dependencies(&self, found: &mut Dependencies) {
+        self.collect_dependencies(None, Reach::Node, found);
+    }
+
+    fn collect_dependencies(
+        &self,
+        outer: Option<Subject<'_>>,
+        subject: Reach,
+        found: &mut Dependencies,
+    ) {
+        let last = self.compounds.len() - 1;
+        for (index, compound) in self.compounds.iter().enumerate() {
+            let reach = if index == last { subject } else { Reach::Tree };
+            let key = compound_subject(compound).or(if index == last { outer } else { None });
+            if index > 0
+                && matches!(
+                    self.combinators[index - 1],
+                    Combinator::NextSibling | Combinator::LaterSibling
+                )
+            {
+                found.add(Condition::Structure, key, reach);
+            }
+            for simple in compound {
+                simple.collect_dependencies(key, reach, found);
+            }
+        }
     }
 
     pub fn matches(&self, document: &Document, node: NodeId) -> bool {
@@ -919,12 +1253,95 @@ impl Selector {
     ) -> bool {
         self.pseudo.is_none()
             && self.compounds.len() == 1
-            && self.compounds[0]
-                .iter()
-                .any(|simple| matches!(simple, Simple::Host))
-            && self.compounds[0].iter().all(|simple| {
-                matches!(simple, Simple::Host) || simple.matches(document, node, forms)
-            })
+            && selects_host(&self.compounds[0])
+            && matches_host(&self.compounds[0], document, node, forms)
+    }
+
+    /// Matches selectors such as `:host([open]) .panel`.
+    fn matches_below_host(
+        &self,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
+    ) -> bool {
+        if !document
+            .containing_shadow_host(node)
+            .is_some_and(|host| matches_host(&self.compounds[0], document, host, forms))
+        {
+            return false;
+        }
+        let rest = Self {
+            compounds: self.compounds[1..].to_vec(),
+            combinators: self.combinators[1..].to_vec(),
+            specificity: self.specificity,
+            pseudo: None,
+            boundary_selector: None,
+            relational: self.relational,
+        };
+        match self.combinators[0] {
+            Combinator::Descendant => rest.matches_with_forms(document, node, forms),
+            Combinator::Child => {
+                // The first compound must stand at the top of the tree.
+                let mut path = vec![node];
+                path.extend(
+                    ancestors(document, node).take_while(|&id| document.node(id).name().is_some()),
+                );
+                let mut anchored = rest;
+                anchored.compounds[0].push(Simple::Root);
+                let top = path.last().copied();
+                anchored.matches_from(document, node, forms, top)
+            }
+            _ => false,
+        }
+    }
+
+    /// Like `matches_with_forms`, with `:root` standing for `top` in the first
+    /// compound.
+    fn matches_from(
+        &self,
+        document: &Document,
+        node: NodeId,
+        forms: Option<&FormState>,
+        top: Option<NodeId>,
+    ) -> bool {
+        let compound = |index: usize, id: NodeId| {
+            document.node(id).name().is_some()
+                && self.compounds[index].iter().all(|simple| match simple {
+                    Simple::Root if index == 0 => {
+                        document.node(id).parent == top.and_then(|top| document.node(top).parent)
+                    }
+                    simple => simple.matches(document, id, forms),
+                })
+        };
+        let mut pending = vec![(self.compounds.len() - 1, node)];
+        while let Some((index, id)) = pending.pop() {
+            if !compound(index, id) {
+                continue;
+            }
+            let Some(previous) = index.checked_sub(1) else {
+                return true;
+            };
+            let siblings = document.sibling_slices(id).0;
+            match self.combinators[previous] {
+                Combinator::Descendant => {
+                    pending.extend(ancestors(document, id).map(|id| (previous, id)));
+                }
+                Combinator::Child => {
+                    pending.extend(document.node(id).parent.map(|id| (previous, id)));
+                }
+                Combinator::NextSibling => pending.extend(
+                    siblings
+                        .iter()
+                        .rev()
+                        .find(|&&id| document.node(id).name().is_some())
+                        .map(|&id| (previous, id)),
+                ),
+                Combinator::LaterSibling => {
+                    pending.extend(siblings.iter().map(|&id| (previous, id)));
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn matches_target(
@@ -937,7 +1354,33 @@ impl Selector {
         if self.pseudo != pseudo {
             return false;
         }
+        if let Some(selector) = &self.boundary_selector {
+            let boundary = if pseudo == Some(PseudoElement::Part) {
+                document.containing_shadow_host(node)
+            } else {
+                let name = document.node(node).attribute("slot").unwrap_or("");
+                document
+                    .node(node)
+                    .parent
+                    .and_then(|host| document.shadow_root(host))
+                    .and_then(|root| {
+                        document
+                            .walk(root)
+                            .find(|(_, n)| {
+                                forms::is_html(n, "slot")
+                                    && n.attribute("name").unwrap_or("") == name
+                            })
+                            .map(|(slot, _)| slot)
+                    })
+            };
+            if !boundary.is_some_and(|id| selector.matches_target(document, id, forms, None)) {
+                return false;
+            }
+        }
         let rightmost = self.compounds.len() - 1;
+        if rightmost > 0 && selects_host(&self.compounds[0]) {
+            return self.matches_below_host(document, node, forms);
+        }
         if document.node(node).name().is_none()
             || !self.compounds[rightmost]
                 .iter()
@@ -977,7 +1420,7 @@ impl Selector {
             };
         }
         let mut pending = vec![(self.compounds.len() - 1, node)];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some((index, node)) = pending.pop() {
             if !seen.insert((index, node))
                 || document.node(node).name().is_none()
@@ -1103,7 +1546,7 @@ impl Selector {
             }
         }
         let mut queue = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         related(document, anchor, leading, 0, &mut queue);
         while let Some((node, index, descend)) = queue.pop() {
             if !seen.insert((node, index, descend)) {
@@ -1126,13 +1569,151 @@ impl Selector {
     }
 }
 
+fn selects_host(compound: &[Simple]) -> bool {
+    compound
+        .iter()
+        .any(|simple| matches!(simple, Simple::Host | Simple::HostLike(..)))
+}
+
+fn matches_host(
+    compound: &[Simple],
+    document: &Document,
+    host: NodeId,
+    forms: Option<&FormState>,
+) -> bool {
+    let above = |id: NodeId| {
+        document
+            .node(id)
+            .parent
+            .filter(|&id| document.node(id).name().is_some())
+            .or_else(|| document.containing_shadow_host(id))
+    };
+    compound.iter().all(|simple| match simple {
+        Simple::Host => true,
+        Simple::HostLike(list, false) => list
+            .iter()
+            .any(|selector| selector.matches_with_forms(document, host, forms)),
+        Simple::HostLike(list, true) => {
+            std::iter::successors(Some(host), |&id| above(id)).any(|id| {
+                list.iter()
+                    .any(|selector| selector.matches_with_forms(document, id, forms))
+            })
+        }
+        simple => simple.matches(document, host, forms),
+    })
+}
+
 impl Simple {
+    fn collect_dependencies(
+        &self,
+        key: Option<Subject<'_>>,
+        reach: Reach,
+        found: &mut Dependencies,
+    ) {
+        match self {
+            // A change on the selected element matches it again anyway.
+            Self::Id(name) if reach == Reach::Tree => {
+                found.ids.insert(name.to_ascii_lowercase());
+            }
+            Self::Class(name) if reach == Reach::Tree => {
+                found.classes.insert(name.to_ascii_lowercase());
+            }
+            Self::Attribute(attribute) if reach == Reach::Tree => {
+                found.attributes.insert(attribute.name.to_ascii_lowercase());
+            }
+            Self::FirstChild
+            | Self::LastChild
+            | Self::OnlyChild
+            | Self::FirstOfType
+            | Self::LastOfType
+            | Self::OnlyOfType
+            | Self::Empty => found.add(Condition::Structure, key, reach),
+            Self::Nth(nth) => {
+                found.add(Condition::Structure, key, reach);
+                for selector in nth.filter.iter().flatten() {
+                    selector.collect_dependencies(None, Reach::Tree, found);
+                }
+            }
+            Self::Hover
+            | Self::Active
+            | Self::Focus
+            | Self::FocusWithin
+            | Self::FocusVisible
+            | Self::Modal => found.add(Condition::Interaction, key, reach),
+            Self::Checked
+            | Self::Indeterminate
+            | Self::DefaultControl
+            | Self::InRange(_)
+            | Self::Disabled(_)
+            | Self::Required(_)
+            | Self::State(_)
+            | Self::UserValid(_)
+            | Self::Valid(_)
+            | Self::ReadWrite(_)
+            | Self::PlaceholderShown
+            | Self::Dir(_) => found.add(Condition::Controls, key, reach),
+            Self::Parent(list) => {
+                for selector in list.iter() {
+                    selector.collect_dependencies(key, reach, found);
+                }
+            }
+            Self::Any(list, _) | Self::Not(list) => {
+                for selector in list {
+                    selector.collect_dependencies(key, reach, found);
+                }
+            }
+            Self::HostLike(list, _) => {
+                for selector in list {
+                    selector.collect_dependencies(None, Reach::Tree, found);
+                }
+            }
+            Self::InScope(scoped) => {
+                let scope = &scoped.scope;
+                for selector in scope.roots.iter().chain(&scope.limits) {
+                    selector.collect_dependencies(None, Reach::Tree, found);
+                }
+                scoped.selector.collect_dependencies(None, reach, found);
+            }
+            Self::Has(_) => found.add(Condition::Relational, key, reach),
+            // Read from the element itself, its ancestors' generic
+            // attributes, or document state that resets the snapshot.
+            Self::Universal
+            | Self::PopoverOpen
+            | Self::Fullscreen
+            | Self::NoNamespace
+            | Self::Tag(_)
+            | Self::Id(_)
+            | Self::Class(_)
+            | Self::Attribute(_)
+            | Self::Lang(_)
+            | Self::Root
+            | Self::Target
+            | Self::Scope(_)
+            | Self::Nesting
+            | Self::Host
+            | Self::Defined
+            | Self::Link
+            | Self::Visited
+            | Self::Open => {}
+        }
+    }
+
     fn relational(&self) -> bool {
         match self {
             Self::Has(_) => true,
+            Self::InScope(scoped) => {
+                let scope = &scoped.scope;
+                scoped.selector.relational
+                    || scope
+                        .roots
+                        .iter()
+                        .chain(&scope.limits)
+                        .any(|s| s.relational)
+            }
             Self::Parent(list) => list.iter().any(|s| s.relational),
             Self::Any(list, _)
             | Self::Not(list)
+            | Self::HostLike(list, _)
             | Self::Nth(Nth {
                 filter: Some(list), ..
             }) => list.iter().any(|s| s.relational),
@@ -1144,6 +1725,7 @@ impl Simple {
             Self::Universal | Self::NoNamespace | Self::Nesting | Self::Any(_, true) => {
                 Specificity::default()
             }
+            Self::InScope(scoped) => scoped.specificity,
             Self::Id(_) => Specificity(1, 0, 0),
             Self::Tag(_) => Specificity(0, 0, 1),
             Self::Nth(nth) => Specificity(0, 1, 0).add(
@@ -1164,6 +1746,12 @@ impl Simple {
                 .map(|selector| selector.specificity)
                 .max()
                 .unwrap_or_default(),
+            Self::HostLike(list, _) => list
+                .iter()
+                .map(|selector| selector.specificity)
+                .max()
+                .unwrap_or_default()
+                .add(Specificity(0, 1, 0)),
             Self::Has(selectors) => selectors
                 .iter()
                 .map(|(_, selector)| selector.specificity)
@@ -1181,6 +1769,7 @@ impl Simple {
         };
         match self {
             Self::Universal => true,
+            Self::InScope(scoped) => scoped.distance(document, id, forms).is_some(),
             Self::NoNamespace => {
                 node.namespace() == Some(Namespace::Other) && document.node_namespace(id).is_none()
             }
@@ -1188,7 +1777,7 @@ impl Simple {
                 document.target == Some(id) && ancestors(document, id).any(|p| p == Document::ROOT)
             }
             // Document-scope selectors cannot match a shadow host.
-            Self::Host => false,
+            Self::Host | Self::HostLike(..) => false,
             Self::Defined => true,
             Self::Tag(expected) => node.name().is_some_and(|name| {
                 name == expected || (html && name.eq_ignore_ascii_case(expected))
@@ -1368,6 +1957,18 @@ impl Simple {
                 };
                 disabled == *expected
             }
+            Self::PopoverOpen => node.platform.as_ref().is_some_and(|s| s.popover),
+            Self::Fullscreen => node.platform.as_ref().is_some_and(|s| s.fullscreen),
+            Self::State(name) => node
+                .platform
+                .as_ref()
+                .is_some_and(|s| s.states.contains(name)),
+            Self::UserValid(expected) => forms.is_some_and(|state| {
+                (state.user_edited.contains(&id)
+                    || node.platform.as_ref().is_some_and(|s| s.submitted))
+                    && forms::will_validate(document, id)
+                    && state.validity(document, id).valid() == *expected
+            }),
             Self::Valid(expected) => {
                 let default_state = FormState::default();
                 let state = forms.unwrap_or(&default_state);

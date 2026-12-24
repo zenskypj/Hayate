@@ -158,15 +158,14 @@ impl Realm {
         response: Value,
         instantiate: bool,
     ) -> RuntimeResult<Value> {
-        let bytes = self.wasm_response_bytes(response)?;
-        self.charge(1 + bytes.len() / 8)?;
-        let constructor = self.intrinsics.wasm_constructors.unwrap()[0];
-        let module = self.wasm_compile(constructor, &bytes)?;
-        if instantiate {
-            self.wasm_module_and_instance(module)
+        let buffer = self.wasm_response_buffer(response)?;
+        let method = if instantiate {
+            Native::WebAssemblyInstantiate
         } else {
-            Ok(module)
-        }
+            Native::WebAssemblyCompile
+        };
+        let callback = self.object(ObjectKind::Native(method))?;
+        self.host_promise_then(buffer, Value::Object(callback))
     }
 
     fn wasm_module_and_instance(&mut self, module: Value) -> RuntimeResult<Value> {

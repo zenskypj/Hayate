@@ -61,6 +61,7 @@ impl Numeric {
 
 pub(super) fn scalar_units() -> Units {
     Units {
+        zoom: 1.0,
         length_percentage: false,
         // Some callers (e.g. Canvas color parsing) have no layout context.
         // Reject relative-unit calculations there instead of evaluating them
@@ -112,13 +113,13 @@ pub(in crate::css) fn numeric(value: &Component, units: Units) -> Option<Numeric
                 _ => (),
             }
             let factor = match unit.as_str() {
-                "px" => 1.0,
-                "pt" => 96.0 / 72.0,
-                "pc" => 16.0,
-                "in" => 96.0,
-                "cm" => 96.0 / 2.54,
-                "mm" => 96.0 / 25.4,
-                "q" => 96.0 / 101.6,
+                "px" => units.zoom,
+                "pt" => units.zoom * 96.0 / 72.0,
+                "pc" => units.zoom * 16.0,
+                "in" => units.zoom * 96.0,
+                "cm" => units.zoom * 96.0 / 2.54,
+                "mm" => units.zoom * 96.0 / 25.4,
+                "q" => units.zoom * 96.0 / 101.6,
                 "em" => units.font,
                 "rem" => units.root,
                 // CSS fallback metrics when the active font is not available
@@ -132,16 +133,16 @@ pub(in crate::css) fn numeric(value: &Component, units: Units) -> Option<Numeric
                 "lh" => units.font * 1.2,
                 "rlh" => units.root * 1.2,
                 "vw" | "dvw" | "svw" | "lvw" | "vi" | "dvi" | "svi" | "lvi" => {
-                    units.viewport.width / 100.0
+                    units.viewport.width / 100.0 * units.zoom
                 }
                 "vh" | "dvh" | "svh" | "lvh" | "vb" | "dvb" | "svb" | "lvb" => {
-                    units.viewport.height / 100.0
+                    units.viewport.height / 100.0 * units.zoom
                 }
                 "vmin" | "svmin" | "lvmin" | "dvmin" => {
-                    units.viewport.width.min(units.viewport.height) / 100.0
+                    units.viewport.width.min(units.viewport.height) / 100.0 * units.zoom
                 }
                 "vmax" | "svmax" | "lvmax" | "dvmax" => {
-                    units.viewport.width.max(units.viewport.height) / 100.0
+                    units.viewport.width.max(units.viewport.height) / 100.0 * units.zoom
                 }
                 "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => {
                     let [width, height, inline, block] = units.container.unwrap_or([

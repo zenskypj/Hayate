@@ -166,12 +166,18 @@ impl<'a> Tokenizer<'a> {
 
     fn tag(&mut self, closing: bool) -> Option<Token> {
         self.offset += if closing { 2 } else { 1 };
-        let name = self
-            .take_while(|byte| !is_tag_boundary(byte))
-            .replace('\0', "\u{fffd}")
-            .to_ascii_lowercase();
+        let normalized = |raw: &str| {
+            let mut name = if raw.contains('\0') {
+                raw.replace('\0', "\u{fffd}")
+            } else {
+                raw.to_owned()
+            };
+            name.make_ascii_lowercase();
+            name
+        };
+        let name = normalized(self.take_while(|byte| !is_tag_boundary(byte)));
         let mut attributes = Vec::<Attribute>::new();
-        let mut names = std::collections::HashSet::new();
+        let mut names = crate::hash::HashSet::default();
         let self_closing;
         loop {
             self.skip_whitespace();
@@ -195,9 +201,7 @@ impl<'a> Tokenizer<'a> {
                 _ => {}
             }
             self.take_while(|byte| !is_tag_boundary(byte) && byte != b'=');
-            let attribute = self.source[start..self.offset]
-                .replace('\0', "\u{fffd}")
-                .to_ascii_lowercase();
+            let attribute = normalized(&self.source[start..self.offset]);
             self.skip_whitespace();
             let value = if self.byte(self.offset) == Some(b'=') {
                 self.offset += 1;
@@ -222,7 +226,20 @@ impl<'a> Tokenizer<'a> {
             } else {
                 String::new()
             };
-            if names.insert(attribute.clone()) {
+            // Most start tags have only one or two attributes. Avoid
+            // duplicating their names and reserving four large entries.
+            let unique = if attributes.len() < 8 {
+                !attributes.iter().any(|a| a.name == attribute)
+            } else {
+                if names.is_empty() {
+                    names.extend(attributes.iter().map(|a| a.name.clone()));
+                }
+                names.insert(attribute.clone())
+            };
+            if unique {
+                if attributes.is_empty() {
+                    attributes.reserve_exact(2);
+                }
                 attributes.push(Attribute {
                     name: attribute,
                     value,

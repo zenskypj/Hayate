@@ -4,7 +4,7 @@ use super::{
     Error, ErrorKind, Fault, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, Scope, ScopeId,
     Value, binary, error_name, gc::Mark,
 };
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 pub(super) struct Intrinsics {
     pub(super) id: u32,
@@ -69,9 +69,9 @@ impl Intrinsics {
             promise_constructor: None,
             promise_prototype: None,
             weak_prototypes: [None; 2],
-            by_constructor: HashMap::new(),
-            names: HashMap::new(),
-            originals: HashMap::new(),
+            by_constructor: HashMap::default(),
+            names: HashMap::default(),
+            originals: HashMap::default(),
             object_prototype: None,
             function_prototype: None,
             array_prototype: None,
@@ -80,7 +80,7 @@ impl Intrinsics {
             form_data_prototype: None,
             stream_prototypes: None,
             rect_factory: None,
-            error_constructors: HashMap::new(),
+            error_constructors: HashMap::default(),
             primitive_prototypes: [None; 5],
             iterator_prototype: None,
             iterator_constructor: None,
@@ -111,7 +111,7 @@ impl Intrinsics {
             module_source_constructor: None,
             wasm_constructors: None,
             binary_prototypes: [None; binary::Element::COUNT + 1],
-            clone_prototypes: HashMap::new(),
+            clone_prototypes: HashMap::default(),
             data_view_prototype: None,
         }
     }

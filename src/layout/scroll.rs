@@ -3,7 +3,8 @@
 use super::{
     ComputedStyle, Display, Document, FragmentKind, LayoutPage, NodeId, Overflow, Viewport, forms,
 };
-use std::{collections::HashMap, rc::Rc};
+use crate::hash::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ViewportScroll {
@@ -57,6 +58,29 @@ pub(super) fn overflow_source(
     Some(root)
 }
 
+// A fixed box moves with everything in it, including nested fixed boxes.
+fn shift_fixed(fragments: &mut [super::Fragment], [x, y]: [f64; 2], changed: &mut bool) {
+    let fixed = |fragment: &super::Fragment| matches!(&fragment.kind, FragmentKind::Box(paint) if paint.viewport_fixed);
+    fn shift(
+        fragments: &mut [super::Fragment],
+        steps: &super::shared::Trace,
+        [x, y]: [f64; 2],
+        changed: &mut bool,
+    ) {
+        let Some(steps) = steps else { return };
+        for (fragment, step) in fragments.iter_mut().zip(steps) {
+            if step.wanted {
+                fragment.rect = fragment.rect.offset(x, y);
+                *changed = true;
+            } else if step.inside.is_some() {
+                shift(&mut fragment.children, &step.inside, [x, y], changed);
+            }
+        }
+    }
+    let steps = super::shared::trace(fragments, &fixed);
+    shift(fragments, &steps, [x, y], changed);
+}
+
 impl LayoutPage {
     pub(crate) fn content_width(&self) -> f64 {
         let [left, right] = self.viewport_scroll.gutters;
@@ -83,15 +107,7 @@ impl LayoutPage {
         let mut changed = false;
         if self.viewport_scroll.fixed && position != prior {
             let [dx, dy] = [0, 1].map(|i| position[i] - prior[i]);
-            let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
-            while let Some(fragment) = pending.pop() {
-                if matches!(&fragment.kind, FragmentKind::Box(paint) if paint.viewport_fixed) {
-                    fragment.rect = fragment.rect.offset(dx, dy);
-                    changed = true;
-                } else {
-                    pending.extend(fragment.children.iter_mut());
-                }
-            }
+            shift_fixed(&mut self.fragments, [dx, dy], &mut changed);
         }
         if self.viewport_scroll.sticky {
             let [left, right] = self.viewport_scroll.gutters;
@@ -221,23 +237,28 @@ pub(super) fn reparent_positioned(
         y: f64,
         owner: NodeId,
         styles: &HashMap<NodeId, Rc<ComputedStyle>>,
+        steps: &super::shared::Trace,
         pending: &mut HashMap<NodeId, Vec<Fragment>>,
     ) -> bool {
         let mut changed = false;
-        for fragment in fragments.iter_mut() {
+        let steps = steps.iter().flatten().map(|step| &step.inside);
+        for (fragment, steps) in fragments.iter_mut().zip(steps) {
             if fragment.children.is_empty() {
                 continue;
             }
             let rect = fragment.rect.offset(x, y);
-            let node = fragment.node.unwrap_or(owner);
-            if visit(
-                &mut fragment.children,
-                rect.x,
-                rect.y,
-                node,
-                styles,
-                pending,
-            ) {
+            let node = fragment.source().unwrap_or(owner);
+            if (steps.is_some() || pending.contains_key(&node))
+                && visit(
+                    &mut fragment.children,
+                    rect.x,
+                    rect.y,
+                    node,
+                    styles,
+                    steps,
+                    pending,
+                )
+            {
                 changed = true;
                 if let FragmentKind::Box(paint) = &mut fragment.kind
                     && paint.scroll_container
@@ -282,8 +303,20 @@ pub(super) fn reparent_positioned(
         }
         changed
     }
-    let mut pending = HashMap::new();
-    visit(fragments, 0., 0., Document::ROOT, styles, &mut pending);
+    let mut pending = HashMap::default();
+    let steps = super::shared::trace(
+        fragments,
+        &|fragment| matches!(&fragment.kind, FragmentKind::Box(paint) if paint.positioned_parent.is_some()),
+    );
+    visit(
+        fragments,
+        0.,
+        0.,
+        Document::ROOT,
+        styles,
+        &steps,
+        &mut pending,
+    );
     // An inline containing block can have no fragment of its own.
     fragments.extend(pending.into_values().flatten());
 }

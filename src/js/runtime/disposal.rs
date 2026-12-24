@@ -13,6 +13,7 @@ pub(super) enum Kind {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
+    Declaration,
     Constructor(ObjectId),
     Disposed,
     Use,
@@ -73,6 +74,17 @@ impl Stack {
 impl Realm {
     pub(super) fn install_disposable_stacks(&mut self) {
         use Method::*;
+        let intrinsic =
+            self.function_builtin("resource", 1, Native::Disposable(Kind::Sync, Declaration));
+        self.scopes[self.intrinsics.scope].bindings.insert(
+            "\0resource".to_owned(),
+            super::Binding {
+                value: Some(Value::Object(intrinsic)),
+                kind: super::BindingKind::Const,
+                deletable: false,
+                enumerable: false,
+            },
+        );
         for (kind, name, dispose, symbol) in [
             (Kind::Sync, "DisposableStack", "dispose", WellKnown::Dispose),
             (
@@ -160,6 +172,36 @@ impl Realm {
         use Method::*;
         let first = arguments.first().cloned().unwrap_or(Value::Undefined);
         match method {
+            Declaration => {
+                if let Value::Boolean(asynchronous) = first {
+                    let kind = if asynchronous {
+                        Kind::Async
+                    } else {
+                        Kind::Sync
+                    };
+                    return self
+                        .new_disposable_stack(kind, ObjectId::GLOBAL)
+                        .map(Value::Object);
+                }
+                let Value::Object(id) = first else {
+                    return Err(Error::new(ErrorKind::Type, "invalid resource scope").into());
+                };
+                let ObjectKind::Disposable(stack) = &self.objects[id.0].kind else {
+                    return Err(Error::new(ErrorKind::Type, "invalid resource scope").into());
+                };
+                let kind = stack.kind;
+                if arguments.len() == 3 {
+                    self.save_disposal_error(id, arguments[1].clone())?;
+                    return Ok(Value::Undefined);
+                }
+                let op = if arguments.len() == 1 { Dispose } else { Use };
+                return self.disposable_native(
+                    kind,
+                    op,
+                    first,
+                    arguments.into_iter().skip(1).collect(),
+                );
+            }
             Constructor(_) => {
                 return Err(Error::new(ErrorKind::Type, "disposable stacks require new").into());
             }

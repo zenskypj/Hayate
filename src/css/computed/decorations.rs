@@ -375,6 +375,44 @@ pub(super) fn extra(name: &str, input: &[Component], units: Option<Units>) -> Op
     Some(result.join(" "))
 }
 
+impl super::ComputedStyle {
+    /// The outline to paint, if any.
+    pub(crate) fn outline(&self) -> Option<super::Outline> {
+        let get = |name| self.typography.get(name);
+        let style = match get("outline-style")? {
+            "none" | "hidden" => return None,
+            "auto" => None,
+            name => super::BorderStyle::parse(&Component::Token(Token::Ident(name.into()))),
+        };
+        let pixels = |name, initial| {
+            get(name).map_or(initial, |value| {
+                value.trim_end_matches("px").parse().unwrap_or(initial)
+            })
+        };
+        let width: f64 = pixels("outline-width", 3.0);
+        if width <= 0.0 || !self.visible {
+            return None;
+        }
+        let color = match get("outline-color") {
+            None | Some("auto") if style.is_none() => {
+                if self.color_scheme.is_dark() {
+                    super::Color(153, 200, 255, 255)
+                } else {
+                    super::Color(0, 95, 204, 255)
+                }
+            }
+            None | Some("auto" | "currentcolor") => self.color,
+            Some(color) => super::canvas_color(color).unwrap_or(self.color),
+        };
+        Some(super::Outline {
+            width: if style.is_none() { 2.0 } else { width },
+            offset: pixels("outline-offset", 0.0),
+            color,
+            style,
+        })
+    }
+}
+
 pub(in crate::css) fn specified_length(v: &Component) -> String {
     match v {
         Component::Token(Token::Number(n)) if n.value == 0. => "0px".into(),

@@ -1,5 +1,5 @@
+use crate::hash::{HashMap, HashSet};
 use std::{
-    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -47,7 +47,7 @@ impl PendingImages {
         if jobs.is_empty() || load.cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let pixels: u64 = assets
             .images
             .values()
@@ -157,7 +157,7 @@ impl PendingImages {
         if remaining.len() < 2 {
             return;
         }
-        let mut by_node = HashMap::new();
+        let mut by_node = HashMap::default();
         for index in remaining {
             for &(node, _) in &self.jobs[index].1 {
                 if node != Document::ROOT {
@@ -596,7 +596,7 @@ fn responsive_sources(
             .into_iter()
             .take(MAX_FALLBACKS - result.len()),
     );
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     result.retain(|(url, _)| seen.insert(url.clone()));
     result
 }

@@ -106,11 +106,12 @@ impl Breaks {
         rect.height = (bottom - y).max(0.0);
         Some(Fragment {
             node: fragment.node,
+            generated: fragment.generated,
             pointer_events: fragment.pointer_events,
             cursor: fragment.cursor,
             rect,
             kind,
-            children,
+            children: children.into(),
         })
     }
 }
@@ -220,7 +221,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let top = offset + fragment.rect.y;
         let bottom = top + fragment.rect.height;
         let first = pieces.len();
-        let style = fragment.node.map(|node| self.style(node));
+        let style = fragment.source().map(|node| self.style(node));
         // Flow boxes can continue in another column. Keep atomic or
         // positioned boxes together, including list items with their markers.
         let splittable = !fragment.children.is_empty()

@@ -250,7 +250,7 @@ impl Realm {
             return Ok(Transfers::default());
         }
         let mut iterator = self.iterate(transfer.clone())?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         let mut prepared = Transfers::default();
         while let Some(item) = iterator.next(self)? {
             let Value::Object(id) = item else {
@@ -339,7 +339,7 @@ impl Realm {
         let arriving = transferred
             .iter()
             .map(|port| port.endpoint)
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<crate::hash::HashSet<_>>();
         for transferred in transferred {
             let object = self.object(ObjectKind::EventTarget)?;
             self.objects[object.0].prototype = self.intrinsics.message_port_prototype;

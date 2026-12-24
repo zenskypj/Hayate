@@ -1,6 +1,7 @@
 //! Browser-managed capture tracks, video previews and PCM recordings.
 
-use std::{collections::HashMap, sync::Arc};
+use crate::hash::HashMap;
+use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -75,7 +76,7 @@ pub(super) struct State {
     recorder: Option<ObjectId>,
     captures: HashMap<(u64, Kind), ObjectId>,
     preview: HashMap<NodeId, ObjectId>,
-    paused: std::collections::HashSet<NodeId>,
+    paused: crate::hash::HashSet<NodeId>,
     streams: HashMap<u64, ObjectId>,
     recordings: Vec<ObjectId>,
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]

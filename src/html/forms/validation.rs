@@ -49,6 +49,9 @@ pub(crate) fn will_validate(doc: &Document, id: NodeId) -> bool {
     if disabled(doc, id) || ancestors(doc, id).any(|id| is_html(doc.node(id), "datalist")) {
         return false;
     }
+    if node.platform.as_ref().is_some_and(|s| s.form_associated) {
+        return node.attribute("readonly").is_none();
+    }
     if is_html(node, "select") {
         return true;
     }
@@ -268,6 +271,10 @@ impl FormState {
                 .is_some_and(|value| !value.is_empty()),
             ..Validity::default()
         };
+        if let Some(s) = node.platform.as_ref().filter(|s| s.form_associated) {
+            state.custom_error = !s.validity.is_empty();
+            return state;
+        }
         let required = node.attribute("required").is_some();
         if is_html(node, "select") {
             let options = select_options(doc, id);
@@ -378,6 +385,9 @@ impl FormState {
         if !will_validate(doc, id) {
             return String::new();
         }
+        if let Some(state) = doc.node(id).platform.as_ref().filter(|s| s.form_associated) {
+            return state.message.clone();
+        }
         let state = self.validity(doc, id);
         if state.custom_error {
             return self.custom_validity[&id].clone();
@@ -428,7 +438,7 @@ impl FormState {
     }
 
     pub(crate) fn invalid_controls(&self, doc: &Document, form: NodeId) -> Vec<NodeId> {
-        doc.walk(Document::ROOT)
+        doc.walk(super::tree_root(doc, form))
             .filter_map(|(id, _)| {
                 (owner(doc, id) == Some(form)
                     && will_validate(doc, id)

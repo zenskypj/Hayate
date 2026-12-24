@@ -1,7 +1,8 @@
 //! HTTPS-only navigation policy. An HTTP exception requires a fresh token
 //! from the browser-generated warning page; there is no silent downgrade.
 use super::Page;
-use std::{collections::HashSet, sync::Mutex};
+use crate::hash::HashSet;
+use std::sync::Mutex;
 use url::{Host, Url};
 
 #[derive(Default)]

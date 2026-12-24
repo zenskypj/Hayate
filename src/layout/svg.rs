@@ -1,10 +1,5 @@
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    fmt::Write,
-    rc::Rc,
-    sync::Arc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::{borrow::Cow, fmt::Write, rc::Rc, sync::Arc};
 
 use crate::{
     css::{Color, ComputedStyle, Viewport, svg_intrinsic_length},
@@ -12,9 +7,14 @@ use crate::{
     resources::{RasterImage, Resources},
 };
 
-use super::Space;
+use super::{
+    Affine, Space, TextMeasurer,
+    svg_shapes::{Artwork, Region},
+    svg_text::{self, Inherited, Outliner},
+};
 
-const MAX_SOURCE_BYTES: usize = 256 * 1024;
+// Outlined labels take about a kilobyte per word.
+const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) fn is_root(node: &Node) -> bool {
     node.namespace() == Some(Namespace::Svg) && node.name() == Some("svg")
@@ -84,7 +84,7 @@ pub(crate) struct Sprite {
 }
 
 fn svg_ids(document: &Document) -> HashMap<String, NodeId> {
-    let mut ids = HashMap::new();
+    let mut ids = HashMap::default();
     for (id, node) in document.walk(Document::ROOT) {
         if node.namespace() == Some(Namespace::Svg)
             && let Some(name) = node.attribute("id")
@@ -122,7 +122,7 @@ impl Sprite {
     pub(crate) fn definition(&self, name: &str) -> Option<(String, Arc<str>)> {
         let target = *self.ids.get(name)?;
         let mut pending = vec![target];
-        let mut included = HashSet::new();
+        let mut included = HashSet::default();
         let mut definitions = String::new();
         while let Some(root) = pending.pop() {
             if included.contains(&root) {
@@ -159,6 +159,8 @@ impl Sprite {
                 false,
                 0,
                 References::Sprite(&self.prefix),
+                None,
+                &mut |_, _| None,
             )?;
         }
         Some((format!("{}{}", self.prefix, name), definitions.into()))
@@ -193,19 +195,51 @@ pub(crate) struct Images {
     pixels: u64,
     epoch: u64,
     definitions: Option<HashMap<String, NodeId>>,
+    regions: HashMap<NodeId, (u64, Arc<Vec<Region>>)>,
+    /// The drawing that was rendered last.
+    latest: u64,
 }
 
 impl Images {
+    /// The elements of the artwork that was just rendered, for hit testing.
+    pub(super) fn regions(
+        &mut self,
+        document: &Document,
+        node: NodeId,
+        space: Space,
+        styles: &HashMap<NodeId, Rc<ComputedStyle>>,
+        measure: &mut impl TextMeasurer,
+    ) -> Option<Arc<Vec<Region>>> {
+        if let Some((key, regions)) = self.regions.get(&node)
+            && *key == self.latest
+        {
+            return Some(regions.clone());
+        }
+        let artwork = Artwork {
+            document,
+            styles: &|id| styles.get(&id).map(Rc::as_ref),
+        };
+        let regions = Arc::new(artwork.regions(
+            node,
+            [space.width, space.height?],
+            &mut |font, text| Some(("".into(), measure.measure(font, text))),
+        ));
+        self.regions.insert(node, (self.latest, regions.clone()));
+        Some(regions)
+    }
+
     fn include_symbols(
         &mut self,
         document: &Document,
         root: NodeId,
         source: &mut String,
         references: References<'_>,
+        inherited: &Inherited,
+        outline: Outliner<'_>,
     ) -> Option<()> {
         let ids = self.definitions.get_or_insert_with(|| svg_ids(document));
         let mut pending = vec![root];
-        let mut included = std::collections::HashSet::from([root]);
+        let mut included = crate::hash::HashSet::from_iter([root]);
         let mut defs = String::new();
         while let Some(parent) = pending.pop() {
             for (_, node) in document.walk(parent) {
@@ -227,7 +261,16 @@ impl Images {
                 if document.walk(root).any(|(id, _)| id == target) {
                     continue;
                 }
-                serialize(document, target, &mut defs, false, 1, references)?;
+                serialize(
+                    document,
+                    target,
+                    &mut defs,
+                    false,
+                    1,
+                    references,
+                    Some(inherited),
+                    &mut *outline,
+                )?;
                 pending.push(target);
             }
         }
@@ -241,12 +284,14 @@ impl Images {
         space: Space,
         styles: &HashMap<NodeId, Rc<ComputedStyle>>,
         resources: &Resources,
+        measure: &mut impl TextMeasurer,
     ) -> Option<Arc<RasterImage>> {
         let isolated = resources.isolate_images;
         // Only changes inside an SVG subtree invalidate the artwork; ordinary
         // DOM churn (list updates, animations) keeps the cache warm.
         if document.svg_epoch != self.epoch {
             self.entries.clear();
+            self.regions.clear();
             self.pixels = 0;
             self.epoch = document.svg_epoch;
             self.definitions = None;
@@ -261,12 +306,28 @@ impl Images {
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}""#,
         );
         let references = References::Inline(&resources.svg_uses, styles);
-        serialize(document, node, &mut source, true, 0, references)?;
+        let inherited = Inherited::new(
+            document.node(node),
+            styles.get(&node).map(Rc::as_ref),
+            [space.width, space.height?],
+        );
+        let outline: Outliner<'_> =
+            &mut |font, text| Some((measure.outline(font, text)?, measure.measure(font, text)));
+        serialize(
+            document,
+            node,
+            &mut source,
+            true,
+            0,
+            references,
+            Some(&inherited),
+            &mut *outline,
+        )?;
         // A sprite can be declared in a separate, hidden SVG on this page.
         // Only copy local targets into the standalone rasterizer input.
         if source.contains("<use") {
-            self.include_symbols(document, node, &mut source, references)?;
-            let mut seen = HashSet::new();
+            self.include_symbols(document, node, &mut source, references, &inherited, outline)?;
+            let mut seen = HashSet::default();
             let mut definitions = String::new();
             for (id, entry) in document.walk(node) {
                 if let Some(reference) = resources.svg_uses.get(id, entry)
@@ -282,7 +343,9 @@ impl Images {
         }
         // Icons repeat across a page (every list row draws the same glyph), so
         // the cache is addressed by the drawing itself rather than by node.
-        let key = (fingerprint(&source), width, height, isolated);
+        let drawing = fingerprint(&source);
+        self.latest = drawing ^ (u64::from(width) << 32 | u64::from(height)).rotate_left(17);
+        let key = (drawing, width, height, isolated);
         if let Some(cached) = self.entries.get(&key) {
             return cached.clone();
         }
@@ -291,9 +354,9 @@ impl Images {
             self.pixels = 0;
         }
         let image = if isolated {
-            RasterImage::decode_isolated(source.as_bytes())
+            RasterImage::decode_isolated_artwork(source.as_bytes())
         } else {
-            RasterImage::decode(source.as_bytes())
+            RasterImage::decode_artwork(source.as_bytes())
         }
         .filter(|bitmap| {
             let size = u64::from(bitmap.pixel_width) * u64::from(bitmap.pixel_height);
@@ -309,6 +372,45 @@ impl Images {
     }
 }
 
+/// Draw an SVG image that contains text. Going through the layout gives its
+/// text the same styles and fonts as inline artwork.
+pub(crate) fn rasterize_document(source: &str, isolate: bool) -> Option<RasterImage> {
+    let document = crate::html::parse_xhtml(source).ok()?;
+    let root = document.document_element(Document::ROOT)?;
+    if !is_root(document.node(root)) {
+        return None;
+    }
+    let mut measure = crate::raster::RasterMeasurer::new().ok()?;
+    let space = Viewport {
+        width: 300.0,
+        height: 150.0,
+    };
+    let (width, height) =
+        intrinsic_size(document.node(root), 16.0, 16.0, space).resolve(Some(space.width));
+    let resources = Resources {
+        isolate_images: isolate,
+        ..Resources::default()
+    };
+    let page = super::layout_with_resources(
+        &document,
+        &resources,
+        Viewport { width, height },
+        &mut measure,
+    );
+    let image = page
+        .fragments()
+        .find_map(|(_, fragment)| match &fragment.kind {
+            super::FragmentKind::Image(paint) if fragment.node == Some(root) => {
+                Some(paint.image.clone())
+            }
+            _ => None,
+        })?;
+    // Give up the other references to the image.
+    drop(page);
+    drop(resources);
+    Arc::try_unwrap(image).ok()
+}
+
 /// 64-bit content fingerprint of a serialized SVG drawing.
 fn fingerprint(source: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -317,6 +419,130 @@ fn fingerprint(source: &str) -> u64 {
     hasher.finish()
 }
 
+/// Values that style sheets give an SVG element. The standalone rasterizer
+/// has no access to the page's rules. Only changes from the parent count, so
+/// inherited CSS does not override an attribute on an intermediate group.
+fn css_attributes(
+    node: &Node,
+    style: &ComputedStyle,
+    parent: Option<&ComputedStyle>,
+    root: bool,
+) -> Vec<(&'static str, String)> {
+    let mut values = Vec::new();
+    if parent.is_none_or(|parent| parent.color != style.color)
+        && (parent.is_some() || node.attribute("color").is_none())
+    {
+        let Color(r, g, b, _) = style.color;
+        values.push(("color", format!("#{r:02x}{g:02x}{b:02x}")));
+    }
+    let same = parent.is_some_and(|parent| parent.same_svg_attributes(style));
+    let names = crate::css::SVG_ATTRIBUTES.into_iter();
+    for name in names.filter(|_| !same) {
+        if let Some(value) = style.svg_attribute(name)
+            && parent.is_none_or(|parent| parent.svg_attribute(name).as_ref() != Some(&value))
+        {
+            values.push((name, value));
+        }
+    }
+    // The box of the outer element already applies these to the image.
+    if !root {
+        if style.opacity != 1.0 {
+            values.push(("opacity", style.opacity.to_string()));
+        }
+        if style.display == crate::css::Display::None {
+            values.push(("display", "none".into()));
+        }
+        if parent.is_some_and(|parent| parent.visible != style.visible) {
+            let value = if style.visible { "visible" } else { "hidden" };
+            values.push(("visibility", value.into()));
+        }
+    }
+    values
+}
+
+/// Drop the declarations of a style attribute that the cascade has already
+/// resolved, or that only make sense together with the page's variables.
+fn own_style(value: &str, resolved: &[(&'static str, String)]) -> String {
+    value
+        .split_inclusive(';')
+        .filter(|declaration| {
+            let name = declaration.split(':').next().unwrap_or_default().trim();
+            !declaration.contains("var(")
+                && !resolved
+                    .iter()
+                    .any(|(other, _)| name.eq_ignore_ascii_case(other))
+        })
+        .collect()
+}
+
+fn write_attributes(
+    document: &Document,
+    id: NodeId,
+    out: &mut String,
+    root: bool,
+    references: References<'_>,
+    transform: Option<Affine>,
+    skip: &[&str],
+) -> Option<()> {
+    let node = document.node(id);
+    let NodeKind::Element { attributes, .. } = &node.kind else {
+        return Some(());
+    };
+    let mut resolved = match references {
+        References::Inline(_, styles) => styles.get(&id).map_or_else(Vec::new, |style| {
+            let parent = node.parent.filter(|_| !root).and_then(|id| styles.get(&id));
+            css_attributes(node, style, parent.map(Rc::as_ref), root)
+        }),
+        References::Sprite(_) => Vec::new(),
+    };
+    if let Some(Affine { a, b, c, d, e, f }) = transform {
+        resolved.push(("transform", format!("matrix({a} {b} {c} {d} {e} {f})")));
+    }
+    for attribute in attributes {
+        if attribute.name.len() + attribute.value.len() > MAX_SOURCE_BYTES.saturating_sub(out.len())
+        {
+            return None;
+        }
+        if !xml_name(&attribute.name)
+            || attribute.name == "xmlns"
+            || attribute.name.starts_with("xmlns:")
+            || root && matches!(attribute.name.as_str(), "width" | "height")
+            || skip.contains(&attribute.name.as_str())
+            || resolved.iter().any(|(name, _)| *name == attribute.name)
+        {
+            continue;
+        }
+        write!(out, " {}=\"", attribute.name).ok()?;
+        let value = match references {
+            References::Inline(uses, _)
+                if matches!(attribute.name.as_str(), "href" | "xlink:href") =>
+            {
+                uses.get(id, node)
+                    .filter(|reference| reference.href == attribute.value)
+                    .map_or(Cow::Borrowed(attribute.value.as_str()), |reference| {
+                        Cow::Owned(format!("#{}", reference.target))
+                    })
+            }
+            References::Inline(..) if attribute.name == "style" => {
+                Cow::Owned(own_style(&attribute.value, &resolved))
+            }
+            References::Sprite(prefix) => {
+                sprite_attribute(&attribute.name, &attribute.value, prefix)
+            }
+            _ => Cow::Borrowed(attribute.value.as_str()),
+        };
+        escape(&value, out)?;
+        out.push('"');
+    }
+    for (name, value) in &resolved {
+        write!(out, " {name}=\"").ok()?;
+        escape(value, out)?;
+        out.push('"');
+    }
+    Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn serialize(
     document: &Document,
     id: NodeId,
@@ -324,6 +550,8 @@ fn serialize(
     root: bool,
     depth: usize,
     references: References<'_>,
+    inherited: Option<&Inherited>,
+    outline: Outliner<'_>,
 ) -> Option<()> {
     if depth >= 64 || out.len() > MAX_SOURCE_BYTES {
         return None;
@@ -333,82 +561,79 @@ fn serialize(
         NodeKind::Element {
             namespace: Namespace::Svg,
             name,
-            attributes,
+            ..
         } if xml_name(name)
             && (!matches!(references, References::Sprite(_))
                 || !matches!(name.as_str(), "style" | "script" | "foreignObject")) =>
         {
+            let style = |id: NodeId| match references {
+                References::Inline(_, styles) => styles.get(&id).map(Rc::as_ref),
+                References::Sprite(_) => None,
+            };
+            let own = inherited.map(|inherited| {
+                if root {
+                    inherited.clone()
+                } else {
+                    let parent = node.parent.and_then(style);
+                    inherited.child(node, style(id), parent)
+                }
+            });
+            // The box of the outer element applies its own transform.
+            let transform = own.as_ref().filter(|_| !root).and_then(|own| {
+                Artwork {
+                    document,
+                    styles: &style,
+                }
+                .css_transform(id, own)
+            });
+            if name == "text"
+                && let Some(own) = &own
+            {
+                let start = out.len();
+                let written = svg_text::write(
+                    document,
+                    id,
+                    own.clone(),
+                    &style,
+                    &mut *outline,
+                    out,
+                    |element, out| {
+                        // Positions are part of the outlines. Copies of a
+                        // group for each run must not repeat its ID.
+                        let mut skip = vec!["x", "y", "dx", "dy", "rotate", "href", "xlink:href"];
+                        if element != id {
+                            skip.push("id");
+                        }
+                        out.push_str("<g");
+                        let transform = transform.filter(|_| element == id);
+                        write_attributes(
+                            document, element, out, false, references, transform, &skip,
+                        )?;
+                        out.push('>');
+                        Some(())
+                    },
+                );
+                if written.is_some() {
+                    return (out.len() <= MAX_SOURCE_BYTES).then_some(());
+                }
+                out.truncate(start);
+            }
             if !root {
                 write!(out, "<{name}").ok()?;
             }
-            for attribute in attributes {
-                if attribute.name.len() + attribute.value.len()
-                    > MAX_SOURCE_BYTES.saturating_sub(out.len())
-                {
-                    return None;
-                }
-                if !xml_name(&attribute.name)
-                    || attribute.name == "xmlns"
-                    || attribute.name.starts_with("xmlns:")
-                    || root && matches!(attribute.name.as_str(), "width" | "height")
-                {
-                    continue;
-                }
-                write!(out, " {}=\"", attribute.name).ok()?;
-                let value = match references {
-                    References::Inline(uses, _)
-                        if matches!(attribute.name.as_str(), "href" | "xlink:href") =>
-                    {
-                        uses.get(id, node)
-                            .filter(|reference| reference.href == attribute.value)
-                            .map_or(Cow::Borrowed(attribute.value.as_str()), |reference| {
-                                Cow::Owned(format!("#{}", reference.target))
-                            })
-                    }
-                    References::Sprite(prefix) => {
-                        sprite_attribute(&attribute.name, &attribute.value, prefix)
-                    }
-                    _ => Cow::Borrowed(attribute.value.as_str()),
-                };
-                escape(&value, out)?;
-                out.push('"');
-            }
-            // Standalone SVG rasterization has no access to the page's stylesheets.
-            // Emit only changes from the parent, so inherited CSS does not
-            // override a presentation attribute on an intermediate group.
-            if let References::Inline(_, styles) = references
-                && let Some(style) = styles.get(&id)
-            {
-                let parent = node.parent.filter(|_| !root).and_then(|id| styles.get(&id));
-                if node.attribute("color").is_none()
-                    && parent.is_none_or(|p| p.color != style.color)
-                {
-                    let Color(r, g, b, _) = style.color;
-                    write!(out, " color=\"#{r:02x}{g:02x}{b:02x}\"").ok()?;
-                }
-                for (key, paint, inherited) in [
-                    ("fill", style.svg_fill, parent.and_then(|p| p.svg_fill)),
-                    (
-                        "stroke",
-                        style.svg_stroke,
-                        parent.and_then(|p| p.svg_stroke),
-                    ),
-                ] {
-                    if paint != inherited
-                        && node.attribute(key).is_none()
-                        && let Some(Color(r, g, b, a)) = paint
-                    {
-                        if a == 0 {
-                            write!(out, " {key}=\"none\"").ok()?;
-                        } else {
-                            write!(out, " {key}=\"#{r:02x}{g:02x}{b:02x}{a:02x}\"").ok()?;
-                        }
-                    }
-                }
-            }
+            write_attributes(document, id, out, root, references, transform, &[])?;
             out.push('>');
             for &child in &node.children {
-                serialize(document, child, out, false, depth + 1, references)?;
+                serialize(
+                    document,
+                    child,
+                    out,
+                    false,
+                    depth + 1,
+                    references,
+                    own.as_ref(),
+                    &mut *outline,
+                )?;
             }
             write!(out, "</{name}>").ok()?;
         }
@@ -579,5 +804,92 @@ mod tests {
         assert_eq!((area.width, area.height), (20.0, 10.0));
         assert_eq!((bitmap.width, bitmap.height), (20, 10));
         assert_eq!(&bitmap.pixels[0..4], &0xff008040_u32.to_ne_bytes());
+    }
+
+    /// Ink of the first image of a page in a rectangle, as pixels of one color.
+    fn count(html: &str, [left, top, right, bottom]: [usize; 4], color: u32) -> usize {
+        let page = crate::layout::layout(
+            &crate::html::parse(html),
+            Viewport {
+                width: 400.0,
+                height: 200.0,
+            },
+            &mut RasterMeasurer::new().unwrap(),
+        );
+        let image = page
+            .fragments()
+            .find_map(|(_, fragment)| match &fragment.kind {
+                FragmentKind::Image(paint) => Some(paint.image.clone()),
+                _ => None,
+            })
+            .expect("the artwork must be drawn");
+        let width = image.pixel_width as usize;
+        let scale = width / image.width as usize;
+        let mut found = 0;
+        for y in top * scale..bottom * scale {
+            for x in left * scale..right * scale {
+                let at = (y * width + x) * 4;
+                found += usize::from(image.pixels[at..at + 4] == color.to_ne_bytes());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn text_is_drawn_with_page_fonts_styles_and_anchors() {
+        let page = |text: &str| {
+            format!(
+                "<style>.t{{font:bold 40px sans-serif;fill:#ff0000}}.gone{{display:none}}</style>\
+                 <svg width=200 height=100>{text}</svg>"
+            )
+        };
+        let red = 0xffff0000;
+        let start = page("<text class=t x=100 y=60>HH</text>");
+        assert!(count(&start, [100, 30, 200, 60], red) > 100);
+        assert_eq!(count(&start, [0, 0, 100, 100], red), 0);
+        let end = page("<text class=t x=100 y=60 text-anchor=end>HH</text>");
+        assert!(count(&end, [0, 30, 100, 60], red) > 100);
+        assert_eq!(count(&end, [101, 0, 200, 100], red), 0);
+        let nested =
+            page("<text class=t x=0 y=40>H<tspan x=100 y=90 fill='#0000ff'>H</tspan></text>");
+        assert!(count(&nested, [100, 60, 200, 90], 0xff0000ff) > 50);
+        assert_eq!(count(&nested, [100, 0, 200, 50], red), 0);
+        let hidden = page("<text class='t gone' x=0 y=60>HH</text>");
+        assert_eq!(count(&hidden, [0, 0, 200, 100], red), 0);
+    }
+
+    #[test]
+    fn style_sheets_set_strokes_and_beat_presentation_attributes() {
+        let html = "<style>:root{--c:#0000ff}line{stroke:var(--c);stroke-width:10px}rect{fill:#ff0000}</style>\
+             <svg width=100 height=100><line x2=100 y1=20 y2=20 stroke='#00ff00' stroke-width=1 />\
+             <rect y=50 width=50 height=50 fill='#00ff00' />\
+             <rect x=50 y=50 width=50 height=50 style='fill:var(--c)' /></svg>";
+        assert!(count(html, [10, 16, 90, 24], 0xff0000ff) >= 80 * 8);
+        assert!(count(html, [5, 55, 45, 95], 0xffff0000) >= 40 * 40);
+        assert!(count(html, [55, 55, 95, 95], 0xff0000ff) >= 40 * 40);
+    }
+
+    #[test]
+    fn css_transforms_apply_to_shapes_around_their_own_origin() {
+        let page = |css: &str| {
+            format!(
+                "<style>rect{{{css}}}</style><svg width=100 height=100>\
+                 <rect width=20 height=20 fill='#ff0000' transform='translate(70 70)' /></svg>"
+            )
+        };
+        let red = 0xffff0000;
+        assert_eq!(count(&page(""), [71, 71, 89, 89], red), 18 * 18);
+        assert_eq!(
+            count(&page("transform:translate(40px,0)"), [41, 1, 59, 19], red),
+            18 * 18
+        );
+        assert_eq!(
+            count(&page("transform:scale(2)"), [1, 1, 39, 39], red),
+            38 * 38
+        );
+        let centered = "transform:rotate(180deg);transform-origin:center";
+        assert_eq!(count(&page(centered), [81, 81, 99, 99], red), 18 * 18);
+        let own_box = "transform:scale(.5);transform-origin:100% 0;transform-box:fill-box";
+        assert_eq!(count(&page(own_box), [11, 1, 19, 9], red), 8 * 8);
     }
 }

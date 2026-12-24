@@ -1,6 +1,7 @@
 //! Bounded, CORS-checked @font-face loading. Only families matched by document
 //! styles and unicode ranges present in its text are downloaded.
 use super::{Kind, Load};
+use crate::hash::{HashMap, HashSet};
 use crate::{
     css::{
         Cascade, Component, ComputedStyle, PseudoElement, Rule, Stylesheet, Token, Viewport,
@@ -11,7 +12,6 @@ use crate::{
     resources::Resources,
 };
 use std::{
-    collections::{HashMap, HashSet},
     io::Read,
     rc::Rc,
     sync::{
@@ -208,9 +208,9 @@ impl Load<'_> {
         let mut cascade =
             Cascade::for_viewport_with_styles(document, self.network.viewport, assets);
         cascade.index_ancestors(document);
-        let mut styles = HashMap::from([(Document::ROOT, Rc::new(ComputedStyle::default()))]);
-        let mut used: HashMap<String, HashSet<u32>> = HashMap::new();
-        let mut hidden = HashSet::new();
+        let mut styles = HashMap::from_iter([(Document::ROOT, Rc::new(ComputedStyle::default()))]);
+        let mut used: HashMap<String, HashSet<u32>> = HashMap::default();
+        let mut hidden = HashSet::default();
         let forms = crate::html::forms::FormState::default();
         let mut add_text = |style: &ComputedStyle, text: &str| {
             if !style.visible || text.is_empty() {

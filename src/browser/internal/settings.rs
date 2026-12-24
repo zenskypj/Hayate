@@ -21,17 +21,19 @@ enum Section {
     Privacy,
     Language,
     Search,
+    Games,
     Browser,
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Modules,
         Self::ModuleSettings,
         Self::Privacy,
         Self::Language,
         Self::Search,
+        Self::Games,
         Self::Browser,
     ];
 
@@ -91,6 +93,12 @@ impl Section {
                     "Choose how to search from the address bar and new tabs."
                 ),
                 include_str!("../../assets/material-symbols/search.svg"),
+            ),
+            Self::Games => (
+                "games",
+                crate::ui!("ゲーム", "Games"),
+                crate::ui!("オフラインでも遊べます。", "Play even when offline."),
+                r#"<svg viewBox="0 0 24 24"><path d="M2 3 23 12 2 21 5 13 16 12 5 11Z"/></svg>"#,
             ),
             Self::Browser => (
                 "browser",
@@ -1022,6 +1030,14 @@ fn groups(settings: &Settings, draft_search_url: Option<&str>, terms: &[String])
         Group { section: Language, id: "locale", title: crate::ui!("言語と端末情報", "Language and device information"), description: crate::ui!("空欄ではシステム既定を使います。保存後にサイトを再読み込みすると反映されます。", "Leave fields blank for system defaults. Reload sites after saving to apply changes."), keywords: crate::ui!("タイムゾーン 地域 サイトに提示する端末 UA ユーザーエージェント language locale time zone platform", "region UA user agent language locale time zone platform"), body: format!("{language}{zone}{platform}") },
         Group { section: Search, id: "engine", title: crate::ui!("既定の検索エンジン", "Default search engine"), description: crate::ui!("ブラウザーの検索に使うサービスを選びます。", "Choose a service for web searches."), keywords: crate::ui!("DuckDuckGo Google Bing HeSearch POST GET カスタム 検索 URL search engine", "DuckDuckGo Google Bing HeSearch POST GET custom URL search engine"), body: crate::ui_format!(r#"{engine}{method}{custom}<p class="note">「カスタム」では HTTP または HTTPS の検索結果 URL を入力し、クエリーの値の検索語句を <code>%s</code> に置き換えてください。<code>%s</code> は1つだけ指定できます。例は入力欄に表示しています。空欄で保存すると DuckDuckGo に戻ります。</p>"#, r#"{engine}{method}{custom}<p class="note">For a custom engine, enter an HTTP or HTTPS results URL and replace the search term in the query value with <code>%s</code> .<code>%s</code>  must appear exactly once. See the example in the field. Leave blank to use DuckDuckGo.</p>"#) },
         Group { section: ModuleSettings, id: "module_video", title: crate::ui!("動画再生", "Video playback"), description: crate::ui!("対応する GPU で動画をデコードします。利用できない場合は CPU で再生します。再生中の動画は現在の位置から再開します。", "Decode video with a supported GPU or fall back to the CPU. Playback resumes at the current position."), keywords: crate::ui!("ハードウェアアクセラレーション GPU 動画 再生支援 VA-API DXVA video hardware acceleration", "GPU VA-API DXVA playback video hardware acceleration"), body: acceleration },
+        Group {
+            section: Games,
+            id: "flight",
+            title: "Hayate Flight",
+            description: crate::ui!("紙飛行機で雷雲をかわし、金色のリングをくぐろう。", "Fly through golden rings and dodge storm clouds."),
+            keywords: "ゲーム オフライン 紙飛行機 game offline",
+            body: crate::ui!(r#"<a class="action" href="hayate:flight">プレイする</a>"#, r#"<a class="action" href="hayate:flight">Play</a>"#).into(),
+        },
         Group { section: Browser, id: "setup", title: crate::ui!("セットアップ", "Setup"), description: crate::ui!("保存済みの設定を使って、外観・タブ・検索をまとめて調整します。", "Run setup with your saved preferences to adjust appearance, tabs and search."), keywords: crate::ui!("初回 ウィザード onboarding setup", "first run wizard onboarding setup"), body: crate::ui_format!(r#"{guide_mode}<a class="action" href="hayate:settings?setup=1">セットアップを開く</a>"#, r#"{guide_mode}<a class="action" href="hayate:settings?setup=1">Open setup</a>"#) },
         Group { section: ModuleSettings, id: "ai_sidebar", title: crate::ui!("アシスタント", "Assistant"), description: crate::ui!("簡易アシストは端末内で指示を解析。AI 接続は不要です。", "Simple Assist processes commands on this device without an AI connection."), keywords: crate::ui!("AI chatgpt sidebar サイドパネル ローカル アバター キャラ オフライン", "AI chatgpt sidebar local offline avatar character"), body: ai },
         Group { section: ModuleSettings, id: "module_character",title:crate::ui!("案内キャラクター", "Guide character"),description:crate::ui!("キャラクターの見た目や名前、サイドバーでの表示を選びます。", "Choose a guide, name it and control its visibility in the sidebar."),keywords:crate::ui!("キャラ アバター 名前", "character avatar name"),body:format!("{character}{avatar}{nickname}") },

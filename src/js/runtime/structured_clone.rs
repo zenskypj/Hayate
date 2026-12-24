@@ -5,7 +5,7 @@
 //! getter, unsupported value or allocation failure must not partially detach
 //! the caller's buffers.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use super::{
     BigInt, Error, ErrorKind, Fault, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
@@ -373,7 +373,7 @@ impl Graph {
     ) -> RuntimeResult<Self> {
         let mut builder = Builder {
             remaining: max_bytes,
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             ports: ports.iter().copied().collect(),
             objects: Vec::new(),
             budgets: Vec::new(),
@@ -602,7 +602,7 @@ impl Realm {
         }
         let mut iterator = self.iterate(transfer)?;
         let mut buffers = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(value) = iterator.next(self)? {
             let Value::Object(id) = value else {
                 return Err(self.clone_error("A transfer item is not transferable")?);

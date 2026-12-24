@@ -102,8 +102,8 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "groupBy callback is not callable").into());
         }
         let property_keys = matches!(method, Method::GroupBy);
-        let mut groups: indexmap::IndexMap<super::collections::Key, (Value, ObjectId)> =
-            indexmap::IndexMap::new();
+        let mut groups: crate::hash::IndexMap<super::collections::Key, (Value, ObjectId)> =
+            crate::hash::IndexMap::default();
         let mut iterator = self.iterate(items)?;
         let mut index = 0_u64;
         loop {

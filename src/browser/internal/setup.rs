@@ -1,8 +1,9 @@
 //! The setup UI and the Chrome design preview share the same wizard. Only
 //! this page can submit changes, through the normal trusted settings route.
 use super::{Settings, SettingsView, escape_markup, groups};
+use crate::hash::HashMap;
 use crate::{browser::Page, html::Document, resources::RasterImage};
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 const CSS: &str = include_str!("../../../examples/setup/setup.css");
 const PREFERENCES: &str = include_str!("../../../examples/setup/preferences.js");
@@ -125,7 +126,7 @@ impl Page {
         let images = &mut self.resources.images;
         // Decode the large backgrounds concurrently on first open. Leave the
         // fourth to this thread and fall back to inline decoding if needed.
-        let mut backgrounds = HashMap::new();
+        let mut backgrounds = HashMap::default();
         if images.is_empty() {
             for key in ["dark", "day_portrait", "night_portrait"] {
                 if let Ok(worker) = std::thread::Builder::new().spawn(move || artwork(key)) {
@@ -133,7 +134,7 @@ impl Page {
                 }
             }
         }
-        let mut next = HashMap::new();
+        let mut next = HashMap::default();
         let mut changed = false;
         for (node, element) in doc.walk(Document::ROOT) {
             if element.name() != Some("img") {

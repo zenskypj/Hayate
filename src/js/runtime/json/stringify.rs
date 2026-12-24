@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use super::{Error, ErrorKind, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
 use crate::js::value::number_text;
@@ -14,7 +14,7 @@ pub(super) fn stringify(
         && let ObjectKind::Array(length) = realm.objects[id.0].kind
     {
         let mut keys = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for index in 0..length {
             realm.charge(1)?;
             let item = realm.read_property(&replacer, &index.to_string().as_str().into())?;

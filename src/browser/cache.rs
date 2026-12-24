@@ -1,8 +1,8 @@
 //! Bounded private HTTP cache. Credentials are deliberately ineligible; cache
 //! hits still flow through the caller's extension, CORS and embedding checks.
 
+use crate::hash::HashMap;
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };

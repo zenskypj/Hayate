@@ -45,6 +45,7 @@ impl History {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     State,
+    Position,
     Length,
     Push,
     Replace,
@@ -76,6 +77,8 @@ impl HistoryState {
 impl Realm {
     pub(super) fn install_history(&mut self) -> History {
         let object = self.builtin(ObjectKind::Ordinary);
+        self.brand_platform_object(object, "History");
+        let prototype = self.objects[object.0].prototype.unwrap();
         for (name, method, length) in [
             ("state", Method::State, 0),
             ("length", Method::Length, 0),
@@ -108,11 +111,11 @@ impl Realm {
                 } else {
                     Attributes::getter(get)
                 };
-                self.objects[object.0]
+                self.objects[prototype.0]
                     .descriptors
                     .insert(name.into(), descriptor);
             } else {
-                self.install_builtin_method(object, name, function);
+                self.install_builtin_method(prototype, name, function);
             }
         }
         self.define_global("history", object);
@@ -168,6 +171,11 @@ impl Realm {
         receiver: Value,
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
+        if matches!(method, Method::Position) {
+            return Ok(Value::Number(
+                self.dom.as_ref().unwrap().history.index as f64,
+            ));
+        }
         if receiver != Value::Object(self.dom.as_ref().unwrap().history.object) {
             return Err(Error::new(ErrorKind::Type, "History receiver required").into());
         }

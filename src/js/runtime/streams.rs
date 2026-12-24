@@ -1,4 +1,6 @@
 //! Promise-backed queues for JavaScript-created readable streams.
+mod codec;
+pub(super) use codec::Codec;
 use std::collections::VecDeque;
 
 use super::{Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
@@ -6,6 +8,8 @@ use super::{Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, Runtim
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     Constructor,
+    Codec,
+    ByobController,
     ReaderConstructor,
     ControllerConstructor,
     GetReader,
@@ -51,6 +55,7 @@ pub(super) struct Stream {
     disturbed: bool,
     // Only engine-created one-chunk byte streams can transfer their storage
     // directly. Script chunks can be aliased, offset views or non-byte values.
+    byte_source: bool,
     buffered_bytes: bool,
     signal: Option<ObjectId>,
 }
@@ -91,6 +96,18 @@ impl Realm {
         self.limits = super::Limits::default();
         self.evaluate_builtin(&crate::js::runtime::scripts::STREAMS)
             .expect("the streams standard library installs cleanly");
+        let install = self
+            .evaluate_builtin(&super::scripts::STREAM_STANDARD)
+            .expect("byte streams");
+        let codec = self.function_builtin("codec", 1, Native::Stream(Method::Codec));
+        let controller =
+            self.function_builtin("controllerOf", 1, Native::Stream(Method::ByobController));
+        self.call(
+            install,
+            Value::Undefined,
+            vec![Value::Object(codec), Value::Object(controller)],
+        )
+        .expect("install byte streams");
         self.limits = limits;
         self.reset_budget();
     }
@@ -219,6 +236,7 @@ impl Realm {
             pulling: true,
             pull_again: true,
             disturbed: false,
+            byte_source: bytes,
             buffered_bytes: false,
             signal: None,
         })))?;
@@ -290,11 +308,37 @@ impl Realm {
             pulling: false,
             pull_again: false,
             disturbed: false,
+            byte_source: true,
             buffered_bytes: false,
             signal,
         })))?;
         self.objects[stream.0].prototype = Some(self.intrinsics.stream_prototypes.unwrap()[0]);
         Ok(stream)
+    }
+
+    pub(super) fn network_stream(&mut self, signal: Option<ObjectId>) -> RuntimeResult<ObjectId> {
+        let id = self.stream_from_chunk(None, signal)?;
+        self.stream(id).status = Status::Open;
+        Ok(id)
+    }
+
+    pub(super) fn network_chunk(
+        &mut self,
+        stream: ObjectId,
+        bytes: Vec<u8>,
+        lease: super::fetch::BodyLease,
+    ) -> RuntimeResult<()> {
+        let value = self.byte_array(bytes)?;
+        self.retain_fetch_value(&value, lease);
+        let state = self.stream(stream);
+        if let Some(promise) = state.reads.pop_front() {
+            self.settle_stream_read(promise, value, false)
+        } else {
+            state.queue.push_back(value);
+            state.queue_sizes.push_back(1.0);
+            state.queue_total += 1.0;
+            Ok(())
+        }
     }
 
     pub(super) fn stream_disturbed(&self, stream: ObjectId) -> bool {
@@ -466,7 +510,7 @@ impl Realm {
         }
     }
 
-    fn error_stream(&mut self, stream: ObjectId, reason: Value) -> RuntimeResult<()> {
+    pub(super) fn error_stream(&mut self, stream: ObjectId, reason: Value) -> RuntimeResult<()> {
         let state = self.stream(stream);
         if matches!(state.status, Status::Open | Status::Closing) {
             state.status = Status::Errored(reason.clone());
@@ -488,7 +532,7 @@ impl Realm {
         Ok(())
     }
 
-    fn close_stream(&mut self, stream: ObjectId) -> RuntimeResult<()> {
+    pub(super) fn close_stream(&mut self, stream: ObjectId) -> RuntimeResult<()> {
         let state = self.stream(stream);
         if state.queue.is_empty() {
             state.status = Status::Closed;
@@ -570,6 +614,7 @@ impl Realm {
                 let callback = state.cancel.clone();
                 let source = state.source.clone();
                 self.close_stream(stream)?;
+                self.cancel_network_stream(stream);
                 if callback == Value::Undefined {
                     Ok(Value::Undefined)
                 } else {
@@ -598,6 +643,19 @@ impl Realm {
         receiver: Value,
         value: Value,
     ) -> RuntimeResult<Value> {
+        if matches!(method, Method::ByobController) {
+            if let Value::Object(id) = value
+                && let ObjectKind::Stream(state) = &self.objects[id.0].kind
+                && state.byte_source
+                && state.controller != ObjectId::GLOBAL
+            {
+                return Ok(Value::Object(state.controller));
+            }
+            return Ok(Value::Null);
+        }
+        if matches!(method, Method::Codec) {
+            return self.codec(receiver, value);
+        }
         if let Method::CancelReady(promise, rejected) = method {
             self.settle_host_promise(
                 promise,
@@ -637,8 +695,10 @@ impl Realm {
                 return Ok(Value::Boolean(self.stream(id).reader.is_some()));
             }
             (ObjectKind::Stream(_), Method::GetReader) => {
+                let mode = self.stream_option(&value, "mode")?;
                 if self.stream(id).reader.is_some()
-                    || self.stream_option(&value, "mode")? != Value::Undefined
+                    || (mode != Value::Undefined
+                        && !(mode == Value::String("byob".into()) && self.stream(id).byte_source))
                 {
                     return Err(Error::new(ErrorKind::Type, "cannot acquire stream reader").into());
                 }

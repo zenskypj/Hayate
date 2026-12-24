@@ -245,6 +245,17 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             "200 OK", "text/javascript",
             b"onmessage = event => postMessage({ answer: event.data.input + 1, dom: typeof document });".to_vec(),
         ),
+        "/module-worker.js" => (
+            "200 OK", "text/javascript",
+            b"import {value} from './module-nonce-leaf.js';\
+              import data from './module-nonce-data.json' with {type: 'json'};\
+              const later = await Promise.resolve(3);\
+              postMessage([value, data.value, later, name, import.meta.resolve('./x.js')].join());".to_vec(),
+        ),
+        "/module-worker-policy" => {
+            headers.push(("Content-Security-Policy", "script-src 'unsafe-inline' blob:".into()));
+            ("200 OK", "text/html", b"<!doctype html><title>policy</title>".to_vec())
+        }
         "/worker-import.js" => (
             "200 OK", "text/javascript",
             b"self.importedValue = 7;".to_vec(),
@@ -665,6 +676,40 @@ fn respond(mut stream: TcpStream) -> std::io::Result<()> {
             "200 OK",
             "text/html",
             b"<iframe src=/scripted-form-frame></iframe>".to_vec(),
+        ),
+        "/sandbox-parent" => (
+            "200 OK",
+            "text/html",
+            br#"<!doctype html><body><script>
+                var received = [];
+                addEventListener("message", event => received.push(event.data));
+                for (const [name, src, tokens] of [
+                    ["widget", "/sandbox-widget", "allow-scripts allow-same-origin"],
+                    ["opaque", "/sandbox-widget", "allow-scripts allow-forms"],
+                    ["outer", "/sandbox-nested", "allow-scripts allow-same-origin"],
+                ]) {
+                    const frame = document.createElement("iframe");
+                    frame.name = name;
+                    frame.sandbox = tokens;
+                    frame.src = src;
+                    document.body.append(frame);
+                }
+            </script>"#.to_vec(),
+        ),
+        "/sandbox-widget" => (
+            "200 OK",
+            "text/html",
+            br#"<!doctype html><p>Static</p><form method=post action=/scripted-form-receipt>
+                <input name=field value=frame></form><script>
+                document.querySelector("p").textContent = "Scripted";
+                top.postMessage(name, "*");
+                document.querySelector("form").requestSubmit();
+            </script>"#.to_vec(),
+        ),
+        "/sandbox-nested" => (
+            "200 OK",
+            "text/html",
+            b"<!doctype html><iframe name=inner src=/sandbox-widget></iframe>".to_vec(),
         ),
         "/scripted-form-frame" => (
             "200 OK",
@@ -2207,6 +2252,49 @@ fn scripted_form_submission_stays_in_its_frame() {
 }
 
 #[test]
+fn sandboxed_frames_follow_their_tokens_and_restrict_nested_frames() {
+    let server = Server::start();
+    let cancel = AtomicBool::new(false);
+    let mut page = Network::default()
+        .load(server.url("/sandbox-parent"), &cancel)
+        .unwrap();
+    for _ in 0..12 {
+        page.poll_embedded_tasks(&cancel);
+        page.scripts().poll_timer();
+    }
+    assert!(page.scripts().errors().is_empty());
+    assert_eq!(
+        page.scripts()
+            .evaluate(
+                r#"
+            const [widget, opaque] = document.querySelectorAll("iframe");
+            [received.sort().join(), widget.contentDocument.querySelector("p").textContent,
+                opaque.contentDocument].join("/")
+        "#
+            )
+            .unwrap(),
+        hayate::js::Value::String("inner,widget/Scripted/".into())
+    );
+    let mut measure = RasterMeasurer::new().unwrap();
+    let viewport = Viewport {
+        width: 1000.0,
+        height: 600.0,
+    };
+    let layout = page.layout(viewport, &mut measure);
+    let mut text: Vec<_> = layout
+        .fragments()
+        .filter_map(|(_, fragment)| match &fragment.kind {
+            FragmentKind::Text(text) if !text.text.trim().is_empty() => Some(text.text.as_str()),
+            _ => None,
+        })
+        .filter(|text| ["Static", "Scripted", "FrameReceipt"].contains(text))
+        .collect();
+    text.sort_unstable();
+    // Without allow-forms neither frame may leave its document.
+    assert_eq!(text, ["Scripted", "Scripted", "Static"]);
+}
+
+#[test]
 fn inline_markup_and_sandboxed_frames_render_without_running_scripts() {
     let server = Server::start();
     let network = Network::default();
@@ -2241,6 +2329,55 @@ fn cross_origin_images_send_only_the_origin_and_honor_no_referrer() {
         let node = page.document().element_by_id(id).unwrap();
         assert!(page.resources().images.contains_key(&node), "{id}");
     }
+}
+
+#[test]
+fn workers_finish_long_computations_within_their_time_limit() {
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/page"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        var answer, failure;
+        const worker = new Worker(URL.createObjectURL(new Blob([`
+            onmessage = event => {
+                const port = event.ports[0];
+                port.onmessage = ({data}) => {
+                    const table = {};
+                    let hash = 0;
+                    for (let i = 0; i < data; i++) {
+                        table['k' + i % 16] = hash;
+                        hash = (hash * 31 + i + table['k' + (i + 5) % 16] | 0) >>> 1;
+                    }
+                    port.postMessage('done ' + (hash >= 0));
+                };
+            };
+        `], {type: 'text/javascript'})));
+        worker.onerror = event => failure = event.message;
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = event => answer = event.data;
+        worker.postMessage(0, [port2]);
+        port1.postMessage(400000);
+    "#,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline
+        && page
+            .scripts()
+            .evaluate("answer === undefined && failure === undefined")
+            .unwrap()
+            == hayate::js::Value::Boolean(true)
+    {
+        page.scripts().poll_timer();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        page.scripts().evaluate("answer || failure").unwrap(),
+        hayate::js::Value::String("done true".into())
+    );
 }
 
 #[test]
@@ -2304,6 +2441,97 @@ fn dedicated_workers_send_messages_from_separate_globals_and_can_be_terminated()
     assert_eq!(page.scripts().evaluate(
         "remoteResult.answer === 42 && remoteResult.dom === 'undefined' && localResult.worker && localResult.canvas && localResult.streams && ticks === 1"
     ).unwrap(), hayate::js::Value::Boolean(true));
+}
+
+fn wait_for_script(network: &Network, page: &mut hayate::browser::Page, condition: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while page.scripts().evaluate(condition).unwrap() != hayate::js::Value::Boolean(true) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{condition}: {:?} {:?}",
+            page.scripts().evaluate("JSON.stringify(globalThis.results)"),
+            page.scripts().errors()
+        );
+        let changed = page.scripts().poll_fetch() | page.scripts().poll_timer();
+        if changed || page.scripts().has_pending_module_imports() {
+            network.refresh_assets(page, &AtomicBool::new(false));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn module_workers_link_dependencies_and_share_object_urls() {
+    let server = Server::start();
+    let network = Network::default();
+    let mut page = network
+        .load(server.url("/page"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        globalThis.results = {};
+        const blob = source => URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+        const run = (key, url, options) => {
+            const worker = new Worker(url, options);
+            worker.onmessage = event => { results[key] = event.data; worker.terminate(); };
+            worker.onerror = event => { results[key] = 'error'; };
+        };
+        run('remote', '/module-worker.js', {type: 'module', name: 'job'});
+        run('blob', blob(`import {value} from '${new URL('/module-nonce-leaf.js', location.href)}'; postMessage(value)`), {type: 'module'});
+        run('classic', blob(`import('${blob('export const value = await 4')}').then(m => postMessage(m.value), e => postMessage(String(e)))`));
+        run('missing', blob(`import '${new URL('/missing-module.js', location.href)}'`), {type: 'module'});
+        try { new Worker('/module-worker.js', {type: 'shared'}); } catch (e) { results.type = e instanceof TypeError; }
+        import(blob('export const value = 6; export const resolve = typeof import.meta.resolve')).then(m => results.page = m.value + m.resolve);
+        import('data:text/javascript,export const value = await 8').then(m => results.data = m.value);
+        import('data:application/json,{"value":9}', {with: {type: 'json'}}).then(m => results.json = m.default.value);
+        const old = blob('export {}'); URL.revokeObjectURL(old);
+        import(old).catch(e => results.revoked = e instanceof TypeError);
+    "#,
+        )
+        .unwrap();
+    wait_for_script(&network, &mut page, "Object.keys(results).length === 9");
+    let expected = format!("19,23,3,job,{}", server.url("/x.js"));
+    assert_eq!(
+        page.scripts()
+            .evaluate("[results.blob, results.classic, results.missing, results.type, results.page, results.revoked, results.data, results.json].join()")
+            .unwrap(),
+        hayate::js::Value::String("19,4,error,true,6function,true,8,9".into())
+    );
+    assert_eq!(
+        page.scripts().evaluate("results.remote").unwrap(),
+        hayate::js::Value::String(expected.as_str().into())
+    );
+}
+
+#[test]
+fn blob_workers_inherit_the_script_policy_of_their_page() {
+    let server = Server::start();
+    let network = Network::default();
+    let mut page = network
+        .load(server.url("/module-worker-policy"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        globalThis.results = {};
+        const run = (key, source, options) => {
+            const worker = new Worker(URL.createObjectURL(new Blob([source], {type: 'text/javascript'})), options);
+            worker.onmessage = event => { results[key] = event.data; };
+            worker.onerror = () => { results[key] = 'error'; };
+        };
+        run('module', `import {value} from '${new URL('/module-nonce-leaf.js', location.href)}'; postMessage(value)`, {type: 'module'});
+        run('eval', `try { postMessage(eval('1')); } catch (e) { postMessage('blocked'); }`);
+    "#,
+        )
+        .unwrap();
+    wait_for_script(&network, &mut page, "Object.keys(results).length === 2");
+    assert_eq!(
+        page.scripts()
+            .evaluate("results.module + ',' + results.eval")
+            .unwrap(),
+        hayate::js::Value::String("error,blocked".into())
+    );
 }
 
 #[test]

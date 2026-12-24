@@ -686,7 +686,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let mut minimum = (preferred && available.is_some()).then(|| columns.clone());
         let mut column_order = (0..items.len()).collect::<Vec<_>>();
         column_order.sort_by_key(|&index| items[index].column.count);
-        let mut contributions = indexmap::IndexMap::<(usize, usize), Intrinsic>::new();
+        let mut contributions = crate::hash::IndexMap::<(usize, usize), Intrinsic>::default();
         for index in column_order {
             let item = &items[index];
             let Some((column, _)) = item.position else {
@@ -941,7 +941,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if vertical {
             used_tracks.swap(0, 1);
         }
-        self.grid_tracks.insert(node, used_tracks);
+        self.apply(super::reuse::Effect::Tracks(node, Rc::new(used_tracks)));
         let mut fragments = Vec::new();
         for (item, slot) in items.into_iter().zip(slots) {
             let (Some((column, row)), Some(mut slot)) = (item.position, slot) else {

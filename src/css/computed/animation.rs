@@ -12,6 +12,9 @@ pub(super) struct Animation {
     pub paused: bool,
 }
 
+/// Animations after the first one of an element.
+pub(super) type Others = Option<std::rc::Rc<Vec<Animation>>>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Fill {
     #[default]
@@ -30,10 +33,21 @@ pub(super) enum Direction {
     AlternateReverse,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Timing {
     Bezier([f64; 4]),
-    Steps(f64, bool),
+    Steps(f64, Jump),
+    /// Input and output of each point, in ascending order of the input.
+    Linear(std::sync::Arc<[(f64, f64)]>),
+}
+
+/// Whether a step function also jumps at its start and at its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Jump {
+    Start,
+    End,
+    None,
+    Both,
 }
 
 impl Default for Animation {
@@ -52,6 +66,16 @@ impl Default for Animation {
 }
 
 impl Animation {
+    /// The first animation of a list, and the others if there are any.
+    pub(super) fn list(values: &[&Component]) -> Option<(Self, Others)> {
+        let mut all = values
+            .split(|value| matches!(value, Component::Token(Token::Comma)))
+            .map(Self::shorthand)
+            .collect::<Option<Vec<_>>>()?;
+        let first = all.remove(0);
+        Some((first, (!all.is_empty()).then(|| std::rc::Rc::new(all))))
+    }
+
     pub(super) fn shorthand(values: &[&Component]) -> Option<Self> {
         let mut result = Self::default();
         let mut times = 0;
@@ -87,7 +111,7 @@ impl Animation {
         let backwards = matches!(self.fill, Fill::Backwards | Fill::Both);
         let total = self.duration * self.iterations;
         let elapsed = match elapsed {
-            Some(elapsed) => (if self.paused { 0.0 } else { elapsed }) - self.delay,
+            Some(elapsed) => elapsed - self.delay,
             None if self.paused => -self.delay,
             None if forwards && self.iterations.is_finite() => total,
             None => return (None, false),
@@ -158,8 +182,8 @@ impl Timing {
                 "ease-in" => Self::Bezier([0.42, 0.0, 1.0, 1.0]),
                 "ease-out" => Self::Bezier([0.0, 0.0, 0.58, 1.0]),
                 "ease-in-out" => Self::Bezier([0.42, 0.0, 0.58, 1.0]),
-                "step-start" => Self::Steps(1.0, true),
-                "step-end" => Self::Steps(1.0, false),
+                "step-start" => Self::Steps(1.0, Jump::Start),
+                "step-end" => Self::Steps(1.0, Jump::End),
                 _ => return None,
             });
         }
@@ -176,26 +200,100 @@ impl Timing {
                     .then_some(Self::Bezier(points))
             }
             ("steps", [[value]]) | ("steps", [[value], [_]]) => {
-                let start = if let Some(&[position]) = groups.get(1) {
+                let jump = if let Some(&[position]) = groups.get(1) {
                     match ident(position)?.to_ascii_lowercase().as_str() {
-                        "start" | "jump-start" => true,
-                        "end" | "jump-end" => false,
+                        "start" | "jump-start" => Jump::Start,
+                        "end" | "jump-end" => Jump::End,
+                        "jump-none" => Jump::None,
+                        "jump-both" => Jump::Both,
                         _ => return None,
                     }
                 } else {
-                    false
+                    Jump::End
                 };
-                let count = number(value).filter(|count| *count > 0.0 && count.fract() == 0.0)?;
-                Some(Self::Steps(count, start))
+                let least = if jump == Jump::None { 2.0 } else { 1.0 };
+                let count =
+                    number(value).filter(|count| *count >= least && count.fract() == 0.0)?;
+                Some(Self::Steps(count, jump))
+            }
+            ("linear", points) if points.len() > 1 => {
+                let mut entries = Vec::new();
+                for point in points {
+                    let mut output = None;
+                    let mut inputs = Vec::new();
+                    for (index, value) in point.iter().enumerate() {
+                        if let Component::Token(Token::Percentage(input)) = value {
+                            // The two percentages must be next to each other.
+                            if inputs.len() == 1 && index == 2 && output.is_some() {
+                                let first = &point[0];
+                                if matches!(first, Component::Token(Token::Percentage(_))) {
+                                    return None;
+                                }
+                            }
+                            inputs.push(input.value / 100.0);
+                        } else if output.replace(number(value)?).is_some() {
+                            return None;
+                        }
+                    }
+                    let output = output?;
+                    match inputs.as_slice() {
+                        [] => entries.push((None, output)),
+                        [at] => entries.push((Some(*at), output)),
+                        [start, end] => {
+                            entries.extend([(Some(*start), output), (Some(*end), output)]);
+                        }
+                        _ => return None,
+                    }
+                }
+                let last = entries.len() - 1;
+                entries[0].0.get_or_insert(0.0);
+                entries[last].0.get_or_insert(1.0);
+                let mut most = f64::NEG_INFINITY;
+                for at in entries.iter_mut().filter_map(|entry| entry.0.as_mut()) {
+                    *at = at.max(most);
+                    most = *at;
+                }
+                let mut index = 0;
+                while index < last {
+                    let next = (index + 1..=last).find(|&i| entries[i].0.is_some())?;
+                    let (from, to) = (entries[index].0?, entries[next].0?);
+                    for (step, i) in (index + 1..next).enumerate() {
+                        let share = (step + 1) as f64 / (next - index) as f64;
+                        entries[i].0 = Some(from + (to - from) * share);
+                    }
+                    index = next;
+                }
+                entries
+                    .into_iter()
+                    .map(|(at, output)| Some((at?, output)))
+                    .collect::<Option<_>>()
+                    .map(Self::Linear)
             }
             _ => None,
         }
     }
 
-    pub(super) fn map(self, position: f64) -> f64 {
-        match self {
-            Self::Steps(steps, start) => {
-                (((steps * position).floor() + f64::from(start)) / steps).min(1.0)
+    pub(super) fn map(&self, position: f64) -> f64 {
+        match *self {
+            Self::Steps(steps, jump) => {
+                let start = matches!(jump, Jump::Start | Jump::Both);
+                let jumps = match jump {
+                    Jump::None => steps - 1.0,
+                    Jump::Both => steps + 1.0,
+                    Jump::Start | Jump::End => steps,
+                };
+                (((steps * position).floor() + f64::from(start)) / jumps).min(1.0)
+            }
+            Self::Linear(ref points) => {
+                let after = points
+                    .partition_point(|point| point.0 <= position)
+                    .clamp(1, points.len() - 1);
+                let ((x1, y1), (x2, y2)) = (points[after - 1], points[after]);
+                if x1 == x2 {
+                    if position < x1 { y1 } else { y2 }
+                } else {
+                    y1 + (y2 - y1) * (position - x1) / (x2 - x1)
+                }
             }
             Self::Bezier(_) if position <= 0.0 || position >= 1.0 => position,
             Self::Bezier([x1, y1, x2, y2]) if x1 == y1 && x2 == y2 => position,
@@ -254,74 +352,548 @@ pub(super) fn play_state(value: &Component) -> Option<bool> {
     }
 }
 
+/// Expands `$use!(arguments; field)` for the field that holds a property.
+macro_rules! with_field {
+    ($name:expr, $other:expr, $use:ident!($($argument:expr),*)) => {
+        match $name {
+            "opacity" => $use!($($argument),*; opacity),
+            "transform" => $use!($($argument),*; transform),
+            "translate" => $use!($($argument),*; translate),
+            "rotate" => $use!($($argument),*; rotate),
+            "scale" => $use!($($argument),*; scale),
+            "transform-origin" => $use!($($argument),*; transform_origin),
+            "color" => $use!($($argument),*; color),
+            "background-color" => $use!($($argument),*; background),
+            "border-top-color" => $use!($($argument),*; border[0].color),
+            "border-right-color" => $use!($($argument),*; border[1].color),
+            "border-bottom-color" => $use!($($argument),*; border[2].color),
+            "border-left-color" => $use!($($argument),*; border[3].color),
+            "border-top-width" => $use!($($argument),*; border[0].width),
+            "border-right-width" => $use!($($argument),*; border[1].width),
+            "border-bottom-width" => $use!($($argument),*; border[2].width),
+            "border-left-width" => $use!($($argument),*; border[3].width),
+            "border-top-left-radius" => $use!($($argument),*; radius[0]),
+            "border-top-right-radius" => $use!($($argument),*; radius[1]),
+            "border-bottom-right-radius" => $use!($($argument),*; radius[2]),
+            "border-bottom-left-radius" => $use!($($argument),*; radius[3]),
+            "fill" => $use!($($argument),*; svg_fill),
+            "stroke" => $use!($($argument),*; svg_stroke),
+            "width" => $use!($($argument),*; width),
+            "height" => $use!($($argument),*; height),
+            "min-width" => $use!($($argument),*; min_width),
+            "min-height" => $use!($($argument),*; min_height),
+            "max-width" => $use!($($argument),*; max_width),
+            "max-height" => $use!($($argument),*; max_height),
+            "top" => $use!($($argument),*; inset[0]),
+            "right" => $use!($($argument),*; inset[1]),
+            "bottom" => $use!($($argument),*; inset[2]),
+            "left" => $use!($($argument),*; inset[3]),
+            "margin-top" => $use!($($argument),*; margin[0]),
+            "margin-right" => $use!($($argument),*; margin[1]),
+            "margin-bottom" => $use!($($argument),*; margin[2]),
+            "margin-left" => $use!($($argument),*; margin[3]),
+            "padding-top" => $use!($($argument),*; padding[0]),
+            "padding-right" => $use!($($argument),*; padding[1]),
+            "padding-bottom" => $use!($($argument),*; padding[2]),
+            "padding-left" => $use!($($argument),*; padding[3]),
+            "row-gap" => $use!($($argument),*; row_gap),
+            "column-gap" => $use!($($argument),*; column_gap),
+            "flex-basis" => $use!($($argument),*; flex_basis),
+            "flex-grow" => $use!($($argument),*; flex_grow),
+            "flex-shrink" => $use!($($argument),*; flex_shrink),
+            "grid-template-columns" => $use!($($argument),*; grid_columns),
+            "grid-template-rows" => $use!($($argument),*; grid_rows),
+            "filter" => $use!($($argument),*; filters),
+            "backdrop-filter" => $use!($($argument),*; backdrop_filters),
+            "box-shadow" => $use!($($argument),*; box_shadows),
+            "text-shadow" => $use!($($argument),*; text_shadows),
+            "clip-path" => $use!($($argument),*; clip_path),
+            "object-position" => $use!($($argument),*; object_position),
+            "offset-distance" => $use!($($argument),*; offset_distance),
+            "visibility" => $use!($($argument),*; visible),
+            "display" => $use!($($argument),*; display),
+            _ => $other,
+        }
+    };
+}
+pub(super) use with_field;
+
+/// Longhands that can take values between two others.
 pub(super) const PROPERTIES: &[&str] = &[
     "opacity",
     "transform",
-    "width",
-    "height",
+    "translate",
+    "rotate",
+    "scale",
+    "transform-origin",
     "color",
     "background-color",
+    "border-top-color",
+    "border-right-color",
+    "border-bottom-color",
+    "border-left-color",
+    "border-top-width",
+    "border-right-width",
+    "border-bottom-width",
+    "border-left-width",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-right-radius",
+    "border-bottom-left-radius",
+    "fill",
+    "stroke",
+    "width",
+    "height",
+    "min-width",
+    "min-height",
+    "max-width",
+    "max-height",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "row-gap",
+    "column-gap",
+    "flex-basis",
+    "flex-grow",
+    "flex-shrink",
+    "grid-template-columns",
+    "grid-template-rows",
     "filter",
+    "backdrop-filter",
+    "box-shadow",
+    "text-shadow",
+    "clip-path",
+    "object-position",
+    "offset-distance",
+    "visibility",
+    "display",
 ];
 
+/// Whether a declaration of `name` also sets the longhand `property`.
+pub(super) fn covers(name: &str, property: &str) -> bool {
+    if name == property {
+        return true;
+    }
+    let edge = |prefix: &str| {
+        property
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|rest| matches!(rest, "top" | "right" | "bottom" | "left"))
+    };
+    let border = |suffix: &str| {
+        property
+            .strip_prefix("border-")
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|rest| matches!(rest, "top-" | "right-" | "bottom-" | "left-"))
+    };
+    match name {
+        "background" => property == "background-color",
+        "margin" | "padding" => edge(name),
+        "margin-inline" | "padding-inline" => {
+            edge(&name[..name.len() - 7])
+                && (property.ends_with("left") || property.ends_with("right"))
+        }
+        "margin-block" | "padding-block" => {
+            edge(&name[..name.len() - 6])
+                && (property.ends_with("top") || property.ends_with("bottom"))
+        }
+        "inset" => matches!(property, "top" | "right" | "bottom" | "left"),
+        "inset-inline" => matches!(property, "left" | "right"),
+        "inset-block" => matches!(property, "top" | "bottom"),
+        "border" => border("color") || border("width"),
+        "border-color" => border("color"),
+        "border-width" => border("width"),
+        "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            (border("color") || border("width")) && property.starts_with(name)
+        }
+        "border-radius" => property.starts_with("border-") && property.ends_with("-radius"),
+        "flex" => matches!(property, "flex-grow" | "flex-shrink" | "flex-basis"),
+        "gap" | "grid-gap" => matches!(property, "row-gap" | "column-gap"),
+        "grid-template" | "grid" => {
+            matches!(property, "grid-template-columns" | "grid-template-rows")
+        }
+        _ => name.strip_prefix("-webkit-") == Some(property),
+    }
+}
+
+/// A value between two others, for `position` 0 at the first one. `None` if
+/// they have no values in between.
+trait Between: Sized {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self>;
+}
+
+fn scalar(a: f64, b: f64, position: f64) -> f64 {
+    a + (b - a) * position
+}
+
+impl Between for f64 {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self> {
+        Some(scalar(*a, *b, position))
+    }
+}
+
+impl Between for Length {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self> {
+        Some(Self {
+            pixels: scalar(a.pixels, b.pixels, position),
+            percent: scalar(a.percent, b.percent, position),
+        })
+    }
+}
+
+impl Between for Size {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self> {
+        let length = |size: &Self| match size {
+            Size::Length(length) => Some(*length),
+            Size::ZeroPercent => Some(Length::ZERO),
+            _ => None,
+        };
+        Length::between(&length(a)?, &length(b)?, position).map(Size::Length)
+    }
+}
+
+impl Between for super::Color {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self> {
+        let alpha = scalar(a.3 as f64, b.3 as f64, position).clamp(0.0, 255.0);
+        let channel = |a_channel: u8, b_channel: u8| {
+            if alpha == 0.0 {
+                0
+            } else {
+                (scalar(
+                    a_channel as f64 * a.3 as f64,
+                    b_channel as f64 * b.3 as f64,
+                    position,
+                ) / alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            }
+        };
+        Some(Self(
+            channel(a.0, b.0),
+            channel(a.1, b.1),
+            channel(a.2, b.2),
+            alpha.round() as u8,
+        ))
+    }
+}
+
+impl<T: Between, const N: usize> Between for [T; N] {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self> {
+        let values = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| T::between(a, b, position))
+            .collect::<Option<Vec<_>>>()?;
+        values.try_into().ok()
+    }
+}
+
+/// The identity of an individual transform is `none`.
+fn individual<T: Between + Copy>(
+    a: Option<T>,
+    b: Option<T>,
+    identity: T,
+    position: f64,
+) -> Option<Option<T>> {
+    T::between(&a.unwrap_or(identity), &b.unwrap_or(identity), position).map(Some)
+}
+
+impl Between for super::Track {
+    fn between(a: &Self, b: &Self, position: f64) -> Option<Self> {
+        use super::TrackBreadth::{Fraction, Length as Fixed, MinContent};
+        let breadth = |a, b| match (a, b) {
+            (Fraction(a), Fraction(b)) => Some(Fraction(scalar(a, b, position).max(0.0))),
+            (Fixed(a), Fixed(b)) => Length::between(&a, &b, position).map(Fixed),
+            (MinContent, MinContent) => Some(MinContent),
+            (a, b) if a == b => Some(a),
+            _ => None,
+        };
+        Some(Self {
+            min: breadth(a.min, b.min)?,
+            max: breadth(a.max, b.max)?,
+        })
+    }
+}
+
+fn tracks(a: &[super::Track], b: &[super::Track], at: f64) -> Option<Vec<super::Track>> {
+    if a.len() != b.len() {
+        return None;
+    }
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| super::Track::between(a, b, at))
+        .collect()
+}
+
+fn box_shadows(
+    a: &[super::BoxShadow],
+    b: &[super::BoxShadow],
+    position: f64,
+) -> Vec<super::BoxShadow> {
+    let clear = |other: super::BoxShadow| super::BoxShadow {
+        offset: [Length::ZERO; 2],
+        blur: 0.0,
+        spread: 0.0,
+        color: super::Color::TRANSPARENT,
+        inset: other.inset,
+    };
+    (0..a.len().max(b.len()))
+        .filter_map(|index| {
+            let (a, b) = (a.get(index).cloned(), b.get(index).cloned());
+            let (a, b) = (a.clone().or(b.clone().map(clear))?, b.or(a.map(clear))?);
+            Some(super::BoxShadow {
+                inset: if position < 0.5 { a.inset } else { b.inset },
+                offset: Between::between(&a.offset, &b.offset, position)?,
+                blur: scalar(a.blur, b.blur, position).max(0.0),
+                spread: scalar(a.spread, b.spread, position),
+                color: Between::between(&a.color, &b.color, position)?,
+            })
+        })
+        .collect()
+}
+
+fn text_shadows(
+    a: &[super::InkShadow],
+    b: &[super::InkShadow],
+    position: f64,
+) -> Option<std::sync::Arc<Vec<super::InkShadow>>> {
+    let clear = |_| super::InkShadow {
+        offset: [0.0; 2],
+        blur: 0.0,
+        color: super::Color::TRANSPARENT,
+    };
+    let list: Vec<_> = (0..a.len().max(b.len()))
+        .filter_map(|index| {
+            let (a, b) = (a.get(index).copied(), b.get(index).copied());
+            Some(a.or(b.map(clear))?.mix(b.or(a.map(clear))?, position))
+        })
+        .collect();
+    (!list.is_empty()).then(|| std::sync::Arc::new(list))
+}
+
+/// Sets `name` to a value between those of two styles. Returns false, and
+/// chooses the closer one, if there is no such value.
 pub(super) fn interpolate(
     target: &mut ComputedStyle,
     name: &str,
     start: &ComputedStyle,
     end: &ComputedStyle,
     position: f64,
-) {
-    let scalar = |a: f64, b: f64| a + (b - a) * position;
-    let length = |a: Length, b: Length| Length {
-        pixels: scalar(a.pixels, b.pixels),
-        percent: scalar(a.percent, b.percent),
-    };
-    let size = |a, b| match (a, b) {
-        (Size::Length(a), Size::Length(b)) => Size::Length(length(a, b)),
-        _ if position < 0.5 => a,
-        _ => b,
+) -> bool {
+    macro_rules! between {
+        (; $($field:tt)+) => {
+            match Between::between(&start.$($field)+, &end.$($field)+, position) {
+                Some(value) => {
+                    target.$($field)+ = value;
+                    true
+                }
+                None => {
+                    let source = if position < 0.5 { start } else { end };
+                    target.$($field)+ = source.$($field)+.clone();
+                    false
+                }
+            }
+        };
+    }
+    let list = |shadows: &Option<std::sync::Arc<Vec<super::InkShadow>>>| {
+        shadows.as_deref().cloned().unwrap_or_default()
     };
     match name {
-        "color" | "background-color" => {
-            let (a, b) = if name == "color" {
-                (start.color, end.color)
-            } else {
-                (start.background, end.background)
+        "color" => {
+            target.precise_color = None;
+            between!(; color)
+        }
+        "background-color" => {
+            target.precise_background = None;
+            between!(; background)
+        }
+        "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
+            let side = match name {
+                "border-top-color" => 0,
+                "border-right-color" => 1,
+                "border-bottom-color" => 2,
+                _ => 3,
             };
-            let alpha = scalar(a.3 as f64, b.3 as f64).clamp(0.0, 255.0);
-            let channel = |a_channel: u8, b_channel: u8| {
-                if alpha == 0.0 {
-                    0
+            let color = |style: &ComputedStyle| style.border[side].color.unwrap_or(style.color);
+            target.border[side].color = Between::between(&color(start), &color(end), position);
+            true
+        }
+        "fill" | "stroke" => {
+            let field = |style: &ComputedStyle| {
+                if name == "fill" {
+                    style.svg_fill
                 } else {
-                    (scalar(a_channel as f64 * a.3 as f64, b_channel as f64 * b.3 as f64) / alpha)
-                        .round()
-                        .clamp(0.0, 255.0) as u8
+                    style.svg_stroke
                 }
             };
-            let color = super::Color(
-                channel(a.0, b.0),
-                channel(a.1, b.1),
-                channel(a.2, b.2),
-                alpha.round() as u8,
-            );
-            if name == "color" {
-                target.color = color;
-                target.precise_color = None;
+            let value = match (field(start), field(end)) {
+                (Some(a), Some(b)) => Between::between(&a, &b, position),
+                _ => None,
+            };
+            let set = value.or(field(if position < 0.5 { start } else { end }));
+            *(if name == "fill" {
+                &mut target.svg_fill
             } else {
-                target.background = color;
-                target.precise_background = None;
-            }
+                &mut target.svg_stroke
+            }) = set;
+            value.is_some()
         }
-        "opacity" => target.opacity = scalar(start.opacity, end.opacity).clamp(0.0, 1.0),
+        "opacity" => {
+            target.opacity = scalar(start.opacity, end.opacity, position).clamp(0.0, 1.0);
+            true
+        }
         "filter" => {
             target.filters = super::filter::interpolate(&start.filters, &end.filters, position);
+            true
         }
-        "width" => target.width = size(start.width, end.width),
-        "height" => target.height = size(start.height, end.height),
+        "backdrop-filter" => {
+            target.backdrop_filters = super::filter::interpolate(
+                &start.backdrop_filters,
+                &end.backdrop_filters,
+                position,
+            );
+            true
+        }
         "transform" => {
             target.transform = interpolate_transform(&start.transform, &end.transform, position);
+            true
         }
-        _ => {}
+        "translate" => {
+            target.translate =
+                individual(start.translate, end.translate, [Length::ZERO; 2], position).flatten();
+            true
+        }
+        "rotate" => {
+            target.rotate = individual(start.rotate, end.rotate, 0.0, position).flatten();
+            true
+        }
+        "scale" => {
+            target.scale = individual(start.scale, end.scale, [1.0; 2], position).flatten();
+            true
+        }
+        "box-shadow" => {
+            target.box_shadows = box_shadows(&start.box_shadows, &end.box_shadows, position);
+            true
+        }
+        "text-shadow" => {
+            target.text_shadows = text_shadows(
+                &list(&start.text_shadows),
+                &list(&end.text_shadows),
+                position,
+            );
+            true
+        }
+        "clip-path" => {
+            let value = match (&start.clip_path, &end.clip_path) {
+                (Some(a), Some(b)) => super::ClipPath::interpolate(a, b, position),
+                _ => None,
+            };
+            let smooth = value.is_some();
+            target.clip_path = value
+                .map(std::sync::Arc::new)
+                .or_else(|| (if position < 0.5 { start } else { end }).clip_path.clone());
+            smooth
+        }
+        "grid-template-columns" | "grid-template-rows" => {
+            let field = |style: &ComputedStyle| {
+                if name == "grid-template-rows" {
+                    style.grid_rows.clone()
+                } else {
+                    style.grid_columns.clone()
+                }
+            };
+            let value = tracks(&field(start), &field(end), position);
+            let smooth = value.is_some();
+            let value = value.unwrap_or_else(|| field(if position < 0.5 { start } else { end }));
+            if name == "grid-template-rows" {
+                target.grid_rows = value;
+            } else {
+                target.grid_columns = value;
+            }
+            smooth
+        }
+        // Shown for the whole time in between.
+        "visibility" => {
+            target.visible = match (start.visible, end.visible) {
+                (true, true) => true,
+                (false, false) => false,
+                (true, false) => position < 1.0,
+                (false, true) => position > 0.0,
+            };
+            true
+        }
+        "display" => {
+            use super::Display::None as Hidden;
+            let source = match (start.display == Hidden, end.display == Hidden) {
+                (true, false) => {
+                    if position > 0.0 {
+                        end
+                    } else {
+                        start
+                    }
+                }
+                (false, true) => {
+                    if position < 1.0 {
+                        start
+                    } else {
+                        end
+                    }
+                }
+                _ => {
+                    if position < 0.5 {
+                        start
+                    } else {
+                        end
+                    }
+                }
+            };
+            target.display = source.display;
+            false
+        }
+        "transform-origin" => between!(; transform_origin),
+        "object-position" => between!(; object_position),
+        "offset-distance" => between!(; offset_distance),
+        "row-gap" => between!(; row_gap),
+        "column-gap" => between!(; column_gap),
+        "flex-grow" => between!(; flex_grow),
+        "flex-shrink" => between!(; flex_shrink),
+        "flex-basis" => between!(; flex_basis),
+        "width" => between!(; width),
+        "height" => between!(; height),
+        "min-width" => between!(; min_width),
+        "min-height" => between!(; min_height),
+        "max-width" => between!(; max_width),
+        "max-height" => between!(; max_height),
+        "top" => between!(; inset[0]),
+        "right" => between!(; inset[1]),
+        "bottom" => between!(; inset[2]),
+        "left" => between!(; inset[3]),
+        "margin-top" => between!(; margin[0]),
+        "margin-right" => between!(; margin[1]),
+        "margin-bottom" => between!(; margin[2]),
+        "margin-left" => between!(; margin[3]),
+        "padding-top" => between!(; padding[0]),
+        "padding-right" => between!(; padding[1]),
+        "padding-bottom" => between!(; padding[2]),
+        "padding-left" => between!(; padding[3]),
+        "border-top-width" => between!(; border[0].width),
+        "border-right-width" => between!(; border[1].width),
+        "border-bottom-width" => between!(; border[2].width),
+        "border-left-width" => between!(; border[3].width),
+        "border-top-left-radius" => between!(; radius[0]),
+        "border-top-right-radius" => between!(; radius[1]),
+        "border-bottom-right-radius" => between!(; radius[2]),
+        "border-bottom-left-radius" => between!(; radius[3]),
+        _ => false,
     }
 }
 
@@ -341,15 +913,49 @@ fn interpolate_transform(
         Scale(..) => Scale(1.0, 1.0),
         Rotate(..) => Rotate(0.0),
         Matrix(_) => Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        Translate3(..) => Translate3(Length::ZERO, Length::ZERO, 0.0),
+        Scale3(..) => Scale3(1.0, 1.0, 1.0),
+        Rotate3(axis, _) => Rotate3(axis, 0.0),
+        Matrix3(_) => Matrix3(std::array::from_fn(|i| f64::from(i % 5 == 0))),
+        Perspective(_) => Perspective(f64::INFINITY),
+    };
+    // Two- and three-dimensional forms of a function interpolate together.
+    let paired = |a, b| match (a, b) {
+        (Translate(x, y), Translate3(..)) => (Translate3(x, y, 0.0), b),
+        (Translate3(..), Translate(x, y)) => (a, Translate3(x, y, 0.0)),
+        (Scale(x, y), Scale3(..)) => (Scale3(x, y, 1.0), b),
+        (Scale3(..), Scale(x, y)) => (a, Scale3(x, y, 1.0)),
+        _ => (a, b),
     };
     let transform = (0..start.len().max(end.len()))
         .map(|index| {
             let a = start.get(index).copied();
             let b = end.get(index).copied();
-            match (
+            match paired(
                 a.or_else(|| b.map(identity))?,
                 b.or_else(|| a.map(identity))?,
             ) {
+                (Translate3(x1, y1, z1), Translate3(x2, y2, z2)) => {
+                    Some(Translate3(length(x1, x2), length(y1, y2), scalar(z1, z2)))
+                }
+                (Scale3(x1, y1, z1), Scale3(x2, y2, z2)) => {
+                    Some(Scale3(scalar(x1, x2), scalar(y1, y2), scalar(z1, z2)))
+                }
+                (Rotate3(a, from), Rotate3(b, to)) if a == b || from == 0.0 || to == 0.0 => {
+                    Some(Rotate3(if to == 0.0 { a } else { b }, scalar(from, to)))
+                }
+                (Matrix3(a), Matrix3(b)) => {
+                    Some(Matrix3(std::array::from_fn(|i| scalar(a[i], b[i]))))
+                }
+                (Perspective(a), Perspective(b)) => {
+                    // The matrix holds the reciprocal of the distance.
+                    let inverse = scalar(1.0 / a.max(1.0), 1.0 / b.max(1.0));
+                    Some(Perspective(if inverse > 0.0 {
+                        1.0 / inverse
+                    } else {
+                        f64::INFINITY
+                    }))
+                }
                 (Translate(x1, y1), Translate(x2, y2)) => {
                     Some(Translate(length(x1, x2), length(y1, y2)))
                 }
@@ -420,6 +1026,14 @@ impl PaintAnimation {
             .timing
             .map((progress - start) / (end - start));
         Some((from, to, fraction))
+    }
+
+    /// The transform at each keyframe; empty if only opacity changes.
+    pub(crate) fn transforms(&self) -> Vec<Vec<TransformOp>> {
+        self.transform
+            .iter()
+            .map(|(_, ops)| self.individual.iter().chain(ops).copied().collect())
+            .collect()
     }
 
     pub(crate) fn sample(
@@ -506,7 +1120,7 @@ mod tests {
         let document = parse(
             r#"<style>
             div { animation: pulse 1s infinite; opacity: 1 !important }
-            @keyframes pulse { to { opacity: 0; box-shadow: 0 0 10px red } }
+            @keyframes pulse { to { opacity: 0; background-position: 9px } }
             </style><div id=target></div>"#,
         );
         let viewport = Viewport::default();
@@ -553,7 +1167,7 @@ mod tests {
                 .computed_pseudo(
                     &document,
                     document.element_by_id("target").unwrap(),
-                    &ComputedStyle::default(),
+                    &Default::default(),
                     16.0,
                     viewport,
                     &FormState::default(),
@@ -562,7 +1176,7 @@ mod tests {
                 .unwrap();
             assert_eq!(cascade.pending_animation.get(), needs_layout);
             assert_eq!(style.paint_animation.is_none(), needs_layout);
-            if let Some(paint) = style.paint_animation {
+            if let Some(paint) = &style.paint_animation {
                 let mut opacity = 1.0;
                 let mut transform = Vec::new();
                 paint.sample(

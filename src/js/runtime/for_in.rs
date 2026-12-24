@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use super::{
     BindingKind, Completion, Expr, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, ScopeId,
@@ -12,32 +12,56 @@ use super::{
 #[derive(Debug)]
 pub(super) struct Enumeration {
     pub(super) object: Option<ObjectId>,
-    keys: std::vec::IntoIter<JsString>,
+    keys: Vec<JsString>,
+    cursor: usize,
     // Own keys of an ordinary object are already unique. Defer hashing
     // until there are prototype keys that could actually be shadowed.
-    first_keys: Option<Vec<JsString>>,
+    // The prefix contains just the keys still present when visited.
+    first_count: Option<usize>,
     visited: HashSet<JsString>,
 }
 
 impl Enumeration {
     pub(super) fn next(&mut self, realm: &mut Realm) -> RuntimeResult<Option<Value>> {
         while let Some(id) = self.object {
-            for key in self.keys.by_ref() {
+            while self.cursor < self.keys.len() {
+                let index = self.cursor;
+                self.cursor += 1;
+                let key = &self.keys[index];
                 realm.charge(1)?;
-                if self.first_keys.is_none() && self.visited.contains(&key) {
+                // Ordinary keys typically remain in insertion order. Check the
+                // live slot first. Deletions, reordered indices, symbols and
+                // descriptor changes can invalidate the positional hint.
+                if let Some(count) = &mut self.first_count
+                    && *count == index
+                    && realm.objects[id.0].descriptors.is_empty()
+                    && realm.objects[id.0]
+                        .properties
+                        .stored_slot(index)
+                        .is_some_and(|(name, _)| name.as_string() == Some(key))
+                {
+                    *count += 1;
+                    return Ok(Some(Value::String(key.clone())));
+                }
+                if self.first_count.is_none() && self.visited.contains(key) {
                     continue;
                 }
                 let Some(enumerable) = realm.own_property_enumerability(id, &key.clone().into())?
                 else {
                     continue;
                 };
-                if let Some(names) = &mut self.first_keys {
-                    names.push(key.clone());
+                let result = enumerable.then(|| Value::String(key.clone()));
+                if let Some(count) = &mut self.first_count {
+                    // Compact across deleted names without touching unvisited keys.
+                    if *count != index {
+                        self.keys.swap(*count, index);
+                    }
+                    *count += 1;
                 } else {
                     self.visited.insert(key.clone());
                 }
-                if enumerable {
-                    return Ok(Some(Value::String(key)));
+                if result.is_some() {
+                    return Ok(result);
                 }
             }
             self.object = if let Some((target, handler)) = realm.proxy_parts(id) {
@@ -49,11 +73,13 @@ impl Enumeration {
                 realm.objects[id.0].prototype
             };
             if let Some(parent) = self.object {
-                self.keys = realm.for_in_own_keys(parent)?.into_iter();
-                if self.keys.len() != 0
-                    && let Some(names) = self.first_keys.take()
-                {
-                    self.visited.extend(names);
+                let keys = realm.for_in_own_keys(parent)?;
+                if !keys.is_empty() {
+                    if let Some(count) = self.first_count.take() {
+                        self.visited.extend(self.keys.drain(..count));
+                    }
+                    self.keys = keys;
+                    self.cursor = 0;
                 }
             }
         }
@@ -112,17 +138,18 @@ impl Realm {
             Some(id) => self.for_in_own_keys(id)?,
             None => Vec::new(),
         };
-        let first_keys = object
+        let first_count = object
             .filter(|id| {
                 matches!(self.objects[id.0].kind, ObjectKind::Ordinary)
                     && self.global_scope_of(*id).is_none()
             })
-            .map(|_| Vec::with_capacity(keys.len()));
+            .map(|_| 0);
         Ok(Enumeration {
-            first_keys,
+            first_count,
             object,
-            keys: keys.into_iter(),
-            visited: HashSet::new(),
+            keys,
+            cursor: 0,
+            visited: HashSet::default(),
         })
     }
 
@@ -304,7 +331,7 @@ impl Realm {
                 key.as_string().is_none()
                     || entry
                         .descriptors
-                        .get(key)
+                        .get(key.as_ref())
                         .is_some_and(|attr| !attr.enumerable)
             })
         {
@@ -324,17 +351,20 @@ impl Realm {
         };
         self.charge(1 + entry.properties.len() + entry.descriptors.len() + indexed + global)?;
         let entry = &self.objects[id.0];
-        let mut keys = entry
-            .properties
-            .keys()
-            .chain(
-                entry
-                    .descriptors
-                    .keys()
-                    .filter(|key| !entry.properties.contains_key(*key)),
-            )
-            .filter_map(|key| key.as_string().cloned())
-            .collect::<Vec<_>>();
+        let mut keys = Vec::with_capacity(entry.properties.len() + indexed);
+        keys.extend(
+            entry
+                .properties
+                .keys()
+                .chain(
+                    entry
+                        .descriptors
+                        .keys()
+                        .filter(|key| !entry.properties.contains_key(*key))
+                        .map(std::borrow::Cow::Borrowed),
+                )
+                .filter_map(|key| key.as_string().cloned()),
+        );
         if let Some(scope) = self.global_scope_of(id) {
             keys.extend(
                 self.scopes[scope]

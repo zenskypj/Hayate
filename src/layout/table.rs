@@ -50,6 +50,8 @@ struct Column {
     min: f64,
     preferred: f64,
     explicit: bool,
+    /// Share of the table width in automatic layout, from 0 to 1.
+    percent: f64,
 }
 
 impl<M: TextMeasurer> Engine<'_, M> {
@@ -229,7 +231,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
             spacing * (columns + 1) as f64
         };
         let mut minimum = gaps + tracks.iter().map(|column| column.min).sum::<f64>();
-        let mut maximum = gaps + tracks.iter().map(|column| column.preferred).sum::<f64>();
+        let mut maximum = tracks.iter().map(|column| column.preferred).sum::<f64>();
+        // A table grows until its percentage columns can show their contents.
+        let share = tracks.iter().map(|column| column.percent).sum::<f64>();
+        if share > 0.0 {
+            let rest = tracks
+                .iter()
+                .filter(|column| column.percent == 0.0)
+                .map(|column| column.preferred)
+                .sum::<f64>();
+            for column in tracks.iter().filter(|column| column.percent > 0.0) {
+                maximum = maximum.max(column.preferred / column.percent);
+            }
+            if rest > 0.0 && share < 1.0 {
+                maximum = maximum.max(rest / (1.0 - share));
+            }
+        }
+        maximum += gaps;
         for child in self.children(id) {
             let child_style = self.style(child);
             if matches!(
@@ -392,6 +410,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             {
                 continue;
             }
+            if !fixed && let Size::Length(length) = hint && length.percent > 0.0 {
+                track.percent = track.percent.max(length.percent);
+                continue;
+            }
             if let Some(width) = hint.definite(basis) {
                 track.preferred = width.max(0.0);
                 track.min = hint.definite(None).unwrap_or(0.0).max(0.0);
@@ -432,13 +454,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let measured = self.intrinsic(cell.id, depth + 1);
             let frame = edges.horizontal();
             let width = box_dimension(computed.width, basis, frame, computed.box_sizing);
-            let percent = matches!(computed.width, Size::Length(length) if length.percent != 0.0);
-            let low = measured.content_min.max(measured.min) + frame;
-            let low = if percent {
-                low
-            } else {
-                low.max(width.unwrap_or(0.0))
+            let percent = match computed.width {
+                Size::Length(length) if length.pixels == 0.0 => length.percent.max(0.0),
+                _ => 0.0,
             };
+            let width = width.filter(|_| percent == 0.0);
+            let low = measured.content_min.max(measured.min) + frame;
+            let low = low.max(width.unwrap_or(0.0));
             let high = width.unwrap_or(measured.max + frame).max(low);
             let gaps = horizontal * cell.columns.saturating_sub(1) as f64;
             let tracks = &mut tracks[cell.column..cell.column + cell.columns];
@@ -446,7 +468,26 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 track.min = track.min.max(low);
                 track.preferred = track.preferred.max(high);
                 track.explicit |= width.is_some();
+                track.percent = track.percent.max(percent);
             } else {
+                let missing = percent - tracks.iter().map(|track| track.percent).sum::<f64>();
+                if missing > 0.0 {
+                    let open = |track: &&mut Column| track.percent == 0.0;
+                    let count = tracks.iter_mut().filter(open).count() as f64;
+                    let total = tracks
+                        .iter_mut()
+                        .filter(open)
+                        .map(|track| track.preferred)
+                        .sum::<f64>();
+                    for track in tracks.iter_mut().filter(open) {
+                        track.percent = missing
+                            * if total > 0.0 {
+                                track.preferred / total
+                            } else {
+                                1.0 / count
+                            };
+                    }
+                }
                 distribute_span(tracks, low - gaps, high - gaps);
             }
         }
@@ -491,6 +532,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let mut table = Vec::new();
         let mut row_heights = vec![0.0_f64; rows.len()];
         let mut fixed_rows = vec![false; rows.len()];
+        // CSS 2.2 § 17.5.3. Largest extent above and below the baseline.
+        let mut baselines = vec![[0.0_f64; 2]; rows.len()];
         for (index, row) in rows.iter().enumerate() {
             if let Some(height) = row
                 .node
@@ -518,7 +561,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
             );
             if cell.rows == 1 {
                 if let Some(element) = &result {
-                    row_heights[cell.row] = row_heights[cell.row].max(element.fragment.rect.height);
+                    let mut height = element.fragment.rect.height;
+                    if let Some(baseline) = cell_baseline(&computed, element) {
+                        let [above, below] = &mut baselines[cell.row];
+                        *above = above.max(baseline);
+                        *below = below.max(height - baseline);
+                        height = *above + *below;
+                    }
+                    row_heights[cell.row] = row_heights[cell.row].max(height);
                 }
                 fixed_rows[cell.row] |= computed.height.definite(None).is_some();
             }
@@ -597,11 +647,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
             table.push(Fragment {
                 node: Some(id),
+                generated: None,
                 pointer_events: computed.pointer_events,
                 cursor: computed.cursor,
                 rect,
                 kind: FragmentKind::Box(paint),
-                children: Vec::new(),
+                children: super::Fragments::new(),
             });
         }
         table.splice(
@@ -615,6 +666,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 };
                 Fragment {
                     node: Some(id),
+                    generated: None,
                     pointer_events: style.pointer_events && style.visible,
                     cursor: style.cursor,
                     rect,
@@ -625,7 +677,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         Color::BLACK,
                         false,
                     )),
-                    children: Vec::new(),
+                    children: super::Fragments::new(),
                 }
             }),
         );
@@ -668,11 +720,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let shift = match computed.vertical_align {
                     crate::css::VerticalAlign::Middle => extra / 2.0,
                     crate::css::VerticalAlign::Bottom => extra,
-                    _ => 0.0,
+                    _ => cell_baseline(&computed, &child).map_or(0.0, |baseline| {
+                        (baselines[cell.row][0] - baseline).clamp(0.0, extra)
+                    }),
                 };
                 if shift > 0.0 {
                     for fragment in &mut child.fragment.children {
-                        if !fragment.node.is_some_and(|node| {
+                        if !fragment.source().is_some_and(|node| {
                             matches!(
                                 self.style(node).position,
                                 Position::Absolute | Position::Fixed
@@ -764,6 +818,17 @@ fn distribute_span(tracks: &mut [Column], minimum: f64, preferred: f64) {
     }
 }
 
+/// The first baseline of a cell that aligns with others in its row.
+fn cell_baseline(style: &ComputedStyle, cell: &ElementBox) -> Option<f64> {
+    use crate::css::VerticalAlign;
+    (!matches!(
+        style.vertical_align,
+        VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
+    ))
+    .then(|| super::inline::first_baseline(&cell.fragment))
+    .flatten()
+}
+
 fn offsets(widths: &[f64], gap: f64) -> Vec<f64> {
     let mut cursor = gap;
     widths
@@ -776,37 +841,79 @@ fn offsets(widths: &[f64], gap: f64) -> Vec<f64> {
         .collect()
 }
 
+/// CSS Tables 3 § 3.9.3: the assignable width lies between two of four guesses,
+/// or exceeds the last one.
 fn table_widths(columns: &[Column], target: f64) -> Vec<f64> {
-    if columns.is_empty() {
-        return Vec::new();
-    }
-    let min = columns.iter().map(|column| column.min).sum::<f64>();
-    let preferred = columns.iter().map(|column| column.preferred).sum::<f64>();
-    if target <= min {
-        return columns.iter().map(|column| column.min).collect();
-    }
-    if target < preferred {
-        let fraction = (target - min) / (preferred - min);
-        return columns
-            .iter()
-            .map(|column| column.min + fraction * (column.preferred - column.min))
-            .collect();
-    }
-    let automatic = columns.iter().filter(|column| !column.explicit).count();
-    let count = if automatic == 0 {
-        columns.len()
-    } else {
-        automatic
-    };
-    columns
+    let mut left = 1.0;
+    let percents = columns
         .iter()
         .map(|column| {
-            column.preferred
-                + if !column.explicit || automatic == 0 {
-                    (target - preferred) / count as f64
-                } else {
-                    0.0
-                }
+            let percent = column.percent.clamp(0.0, left);
+            left -= percent;
+            percent
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let guess = |level: usize| -> Vec<f64> {
+        columns
+            .iter()
+            .zip(&percents)
+            .map(|(column, &percent)| {
+                if column.percent > 0.0 {
+                    if level > 0 {
+                        (percent * target).max(column.min)
+                    } else {
+                        column.min
+                    }
+                } else if level == 3 || level == 2 && column.explicit {
+                    column.preferred.max(column.min)
+                } else {
+                    column.min
+                }
+            })
+            .collect()
+    };
+    let mut lower = guess(0);
+    let mut used = lower.iter().sum::<f64>();
+    if target <= used {
+        return lower;
+    }
+    for level in 1..4 {
+        let upper = guess(level);
+        let total = upper.iter().sum::<f64>();
+        if target < total {
+            let fraction = (target - used) / (total - used);
+            for (width, upper) in lower.iter_mut().zip(upper) {
+                *width += fraction * (upper - *width);
+            }
+            return lower;
+        }
+        (lower, used) = (upper, total);
+    }
+    // The rest goes to automatic columns in proportion to their contents,
+    // then to columns with a length, then to those with a percentage.
+    let class = |column: &Column| match column {
+        column if column.percent > 0.0 => 2,
+        column if column.explicit => 1,
+        _ => 0,
+    };
+    let growing = columns.iter().map(class).min().unwrap_or(0);
+    let mut weights = columns
+        .iter()
+        .zip(&percents)
+        .map(|(column, &percent)| match class(column) {
+            kind if kind != growing => 0.0,
+            2 => percent,
+            _ => column.preferred,
+        })
+        .collect::<Vec<_>>();
+    if weights.iter().sum::<f64>() <= 0.0 {
+        for (weight, column) in weights.iter_mut().zip(columns) {
+            *weight = f64::from(class(column) == growing);
+        }
+    }
+    let total = weights.iter().sum::<f64>();
+    for (width, weight) in lower.iter_mut().zip(weights) {
+        *width += (target - used) * weight / total;
+    }
+    lower
 }

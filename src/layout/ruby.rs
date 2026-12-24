@@ -94,7 +94,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         last_baseline(fragment).map(|baseline| fragment.rect.y + baseline)
                     })
                     .unwrap_or(base.height);
-            let children = reading
+            let mut children = reading
                 .fragments
                 .into_iter()
                 .map(|mut fragment| {
@@ -107,9 +107,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         .offset((width - base_width) / 2.0, reading.height);
                     fragment
                 }))
-                .collect();
+                .collect::<Vec<_>>();
+            self.settle(&mut children);
             let ruby = Fragment {
                 node: style.visible.then_some(id),
+                generated: None,
                 pointer_events: style.pointer_events,
                 cursor: style.cursor,
                 rect: Rect {
@@ -124,7 +126,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     style.color,
                     false,
                 )),
-                children,
+                children: children.into(),
             };
             line.atomic_piece(ruby, [0.0; 4], baseline, self.measure);
         }

@@ -31,10 +31,13 @@ mod extension_worlds;
 mod geometry;
 mod handlers;
 pub(super) mod image;
+mod interactions;
+mod motion_events;
 pub(super) mod intersection_observer;
 pub(super) mod mutation_observer;
 pub(super) mod parser;
 pub(super) mod path2d;
+mod platform;
 mod position;
 mod ranges;
 pub(super) mod reflection;
@@ -42,16 +45,14 @@ mod rendered_text;
 pub(super) mod resize_observer;
 mod scroll;
 pub(super) mod table;
+mod svg;
+mod text_geometry;
 use crate::extensions::content_scripts::{ContentScripts, RunAt};
+use crate::hash::{HashMap, HashSet};
 use extension_worlds::Worlds;
 pub(crate) use extension_worlds::{ExtensionRequestFilter, RequestDecision};
 use position::POSITION_FLAGS;
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DomMethod {
@@ -169,6 +170,47 @@ pub(super) enum DomMethod {
     XmlSerializer,
     SerializeHtml,
 }
+
+/// SVG interfaces with their parents and the elements that use them.
+const SVG_INTERFACES: &[(&str, &str, &[&str])] = &[
+    ("SVGGraphicsElement", "SVGElement", &[]),
+    ("SVGGeometryElement", "SVGGraphicsElement", &[]),
+    ("SVGPathElement", "SVGGeometryElement", &["path"]),
+    ("SVGRectElement", "SVGGeometryElement", &["rect"]),
+    ("SVGCircleElement", "SVGGeometryElement", &["circle"]),
+    ("SVGEllipseElement", "SVGGeometryElement", &["ellipse"]),
+    ("SVGLineElement", "SVGGeometryElement", &["line"]),
+    ("SVGPolylineElement", "SVGGeometryElement", &["polyline"]),
+    ("SVGPolygonElement", "SVGGeometryElement", &["polygon"]),
+    ("SVGSVGElement", "SVGGraphicsElement", &["svg"]),
+    ("SVGGElement", "SVGGraphicsElement", &["g"]),
+    ("SVGDefsElement", "SVGGraphicsElement", &["defs"]),
+    ("SVGSymbolElement", "SVGGraphicsElement", &["symbol"]),
+    ("SVGUseElement", "SVGGraphicsElement", &["use"]),
+    ("SVGImageElement", "SVGGraphicsElement", &["image"]),
+    ("SVGSwitchElement", "SVGGraphicsElement", &["switch"]),
+    ("SVGAElement", "SVGGraphicsElement", &["a"]),
+    ("SVGForeignObjectElement", "SVGGraphicsElement", &["foreignObject"]),
+    ("SVGTextContentElement", "SVGGraphicsElement", &[]),
+    ("SVGTextPositioningElement", "SVGTextContentElement", &[]),
+    ("SVGTextElement", "SVGTextPositioningElement", &["text"]),
+    ("SVGTSpanElement", "SVGTextPositioningElement", &["tspan"]),
+    ("SVGTextPathElement", "SVGTextContentElement", &["textPath"]),
+    ("SVGGradientElement", "SVGElement", &[]),
+    ("SVGLinearGradientElement", "SVGGradientElement", &["linearGradient"]),
+    ("SVGRadialGradientElement", "SVGGradientElement", &["radialGradient"]),
+    ("SVGStopElement", "SVGElement", &["stop"]),
+    ("SVGClipPathElement", "SVGElement", &["clipPath"]),
+    ("SVGMaskElement", "SVGElement", &["mask"]),
+    ("SVGPatternElement", "SVGElement", &["pattern"]),
+    ("SVGMarkerElement", "SVGElement", &["marker"]),
+    ("SVGFilterElement", "SVGElement", &["filter"]),
+    ("SVGStyleElement", "SVGElement", &["style"]),
+    ("SVGScriptElement", "SVGElement", &["script"]),
+    ("SVGTitleElement", "SVGElement", &["title"]),
+    ("SVGDescElement", "SVGElement", &["desc"]),
+    ("SVGMetadataElement", "SVGElement", &["metadata"]),
+];
 
 impl DomMethod {
     fn name(self) -> &'static str {
@@ -560,6 +602,8 @@ pub(super) enum Collection {
     Static(Vec<NodeId>),
     Options(NodeId, bool),
     Table(NodeId, table::List, Option<(u64, Vec<NodeId>)>),
+    Labels(NodeId),
+    Radio(NodeId, String),
     FormControls(NodeId),
     Named(Vec<NodeId>),
 }
@@ -634,6 +678,8 @@ pub(super) struct DomState {
     pub(super) document_modes: HashMap<NodeId, (bool, bool)>,
     document_writes: HashMap<NodeId, String>,
     measurement: Option<Box<geometry::Measurement>>,
+    /// When a layout was measured during an animation.
+    pub(super) geometry_moving: Option<std::time::Instant>,
     // Keep rule indices across paints. LayoutCascade rechecks sheet inputs
     // and drops node-specific caches before each layout.
     paint_sheets: std::cell::RefCell<Box<crate::css::LayoutCascade>>,
@@ -642,7 +688,7 @@ pub(super) struct DomState {
     pub(super) style_text: Option<Box<crate::raster::RasterMeasurer>>,
     pub(super) style_snapshot: std::cell::RefCell<Option<super::styles::Snapshot>>,
     resize_interfaces: resize_observer::Interfaces,
-    resize_observers: indexmap::IndexSet<ObjectId>,
+    resize_observers: crate::hash::IndexSet<ObjectId>,
     intersection_observers: intersection_observer::Interfaces,
     pub(super) forms: FormState,
     pub(super) css_resources: Resources,
@@ -664,6 +710,10 @@ pub(super) struct DomState {
     shadow_prototype: ObjectId,
     shadows: HashMap<NodeId, ShadowRoot>,
     shadow_hosts: HashMap<NodeId, NodeId>,
+    slot_snapshot: HashMap<NodeId, Vec<NodeId>>,
+    slot_revision: Option<u64>,
+    pending_toggles: HashMap<NodeId, (bool, bool)>,
+    pointer_capture: HashMap<i32, NodeId>,
     element_prototype: ObjectId,
     html_element_prototype: ObjectId,
     text_prototype: ObjectId,
@@ -676,8 +726,14 @@ pub(super) struct DomState {
     instruction_prototype: ObjectId,
     element_prototypes: HashMap<&'static str, ObjectId>,
     svg_element_prototype: ObjectId,
+    svg_prototypes: HashMap<&'static str, ObjectId>,
     node_list_prototype: ObjectId,
     html_collection_prototype: ObjectId,
+    radio_list: ObjectId,
+    option_list: ObjectId,
+    control_list: ObjectId,
+    dataset_prototype: ObjectId,
+    pub(super) validity_prototype: ObjectId,
     all_prototype: ObjectId,
     named_node_map_prototype: ObjectId,
     input_prototype: ObjectId,
@@ -691,7 +747,7 @@ pub(super) struct DomState {
     pub(super) rule_prototypes: HashMap<&'static str, ObjectId>,
     pub(super) style_rules: HashMap<(NodeId, usize), ObjectId>,
     pub(super) style_sheets: HashMap<NodeId, ObjectId>,
-    pub(super) adopted_styles_array: Option<ObjectId>,
+    pub(super) adopted_styles_arrays: HashMap<NodeId, ObjectId>,
     font_set: Option<ObjectId>,
     pub(super) animation_start: Option<std::time::Instant>,
     pub(super) css_transitions: std::rc::Rc<std::cell::RefCell<crate::css::TransitionState>>,
@@ -704,6 +760,9 @@ pub(super) struct DomState {
     pub(super) history: super::history::History,
     location_object: ObjectId,
     navigation: Option<String>,
+    print_requested: bool,
+    allow_popup: bool,
+    popup: Option<url::Url>,
     pending_form_submission: Option<Result<PreparedSubmission, LoadError>>,
     firing_form_submission_events: HashSet<NodeId>,
     /// `chrome.webstore.install()` request raised by a store page.
@@ -754,6 +813,7 @@ pub(super) enum ScriptField {
     Type,
     Text,
     Defer,
+    Async,
     NoModule,
 }
 
@@ -772,6 +832,7 @@ impl ScriptField {
             Self::Type => "type",
             Self::Text => "text",
             Self::Defer => "defer",
+            Self::Async => "async",
             Self::NoModule => "nomodule",
         }
     }
@@ -781,6 +842,8 @@ impl ScriptField {
 struct ShadowRoot {
     root: NodeId,
     open: bool,
+    serializable: bool,
+    declarative: bool,
 }
 
 impl DomState {
@@ -840,6 +903,8 @@ impl DomState {
             self.attr_prototype,
             self.document_prototype,
             self.implementation,
+            self.dataset_prototype,
+            self.validity_prototype,
             self.fragment_prototype,
             self.shadow_prototype,
             self.element_prototype,
@@ -852,6 +917,9 @@ impl DomState {
             self.svg_element_prototype,
             self.node_list_prototype,
             self.html_collection_prototype,
+            self.radio_list,
+            self.option_list,
+            self.control_list,
             self.all_prototype,
             self.named_node_map_prototype,
             self.input_prototype,
@@ -864,7 +932,11 @@ impl DomState {
             mark.object(id);
         }
         mark.object(self.token_prototype);
-        for &id in self.element_prototypes.values() {
+        for &id in self
+            .element_prototypes
+            .values()
+            .chain(self.svg_prototypes.values())
+        {
             mark.object(id);
         }
         for &id in self.token_lists.values() {
@@ -880,7 +952,12 @@ impl DomState {
         for &id in self.style_sheets.values() {
             mark.object(id);
         }
-        for id in self.adopted_styles_array.into_iter().chain(self.font_set) {
+        for id in self
+            .adopted_styles_arrays
+            .values()
+            .copied()
+            .chain(self.font_set)
+        {
             mark.object(id);
         }
         for &id in self.style_declarations.values() {
@@ -1089,7 +1166,7 @@ enum ModuleInput {
 
 fn apply_meta_script_policies(
     document: &Document,
-    applied: &mut std::collections::HashSet<NodeId>,
+    applied: &mut crate::hash::HashSet<NodeId>,
     policy: &mut ScriptPolicy,
 ) {
     let Some((head, _)) = document
@@ -1245,6 +1322,14 @@ impl ScriptPage {
             .dom
             .as_mut()
             .and_then(|dom| dom.extension_install.take())
+    }
+
+    pub fn take_window_open(&mut self) -> Option<url::Url> {
+        self.realm.dom.as_mut()?.popup.take()
+    }
+
+    pub fn take_print_request(&mut self) -> bool {
+        std::mem::take(&mut self.realm.dom.as_mut().unwrap().print_requested)
     }
 
     pub fn take_navigation(&mut self) -> Option<String> {
@@ -1517,7 +1602,12 @@ impl ScriptPage {
         let initial = std::mem::take(&mut realm.dom.as_mut().unwrap().document);
         let mut deferred = Vec::new();
         let mut script_number = 0;
-        let mut applied_meta = std::collections::HashSet::new();
+        let mut applied_meta = crate::hash::HashSet::default();
+        let declarative = xml.is_none()
+            && source
+                .as_bytes()
+                .windows(14)
+                .any(|w| w.eq_ignore_ascii_case(b"shadowrootmode"));
         let on_script = |document: &mut Document, script: NodeId| {
             apply_meta_script_policies(document, &mut applied_meta, &mut realm.script_policy);
             let node = document.node(script);
@@ -1626,6 +1716,9 @@ impl ScriptPage {
                 )
             };
             std::mem::swap(document, &mut realm.dom.as_mut().unwrap().document);
+            if declarative {
+                realm.consume_shadow_templates(Document::ROOT);
+            }
             let remaining = realm.dom.as_ref().unwrap().script_steps;
             if remaining > 0 {
                 let task = ParseTask::start(&source, limits.source_bytes);
@@ -1666,6 +1759,9 @@ impl ScriptPage {
         state.ready = ReadyState::Interactive;
         let root = state.wrappers[&Document::ROOT];
         realm.steps = state.script_steps;
+        if declarative {
+            realm.consume_shadow_templates(Document::ROOT);
+        }
         realm.navigation_milestone("domInteractive", std::time::Instant::now());
         if let Err(fault) = realm.run_custom_element_reactions() {
             let error = realm.public_error(fault);
@@ -1806,7 +1902,9 @@ impl ScriptPage {
 
     fn waiting_for_scripts(&self) -> bool {
         let dom = self.realm.dom.as_ref().unwrap();
-        dom.deferred_external_scripts || !dom.async_scripts.is_empty()
+        dom.deferred_external_scripts
+            || dom.prepared_dynamic.is_some()
+            || !dom.async_scripts.is_empty()
     }
 
     pub fn has_pending_fetch(&self) -> bool {
@@ -1833,6 +1931,10 @@ impl ScriptPage {
     pub fn needs_script_resources(&self) -> bool {
         let dom = self.realm.dom.as_ref().unwrap();
         dom.deferred_external_scripts
+            || dom
+                .prepared_dynamic
+                .as_ref()
+                .is_some_and(|(_, _, task)| task.ready())
             || dom.image_sources_changed
             || dom.image_epoch != dom.document.image_epoch
             || dom.async_scripts.iter().any(|(_, _, task)| task.ready())
@@ -1851,6 +1953,7 @@ impl ScriptPage {
         (self.realm.pending_intersection_notifications()
             || self.realm.window_task_pending()
             || self.realm.dom.as_ref().unwrap().has_scroll_events()
+            || self.realm.has_motion_events()
             || !self.realm.dom.as_ref().unwrap().resource_events.is_empty())
         .then_some(std::time::Duration::ZERO)
         .into_iter()
@@ -1919,6 +2022,7 @@ impl ScriptPage {
     pub fn poll_timer(&mut self) -> bool {
         let window_changed = self.realm.poll_window_task();
         let scroll_changed = self.realm.poll_scroll_event();
+        let motion_changed = self.realm.poll_motion_events();
         let resource_changed = self.poll_resource_event();
         let intersections_changed = self.realm.notify_intersection_observers();
         let page_changed = self.realm.poll_timer();
@@ -1930,6 +2034,7 @@ impl ScriptPage {
             .poll_timer(self.realm.dom.as_mut().unwrap());
         window_changed
             || scroll_changed
+            || motion_changed
             || resource_changed
             || intersections_changed
             || page_changed
@@ -1951,9 +2056,7 @@ impl ScriptPage {
         }
     }
 
-    pub(crate) fn translations(
-        &mut self,
-    ) -> &mut std::collections::HashMap<NodeId, (String, String)> {
+    pub(crate) fn translations(&mut self) -> &mut crate::hash::HashMap<NodeId, (String, String)> {
         &mut self.realm.dom.as_mut().unwrap().document.translations
     }
 
@@ -2042,7 +2145,7 @@ impl ScriptPage {
             .map(|due| due.saturating_duration_since(std::time::Instant::now()))
     }
 
-    pub(crate) fn enable_css_animations(&mut self) {
+    pub fn enable_css_animations(&mut self) {
         self.realm
             .dom
             .as_mut()
@@ -2148,8 +2251,17 @@ impl ScriptPage {
                 .map(|start| start.elapsed().as_secs_f64()),
             Some(std::rc::Rc::clone(&dom.css_transitions)),
         );
-        dom.animation_frame
-            .set(animate.then(|| std::time::Instant::now() + std::time::Duration::from_millis(17)));
+        let next = if animate {
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(17))
+        } else {
+            // Nothing visible moves, but scripts wait for the end.
+            let change = dom.css_transitions.borrow().next_change();
+            dom.animation_start.zip(change).and_then(|(start, time)| {
+                let time = std::time::Duration::try_from_secs_f64(time.max(0.0)).ok()?;
+                start.checked_add(time)
+            })
+        };
+        dom.animation_frame.set(next);
         layout
     }
 
@@ -2185,6 +2297,8 @@ impl ScriptPage {
         dom.measurement = None;
         dom.style_snapshot.get_mut().take();
         dom.query_containers.get_mut().take();
+        // The next layout starts from scratch.
+        dom.paint_sheets.get_mut().release_styles();
     }
 
     pub fn live_objects(&self) -> usize {
@@ -2222,6 +2336,15 @@ impl ScriptPage {
 
     pub(crate) fn pointer_event(&mut self, id: NodeId, name: &str, [x, y]: [f64; 2], held: bool) {
         self.realm.reset_budget();
+        let id = self
+            .realm
+            .dom
+            .as_ref()
+            .unwrap()
+            .pointer_capture
+            .get(&1)
+            .copied()
+            .unwrap_or(id);
         let Ok(target) = self.realm.dom_wrapper(id) else {
             return;
         };
@@ -2239,6 +2362,9 @@ impl ScriptPage {
         ];
         self.realm
             .dispatch_event_with(target, name, true, None, &extra);
+        if matches!(name, "pointerup" | "pointercancel") {
+            let _ = self.realm.capture_pointer(1, None);
+        }
         let errors = self.realm.microtask_checkpoint();
         self.realm.dom.as_mut().unwrap().errors.extend(errors);
     }
@@ -2385,9 +2511,11 @@ impl ScriptPage {
         } else {
             None
         };
+        self.realm.dom.as_mut().unwrap().allow_popup = name == "click";
         let allowed = self
             .realm
             .dispatch_event_with(target, name, true, None, extra);
+        self.realm.dom.as_mut().unwrap().allow_popup = false;
         let extension_allowed = self.extensions.borrow_mut().event(
             self.realm.dom.as_mut().unwrap(),
             id,
@@ -2397,6 +2525,9 @@ impl ScriptPage {
         );
         let allowed = allowed && extension_allowed;
         if allowed && name == "click" {
+            self.realm
+                .invoke_target(id)
+                .map_err(|f| self.realm.public_error(f))?;
             if forms::is_image_submitter(self.document().node(id)) {
                 let coordinate = |key| {
                     extra
@@ -2623,6 +2754,7 @@ impl ScriptPage {
         dom.forms
             .set_files(&dom.document, id, files)
             .map_err(|message| Error::new(ErrorKind::Range, message))?;
+        dom.forms.user_edited.insert(id);
         self.realm
             .input_files(id, true)
             .map_err(|fault| self.realm.public_error(fault))?;
@@ -2653,8 +2785,72 @@ impl ScriptPage {
     pub(crate) fn toggle_details(&mut self, details: NodeId) {
         let dom = self.realm.dom.as_mut().unwrap();
         let open = dom.document.node(details).attribute("open").is_some();
-        dom.document
-            .set_attribute(details, "open".into(), (!open).then(String::new));
+        self.realm
+            .set_dom_attribute(details, "open".into(), (!open).then(String::new));
+    }
+
+    /// Move a slider as the user does. `position` runs from 0 to 1 along the
+    /// track. Returns whether the value changed.
+    pub(crate) fn slide_range(&mut self, id: NodeId, position: f64) -> Result<bool, Error> {
+        let dom = self.realm.dom.as_mut().unwrap();
+        let node = dom.document.node(id);
+        if !forms::is_range(node) || forms::disabled(&dom.document, id) {
+            return Ok(false);
+        }
+        let [min, max] = forms::range_limits(node);
+        self.set_range(id, min + (max - min) * position.clamp(0.0, 1.0))
+    }
+
+    fn set_range(&mut self, id: NodeId, value: f64) -> Result<bool, Error> {
+        let dom = self.realm.dom.as_mut().unwrap();
+        let before = dom.forms.value(&dom.document, id).into_owned();
+        dom.forms.set_value(&dom.document, id, value.to_string());
+        dom.forms.user_edited.insert(id);
+        if *dom.forms.value(&dom.document, id) == *before {
+            return Ok(false);
+        }
+        self.event(id, "input", None)?;
+        Ok(true)
+    }
+
+    /// Let an arrow or paging key change a focused slider or closed
+    /// drop-down list. Returns whether the key belongs to the control, even
+    /// when its value is already at the end.
+    pub(crate) fn control_key(&mut self, id: NodeId, key: &str) -> Result<bool, Error> {
+        let dom = self.realm.dom.as_ref().unwrap();
+        let doc = &dom.document;
+        let node = doc.node(id);
+        if forms::disabled(doc, id) {
+            return Ok(false);
+        }
+        if forms::is_range(node) {
+            let value = dom.forms.value(doc, id).parse().unwrap_or(0.0);
+            let backwards = std::iter::once(id)
+                .chain(forms::ancestors(doc, id))
+                .find_map(|node| doc.node(node).attribute("dir"))
+                .is_some_and(|dir| dir.eq_ignore_ascii_case("rtl"));
+            let Some(value) = forms::range_key(node, value, key, backwards) else {
+                return Ok(false);
+            };
+            if self.set_range(id, value)? {
+                self.change_control(id)?;
+            }
+            return Ok(true);
+        }
+        if !forms::is_dropdown(node)
+            || !matches!(
+                key,
+                "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
+            )
+        {
+            return Ok(false);
+        }
+        let options = forms::select_options(doc, id);
+        let current = dom.forms.selection(doc, id, &options).first().copied();
+        if let Some(option) = forms::arrow_option(doc, id, current, key) {
+            self.choose_option(id, option)?;
+        }
+        Ok(true)
     }
 
     pub(crate) fn choose_option(&mut self, select: NodeId, option: NodeId) -> Result<(), Error> {
@@ -2670,6 +2866,13 @@ impl ScriptPage {
             return Ok(());
         }
         self.realm.update_selection(select, Some(option));
+        self.realm
+            .dom
+            .as_mut()
+            .unwrap()
+            .forms
+            .user_edited
+            .insert(select);
         self.event(select, "input", None)?;
         self.change_control(select)
     }
@@ -2707,6 +2910,7 @@ impl ScriptPage {
             return Ok(());
         }
         dom.forms.select(select, chosen);
+        dom.forms.user_edited.insert(select);
         self.event(select, "input", None)?;
         self.change_control(select)
     }
@@ -3038,7 +3242,12 @@ impl Realm {
                 .position(|(_, _, task)| task.ready())
             {
                 dom.async_scripts.remove(index)
-            } else if dom.prepared_dynamic.is_some() && loader.can_load_external_scripts() {
+            } else if dom
+                .prepared_dynamic
+                .as_ref()
+                .is_some_and(|(_, _, task)| task.ready())
+                && loader.can_load_external_scripts()
+            {
                 dom.prepared_dynamic.take().unwrap()
             } else {
                 break;
@@ -3053,18 +3262,26 @@ impl Realm {
             }
         }
         if self.dom.as_ref().unwrap().prepared_dynamic.is_some() {
-            self.dom.as_mut().unwrap().deferred_external_scripts = true;
+            // Waiting keeps load pending, but should not cause a redraw or
+            // block timers and input on every turn of the event loop.
             return;
         }
         while self.steps > 0 {
             let dom = self.dom.as_ref().unwrap();
-            let Some((id, node)) = dom.document.walk(Document::ROOT).find(|(id, node)| {
-                dom.inserted_scripts.contains(id)
-                    && node.attribute("nomodule").is_none()
-                    && (classic_javascript(node.attribute("type"))
-                        || is_module_script(node.attribute("type")))
-                    && (node.attribute("src").is_some() || !node.children.is_empty())
-            }) else {
+            // Most page turns have no inserted scripts. Avoid walking
+            // the entire DOM just to discover that the set is empty.
+            let pending = if dom.inserted_scripts.is_empty() {
+                None
+            } else {
+                dom.document.walk(Document::ROOT).find(|(id, node)| {
+                    dom.inserted_scripts.contains(id)
+                        && node.attribute("nomodule").is_none()
+                        && (classic_javascript(node.attribute("type"))
+                            || is_module_script(node.attribute("type")))
+                        && (node.attribute("src").is_some() || !node.children.is_empty())
+                })
+            };
+            let Some((id, node)) = pending else {
                 if !self.run_inserted_stylesheets(loader) && !self.run_pending_module_import(loader)
                 {
                     break;
@@ -3072,11 +3289,12 @@ impl Realm {
                 continue;
             };
             let src = node.attribute("src");
-            if src.is_some_and(|src| !src.trim().is_empty()) && !loader.can_load_external_scripts()
-            {
-                // Overlap transport and parsing with the first layout. Keep
-                // execution on the document thread after DOMContentLoaded.
-                if let Some(src) = src
+            if let Some(src) = src.filter(|src| !src.trim().is_empty()) {
+                // Interactive pages can also discover scripts after first
+                // paint. Use the bounded parser download pool then too.
+                let can_execute = loader.can_load_external_scripts();
+                let asynchronous = node.attribute("async").is_some();
+                if (!can_execute || asynchronous)
                     && classic_javascript(node.attribute("type"))
                     && let Some(download) = loader.download_classic(
                         &dom.document,
@@ -3096,10 +3314,17 @@ impl Realm {
                     let label = format!("dynamically inserted script {name:?}");
                     let dom = self.dom.as_mut().unwrap();
                     dom.inserted_scripts.remove(&id);
+                    if asynchronous {
+                        dom.async_scripts.push((id, label, download));
+                        continue;
+                    }
                     dom.prepared_dynamic = Some((id, label, download));
+                    break;
                 }
-                self.dom.as_mut().unwrap().deferred_external_scripts = true;
-                break;
+                if !can_execute {
+                    self.dom.as_mut().unwrap().deferred_external_scripts = true;
+                    break;
+                }
             }
             if src.is_none()
                 && !self.script_policy.allows_inline(
@@ -3309,6 +3534,7 @@ impl Realm {
         preferences: std::sync::Arc<crate::browser::settings::Settings>,
     ) {
         let navigator = self.builtin(ObjectKind::Ordinary);
+        self.brand_platform_object(navigator, "Navigator");
         let language = preferences.preferred_language();
         let languages = self
             .array_values([Value::String(language.as_str().into())].into_iter())
@@ -3359,6 +3585,8 @@ impl Realm {
                 super::properties::Attributes::data(false, true, true),
             );
         }
+        let prototype = self.objects[navigator.0].prototype.unwrap();
+        self.platform_fields(prototype, "Navigator", "userAgent appVersion appName appCodeName product productSub vendor vendorSub onLine cookieEnabled webdriver hardwareConcurrency deviceMemory maxTouchPoints language languages platform", "");
         self.install_navigator_extras(navigator, &identity);
         #[cfg(any(target_os = "linux", windows))]
         self.install_webgpu(navigator);
@@ -3382,10 +3610,20 @@ impl Realm {
         self.define_global("parent", ObjectId::GLOBAL);
         self.define_global("top", ObjectId::GLOBAL);
         self.install_window_api();
-        for name in ["onhashchange", "onpopstate", "onunload"] {
+        for name in [
+            "onhashchange",
+            "onpopstate",
+            "onunload",
+            "onbeforeunload",
+            "onunhandledrejection",
+            "onrejectionhandled",
+            "onpointerdown",
+            "ontouchstart",
+        ] {
             let _ = self.set_property(ObjectId::GLOBAL, name.into(), Value::Null);
         }
         let location = self.builtin(ObjectKind::Location);
+        self.brand_platform_object(location, "Location");
         for (name, method, length) in [
             ("assign", LocationMethod::Assign, 1.0),
             ("replace", LocationMethod::Replace, 1.0),
@@ -3441,7 +3679,7 @@ impl Realm {
             .properties
             .insert("webstore".into(), Value::Object(webstore));
         self.define_global("chrome", chrome);
-        let mut methods = HashMap::new();
+        let mut methods = HashMap::default();
         let all = [
             DomMethod::Node,
             DomMethod::Element,
@@ -3617,12 +3855,20 @@ impl Realm {
         );
         self.install_dom_parser();
         let implementation = self.builtin(ObjectKind::DomImplementation);
+        self.brand_platform_object(implementation, "DOMImplementation");
+        let implementation_prototype = self.objects[implementation.0].prototype.unwrap();
+        let dataset_prototype = self.platform_interface("DOMStringMap", None);
+        let validity_prototype = self.platform_interface("ValidityState", None);
         let create_document = self.function_builtin(
             "createHTMLDocument",
             0,
             Native::Dom(DomMethod::CreateHtmlDocument),
         );
-        self.install_builtin_method(implementation, "createHTMLDocument", create_document);
+        self.install_builtin_method(
+            implementation_prototype,
+            "createHTMLDocument",
+            create_document,
+        );
         for (name, arity) in [("createDocument", 3), ("createDocumentType", 3)] {
             let method = if name == "createDocument" {
                 DomMethod::CreateDocument
@@ -3630,7 +3876,7 @@ impl Realm {
                 DomMethod::CreateDocumentType
             };
             let function = self.function_builtin(name, arity, Native::Dom(method));
-            self.install_builtin_method(implementation, name, function);
+            self.install_builtin_method(implementation_prototype, name, function);
         }
         let fragment_prototype = self.builtin(ObjectKind::Ordinary);
         let shadow_prototype = self.builtin(ObjectKind::Ordinary);
@@ -3714,6 +3960,7 @@ impl Realm {
             }
         }
         let svg_element_prototype = self.builtin(ObjectKind::Ordinary);
+        let mut svg_prototypes = HashMap::default();
         let input_prototype = self.builtin(ObjectKind::Ordinary);
         let iframe_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[iframe_prototype.0].prototype = Some(html_element_prototype);
@@ -3893,7 +4140,7 @@ impl Realm {
             ("HTMLContentElement", &[]),
             ("HTMLShadowElement", &["shadow"]),
         ];
-        let mut element_prototypes = HashMap::new();
+        let mut element_prototypes = HashMap::default();
         for (name, tags) in ELEMENT_INTERFACES {
             let prototype = self.builtin(ObjectKind::Ordinary);
             self.objects[prototype.0].prototype = Some(html_element_prototype);
@@ -4054,18 +4301,25 @@ impl Realm {
                 self.function_builtin("SVGElement", 0, Native::Dom(DomMethod::HtmlElement));
             self.link_constructor(constructor, svg_element_prototype);
             self.define_global("SVGElement", constructor);
-            let svg =
-                self.function_builtin("SVGSVGElement", 0, Native::Dom(DomMethod::HtmlElement));
-            self.link_constructor(svg, svg_element_prototype);
-            self.define_global("SVGSVGElement", svg);
-            let path =
-                self.function_builtin("SVGPathElement", 0, Native::Dom(DomMethod::HtmlElement));
-            self.link_constructor(path, svg_element_prototype);
-            self.define_global("SVGPathElement", path);
-            let graphics =
-                self.function_builtin("SVGGraphicsElement", 0, Native::Dom(DomMethod::HtmlElement));
-            self.link_constructor(graphics, svg_element_prototype);
-            self.define_global("SVGGraphicsElement", graphics);
+            let mut parents = vec![("SVGElement", constructor, svg_element_prototype)];
+            for (name, parent, tags) in SVG_INTERFACES {
+                let (_, parent, inherited) = *parents
+                    .iter()
+                    .find(|(known, ..)| known == parent)
+                    .expect("SVG interfaces are listed after their parents");
+                let prototype = self.builtin(ObjectKind::Ordinary);
+                self.objects[prototype.0].prototype = Some(inherited);
+                let constructor =
+                    self.function_builtin(name, 0, Native::Dom(DomMethod::HtmlElement));
+                self.objects[constructor.0].prototype = Some(parent);
+                self.link_constructor(constructor, prototype);
+                self.define_global(name, constructor);
+                self.dom_interface_tag(prototype, name);
+                parents.push((name, constructor, prototype));
+                for tag in *tags {
+                    svg_prototypes.insert(*tag, prototype);
+                }
+            }
         }
         for (name, tags) in [
             ("HTMLIFrameElement", &["iframe"][..]),
@@ -4220,6 +4474,32 @@ impl Realm {
             script_prototype,
             dialog_prototype,
         );
+        self.install_platform_properties(
+            document_prototype,
+            element_prototype,
+            html_element_prototype,
+            dialog_prototype,
+            &element_prototypes,
+        );
+        self.install_interactions(
+            document_prototype,
+            element_prototype,
+            html_element_prototype,
+            shadow_prototype,
+            text_prototype,
+            dialog_prototype,
+            &element_prototypes,
+        );
+        for name in ["scroll", "scrollTo", "scrollBy"] {
+            self.install_builtin_method(element_prototype, name, methods[name].1);
+        }
+        for tag in ["input", "textarea"] {
+            self.install_builtin_method(
+                element_prototypes[tag],
+                "setSelectionRange",
+                methods["setSelectionRange"].1,
+            );
+        }
         let computed_style_prototype = self.install_computed_style();
         let (stylesheet_prototype, rule_prototypes) = self.install_stylesheets();
         self.install_style_property(element_prototype);
@@ -4253,6 +4533,16 @@ impl Realm {
         self.install_animation(events.target_prototype);
         self.install_websocket(events.target_prototype);
         let history = self.install_history();
+        let radio_list = self.platform_interface("RadioNodeList", Some(node_list_prototype));
+        let option_list =
+            self.platform_interface("HTMLOptionsCollection", Some(html_collection_prototype));
+        let control_list = self.platform_interface(
+            "HTMLFormControlsCollection",
+            Some(html_collection_prototype),
+        );
+        self.platform_fields(radio_list, "radio", "", "value");
+        self.platform_fields(option_list, "options", "", "length selectedIndex");
+        self.platform_methods(option_list, "options", "add remove");
         let mutation_observers = self.install_mutation_observers();
         let resize_interfaces = self.install_resize_observers();
         let intersection_observers = self.install_intersection_observers();
@@ -4261,13 +4551,14 @@ impl Realm {
             custom_elements,
             mutation_observers,
             canvas,
-            canvas_contexts: HashMap::new(),
-            webgl_contexts: HashMap::new(),
+            canvas_contexts: HashMap::default(),
+            webgl_contexts: HashMap::default(),
             geometry: None,
             frame_layout: None,
             document_modes: Default::default(),
             document_writes: Default::default(),
             measurement: None,
+            geometry_moving: None,
             paint_sheets: Default::default(),
             scroll: Default::default(),
             computed_cascade: Default::default(),
@@ -4287,30 +4578,40 @@ impl Realm {
             media_prototype,
             media_lists: Vec::new(),
             document: Document::default(),
-            wrappers: HashMap::from([(Document::ROOT, root)]),
+            wrappers: HashMap::from_iter([(Document::ROOT, root)]),
             methods,
             node_prototype,
             attr_prototype,
             document_prototype,
             implementation,
+            dataset_prototype,
+            validity_prototype,
             fragment_prototype,
             shadow_prototype,
-            shadows: HashMap::new(),
-            shadow_hosts: HashMap::new(),
+            shadows: HashMap::default(),
+            shadow_hosts: HashMap::default(),
+            slot_snapshot: Default::default(),
+            slot_revision: None,
+            pending_toggles: Default::default(),
+            pointer_capture: Default::default(),
             element_prototype,
             html_element_prototype,
             text_prototype,
             cdata_prototype,
-            cdata_sections: HashSet::new(),
-            xml_documents: HashSet::new(),
-            document_mimes: HashMap::new(),
+            cdata_sections: HashSet::default(),
+            xml_documents: HashSet::default(),
+            document_mimes: HashMap::default(),
             comment_prototype,
             doctype_prototype,
             instruction_prototype,
             element_prototypes,
+            svg_prototypes,
             svg_element_prototype,
             node_list_prototype,
             html_collection_prototype,
+            radio_list,
+            option_list,
+            control_list,
             all_prototype,
             named_node_map_prototype,
             input_prototype,
@@ -4319,41 +4620,44 @@ impl Realm {
             dialog_prototype,
             image_prototype,
             token_prototype,
-            token_lists: HashMap::new(),
+            token_lists: HashMap::default(),
             stylesheet_prototype,
             rule_prototypes,
-            style_rules: HashMap::new(),
-            style_sheets: HashMap::new(),
-            adopted_styles_array: None,
+            style_rules: HashMap::default(),
+            style_sheets: HashMap::default(),
+            adopted_styles_arrays: Default::default(),
             font_set: None,
             animation_start: None,
             css_transitions: Default::default(),
             animation_frame: Default::default(),
-            style_declarations: HashMap::new(),
-            datasets: HashMap::new(),
+            style_declarations: HashMap::default(),
+            datasets: HashMap::default(),
             location: url::Url::parse("about:blank").expect("valid default URL"),
             character_set: "UTF-8",
             document_domain: None,
             location_object: location,
             history,
             navigation: None,
+            print_requested: false,
+            allow_popup: false,
+            popup: None,
             pending_form_submission: None,
-            firing_form_submission_events: HashSet::new(),
+            firing_form_submission_events: HashSet::default(),
             extension_install: None,
             extension_install_callbacks: None,
-            collections: HashMap::new(),
-            image_collections: HashMap::new(),
-            all_collections: HashMap::new(),
-            option_collections: HashMap::new(),
-            table_collections: HashMap::new(),
-            form_collections: HashMap::new(),
-            file_lists: HashMap::new(),
-            validity_states: HashMap::new(),
+            collections: HashMap::default(),
+            image_collections: HashMap::default(),
+            all_collections: HashMap::default(),
+            option_collections: HashMap::default(),
+            table_collections: HashMap::default(),
+            form_collections: HashMap::default(),
+            file_lists: HashMap::default(),
+            validity_states: HashMap::default(),
             validation_message: None,
-            attribute_maps: HashMap::new(),
+            attribute_maps: HashMap::default(),
             events,
-            activating: HashSet::new(),
-            resetting: HashSet::new(),
+            activating: HashSet::default(),
+            resetting: HashSet::default(),
             abort,
             ready: ReadyState::Loading,
             errors: ConsoleErrors::default(),
@@ -4362,7 +4666,7 @@ impl Realm {
             body_error_checked: false,
             inline_handlers_enabled: false,
             written_bytes: 0,
-            inserted_scripts: HashSet::new(),
+            inserted_scripts: HashSet::default(),
             deferred_external_scripts: false,
             async_scripts: Vec::new(),
             server_headers: Vec::new(),
@@ -4370,9 +4674,9 @@ impl Realm {
             image_sources_changed: false,
             image_epoch: 0,
             pending_image_events: Default::default(),
-            image_decodes: HashMap::new(),
+            image_decodes: HashMap::default(),
             resource_events: Default::default(),
-            inserted_stylesheets: HashMap::new(),
+            inserted_stylesheets: HashMap::default(),
             current_script: None,
             animations: Vec::new(),
             named_elements: std::cell::RefCell::new(None),
@@ -4385,6 +4689,17 @@ impl Realm {
         }
         let _ = self.evaluate_builtin(&crate::js::runtime::scripts::EDITING);
         self.install_geometry();
+        let internals = self.function_builtin(
+            "internals",
+            3,
+            Native::Platform("@internals", "update", None),
+        );
+        if let Ok(install) = self.evaluate_builtin(&crate::js::runtime::scripts::SVG) {
+            let _ = self.call(install, Value::Undefined, vec![Value::Object(cursor)]);
+        }
+        if let Ok(install) = self.evaluate_builtin(&crate::js::runtime::scripts::HTML_APIS) {
+            let _ = self.call(install, Value::Undefined, vec![Value::Object(internals)]);
+        }
         self.install_typed_om();
         let fonts = self.install_font_loading();
         self.dom.as_mut().unwrap().font_set = Some(fonts);
@@ -4449,8 +4764,13 @@ impl Realm {
                 .unwrap_or(dom.html_element_prototype),
             NodeKind::Element {
                 namespace: Namespace::Svg,
+                ref name,
                 ..
-            } => dom.svg_element_prototype,
+            } => dom
+                .svg_prototypes
+                .get(name.as_str())
+                .copied()
+                .unwrap_or(dom.svg_element_prototype),
             NodeKind::Element { .. } => dom.element_prototype,
             NodeKind::Text(_) if dom.cdata_sections.contains(&node) => dom.cdata_prototype,
             NodeKind::Text(_) => dom.text_prototype,
@@ -4512,6 +4832,16 @@ impl Realm {
         for id in controls {
             let dom = self.dom.as_mut().unwrap();
             dom.forms.reset_control(id);
+            if dom
+                .document
+                .node(id)
+                .platform
+                .as_ref()
+                .is_some_and(|s| s.submitted)
+            {
+                dom.document
+                    .update_element_state(id, |s| s.submitted = false);
+            }
             if forms::is_html(dom.document.node(id), "select") {
                 let options = forms::select_options(&dom.document, id);
                 for &option in &options {
@@ -4604,11 +4934,11 @@ impl Realm {
                 let dom = self.dom.as_mut().unwrap();
                 if let Some(details) = forms::details_for_summary(&dom.document, node) {
                     let open = dom.document.node(details).attribute("open").is_some();
-                    dom.document
-                        .set_attribute(details, "open".into(), (!open).then(String::new));
+                    self.set_dom_attribute(details, "open".into(), (!open).then(String::new));
                 }
             }
             if allowed {
+                self.invoke_target(node)?;
                 self.activate_reset(node)?;
             }
             if allowed && forms::is_image_submitter(self.dom.as_ref().unwrap().document.node(node))
@@ -4642,6 +4972,7 @@ impl Realm {
             ("type", ScriptField::Type),
             ("text", ScriptField::Text),
             ("defer", ScriptField::Defer),
+            ("async", ScriptField::Async),
             ("noModule", ScriptField::NoModule),
         ] {
             let get = self.function_builtin(
@@ -4675,7 +5006,10 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "HTMLScriptElement receiver required").into());
         }
         let attr = field.attribute();
-        let boolean = matches!(field, ScriptField::Defer | ScriptField::NoModule);
+        let boolean = matches!(
+            field,
+            ScriptField::Defer | ScriptField::Async | ScriptField::NoModule
+        );
         if let Some(value) = write {
             let value = if boolean {
                 value.truthy().then(String::new)
@@ -4836,6 +5170,22 @@ impl Realm {
         }
         let dom = self.dom.as_mut().unwrap();
         let entry = dom.document.node(node);
+        if name == "open"
+            && forms::is_html(entry, "details")
+            && entry.attribute("open").is_some() != value.is_some()
+        {
+            self.details_changed(node, value);
+            return;
+        }
+        if name == "popover"
+            && value.is_none()
+            && entry.platform.as_ref().is_some_and(|s| s.popover)
+        {
+            dom.document
+                .update_element_state(node, |s| s.popover = false);
+            dom.document.set_attribute(node, name, value);
+            return;
+        }
         let policy_changed = matches!(name.as_str(), "crossorigin" | "referrerpolicy")
             && forms::is_html(entry, "img")
             && image::policy_state(&name, entry.attribute(&name))
@@ -4937,7 +5287,7 @@ impl Realm {
                 next = self.objects[proto.0].prototype;
             }
         }
-        self.builtin_dom_get(id, node, property)
+        self.builtin_dom_get(id, node, property, true)
     }
 
     pub(super) fn hyperlink_property(
@@ -5048,7 +5398,7 @@ impl Realm {
             self.set_property(id, name.into(), value)?;
             Ok(Value::Undefined)
         } else {
-            self.builtin_dom_get(id, node, &name.into())
+            self.builtin_dom_get(id, node, &name.into(), false)
         }
     }
 
@@ -5057,6 +5407,7 @@ impl Realm {
         id: ObjectId,
         node: NodeId,
         property: &JsString,
+        fallback: bool,
     ) -> RuntimeResult<Value> {
         let name = property.to_string_lossy();
         let dom = self.dom.as_ref().unwrap();
@@ -5215,7 +5566,11 @@ impl Realm {
             "srcdoc" | "name" if forms::is_html(entry, "iframe") => {
                 Value::String(entry.attribute(name.as_str()).unwrap_or("").into())
             }
-            "adoptedStyleSheets" if node == Document::ROOT => return self.adopted_stylesheets(),
+            "adoptedStyleSheets"
+                if node == Document::ROOT || dom.shadow_hosts.contains_key(&node) =>
+            {
+                return self.adopted_stylesheets(node);
+            }
             "styleSheets" if node == Document::ROOT => return self.document_style_sheets(),
             "fonts" if node == Document::ROOT => {
                 dom.font_set.map_or(Value::Undefined, Value::Object)
@@ -5427,6 +5782,8 @@ impl Realm {
                     return Ok(Value::Object(cached));
                 }
                 let object = self.object(ObjectKind::Dataset(node))?;
+                self.objects[object.0].prototype =
+                    Some(self.dom.as_ref().unwrap().dataset_prototype);
                 self.dom.as_mut().unwrap().datasets.insert(node, object);
                 return Ok(Value::Object(object));
             }
@@ -5949,6 +6306,12 @@ impl Realm {
                 }
                 .into(),
             ),
+            _ if !fallback => Value::Undefined,
+            _ if forms::is_html(entry, "form")
+                && self.object_property(id, &property.clone().into()).is_none() =>
+            {
+                return self.form_named(node, &name);
+            }
             _ => return self.read_property(&Value::Object(id), &property.clone().into()),
         })
     }
@@ -5973,6 +6336,12 @@ impl Realm {
             return Ok(None);
         }
         let dom = self.dom.as_ref().unwrap();
+        if forms::is_html(dom.document.node(node), "form")
+            && let Some(index) = index
+        {
+            let item = forms::listed_controls(&dom.document, node).nth(index as usize);
+            return item.map(|id| self.dom_value(Some(id))).transpose();
+        }
         if !forms::is_html(dom.document.node(node), "select") {
             return Ok(None);
         }
@@ -6175,14 +6544,14 @@ impl Realm {
     }
 
     fn html_collection(&self, id: ObjectId) -> bool {
-        matches!(&self.objects[id.0].kind,ObjectKind::DomCollection(c) if !matches!(c,Collection::Static(_)|Collection::Children(_,false)|Collection::Name(..)|Collection::All(_)))
+        matches!(&self.objects[id.0].kind,ObjectKind::DomCollection(c) if !matches!(c,Collection::Radio(..)|Collection::Labels(_)|Collection::Static(_)|Collection::Children(_,false)|Collection::Name(..)|Collection::All(_)))
     }
 
     fn collection_names(
         &mut self,
         id: ObjectId,
-    ) -> RuntimeResult<indexmap::IndexMap<String, NodeId>> {
-        let mut names = indexmap::IndexMap::new();
+    ) -> RuntimeResult<crate::hash::IndexMap<String, NodeId>> {
+        let mut names = crate::hash::IndexMap::default();
         if !self.html_collection(id) {
             return Ok(names);
         }
@@ -6275,6 +6644,12 @@ impl Realm {
             let value = self.all_named(id, &name.to_string_lossy())?;
             return Ok((value != Value::Null).then_some(value));
         }
+        if let ObjectKind::DomCollection(Collection::FormControls(form)) = self.objects[id.0].kind
+            && self.visible_collection_name(id, key)
+        {
+            let value = self.form_named(form, &key.as_string().unwrap().to_string_lossy())?;
+            return Ok((value != Value::Undefined).then_some(value));
+        }
         if let Some(node) = self.collection_named_node(id, key)? {
             return self.dom_value(Some(node)).map(Some);
         }
@@ -6284,6 +6659,10 @@ impl Realm {
     fn new_dom_collection(&mut self, collection: Collection) -> RuntimeResult<ObjectId> {
         let dom = self.dom.as_ref().unwrap();
         let prototype = match collection {
+            Collection::Radio(..) => dom.radio_list,
+            Collection::Labels(_) => dom.node_list_prototype,
+            Collection::Options(_, false) => dom.option_list,
+            Collection::FormControls(_) => dom.control_list,
             Collection::All(_) => dom.all_prototype,
             Collection::Static(_) | Collection::Children(_, false) | Collection::Name(..) => {
                 dom.node_list_prototype
@@ -6296,8 +6675,7 @@ impl Realm {
             | Collection::Class { .. }
             | Collection::Children(_, true)
             | Collection::Table(..)
-            | Collection::Options(..)
-            | Collection::FormControls(_) => dom.html_collection_prototype,
+            | Collection::Options(_, true) => dom.html_collection_prototype,
         };
         let id = self.object(ObjectKind::DomCollection(collection))?;
         self.objects[id.0].prototype = Some(prototype);
@@ -6322,7 +6700,7 @@ impl Realm {
         if stale {
             let cost = 1 + dom.document.node_count() / 16;
             self.charge(cost)?;
-            let mut map: HashMap<String, Vec<NodeId>> = HashMap::new();
+            let mut map: HashMap<String, Vec<NodeId>> = HashMap::default();
             let dom = self.dom.as_ref().unwrap();
             for (id, node) in dom.document.walk(Document::ROOT).skip(1) {
                 if let Some(value) = node.attribute("id").filter(|value| !value.is_empty()) {
@@ -6529,6 +6907,8 @@ impl Realm {
             | Collection::Images(_)
             | Collection::All(_)
             | Collection::Name(..)
+            | Collection::Labels(_)
+            | Collection::Radio(..)
             | Collection::FormControls(_) => document.node_count(),
             Collection::Static(_)
             | Collection::Named(_)
@@ -6551,42 +6931,29 @@ impl Realm {
                     nodes.len(),
                 )
             }
-            Collection::Children(root, true) => {
-                let mut nodes = doc
-                    .dom_children(*root)
-                    .iter()
-                    .copied()
-                    .filter(|&id| doc.node(id).name().is_some());
-                if let Some(out) = snapshot.take() {
-                    out.extend(nodes);
-                    (None, out.len())
-                } else if let Some(i) = index {
-                    (nodes.nth(i), 0)
-                } else {
-                    (None, nodes.count())
+            Collection::Children(root, true) => doc.live_elements(*root, None, index, snapshot),
+            Collection::Tag(root, tag) => doc.live_elements(*root, Some(tag), index, snapshot),
+            Collection::Labels(control) => {
+                let root = forms::ancestors(doc, *control).last().unwrap_or(*control);
+                let items: Vec<_> = doc
+                    .walk(root)
+                    .filter_map(|(id, el)| {
+                        (forms::is_html(el, "label")
+                            && forms::label_control(doc, id) == Some(*control))
+                        .then_some(id)
+                    })
+                    .collect();
+                if let Some(out) = snapshot {
+                    out.extend_from_slice(&items);
                 }
+                (index.and_then(|i| items.get(i).copied()), items.len())
             }
-            Collection::Tag(root, tag) => {
-                let html_tag = tag.to_ascii_lowercase();
-                let mut nodes = doc.walk(*root).skip(1).filter_map(|(id, node)| {
-                    let name = node.name()?;
-                    (tag == "*"
-                        || name
-                            == if doc.is_html() && node.namespace() == Some(Namespace::Html) {
-                                &html_tag
-                            } else {
-                                tag
-                            })
-                    .then_some(id)
-                });
-                if let Some(out) = snapshot.take() {
-                    out.extend(nodes);
-                    (None, out.len())
-                } else if let Some(i) = index {
-                    (nodes.nth(i), 0)
-                } else {
-                    (None, nodes.count())
+            Collection::Radio(form, name) => {
+                let items = platform::named_controls(doc, *form, name);
+                if let Some(out) = snapshot {
+                    out.extend_from_slice(&items);
                 }
+                (index.and_then(|i| items.get(i).copied()), items.len())
             }
             Collection::FormControls(form) => {
                 let mut nodes = forms::listed_controls(doc, *form);
@@ -6918,7 +7285,12 @@ impl Realm {
             {
                 return self.assign_property_checked(id, key.into(), value, false);
             }
-            "adoptedStyleSheets" if node == Document::ROOT => return self.adopt_stylesheets(value),
+            "adoptedStyleSheets"
+                if node == Document::ROOT
+                    || self.dom.as_ref().unwrap().shadow_hosts.contains_key(&node) =>
+            {
+                return self.adopt_stylesheets(node, value);
+            }
             "location" if node == Document::ROOT => return self.navigate_location(value),
             "domain" if node == Document::ROOT => return self.assign_document_domain(value),
             "URL" | "documentURI" | "compatMode" | "hidden" | "visibilityState"
@@ -7042,6 +7414,24 @@ impl Realm {
                     )?));
                 }
                 self.set_dom_attribute(node, name.to_ascii_lowercase(), Some(number.to_string()));
+            }
+            "length"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "select") =>
+            {
+                self.resize_select_options(node, value)?
+            }
+            "command"
+                if forms::is_html(self.dom.as_ref().unwrap().document.node(node), "button") =>
+            {
+                let command = self.as_string(value)?.to_string_lossy();
+                self.set_dom_attribute(node, name, Some(command));
+            }
+            "files"
+                if forms::input(self.dom.as_ref().unwrap().document.node(node))
+                    == Some(Input::File)
+                    && !value.nullish() =>
+            {
+                self.assign_files(node, value)?
             }
             "files" | "validity" | "willValidate" | "validationMessage" | "options"
             | "selectedOptions" => {}
@@ -7167,11 +7557,7 @@ impl Realm {
                 } =>
             {
                 self.allocate()?;
-                self.dom.as_mut().unwrap().document.set_attribute(
-                    node,
-                    "open".into(),
-                    value.truthy().then(String::new),
-                );
+                self.set_dom_attribute(node, "open".into(), value.truthy().then(String::new));
             }
             "innerHTML"
                 if element
@@ -7453,6 +7839,16 @@ impl Realm {
             if name.is_empty() {
                 return Ok(Value::Null);
             }
+            if let ObjectKind::DomCollection(Collection::FormControls(form)) =
+                self.objects[id.0].kind
+            {
+                let v = self.form_named(form, &name)?;
+                return Ok(if v == Value::Undefined {
+                    Value::Null
+                } else {
+                    v
+                });
+            }
             let node = self.collection_names(id)?.get(&name).copied();
             return self.dom_value(node);
         }
@@ -7477,6 +7873,9 @@ impl Realm {
             DomMethod::AttachShadow => {
                 let options = arg(0);
                 let mode = self.read_property(&options, &"mode".into())?;
+                let serializable = self
+                    .read_property(&options, &"serializable".into())?
+                    .truthy();
                 let open = match mode {
                     Value::String(mode) if super::is_ascii(mode.units(), "open") => true,
                     Value::String(mode) if super::is_ascii(mode.units(), "closed") => false,
@@ -7509,6 +7908,20 @@ impl Realm {
                                     | "span"
                             )
                     });
+                if let Some(shadow) = dom.shadows.get(&node).copied()
+                    && shadow.declarative
+                    && shadow.open == open
+                {
+                    self.dom_insert(shadow.root, None, InsertPosition::ReplaceAll)?;
+                    self.dom
+                        .as_mut()
+                        .unwrap()
+                        .shadows
+                        .get_mut(&node)
+                        .unwrap()
+                        .declarative = false;
+                    return self.dom_value(Some(shadow.root));
+                }
                 if !valid_host || dom.shadows.contains_key(&node) {
                     return Err(Fault::Throw(self.dom_exception(
                         "NotSupportedError".into(),
@@ -7518,7 +7931,15 @@ impl Realm {
                 let owner = dom.document.owner_document(node).unwrap_or(Document::ROOT);
                 let root = self.create_dom_node(NodeKind::Fragment, owner)?;
                 let dom = self.dom.as_mut().unwrap();
-                dom.shadows.insert(node, ShadowRoot { root, open });
+                dom.shadows.insert(
+                    node,
+                    ShadowRoot {
+                        root,
+                        open,
+                        serializable,
+                        declarative: false,
+                    },
+                );
                 dom.shadow_hosts.insert(root, node);
                 dom.document.register_custom_element_shadow_root(node, root);
                 self.dom_value(Some(root))
@@ -7826,9 +8247,7 @@ impl Realm {
                     let matched = if value.is_empty() {
                         None
                     } else {
-                        doc.walk(node).skip(1).find_map(|(id, entry)| {
-                            (entry.attribute_ns(None, "id") == Some(&value)).then_some(id)
-                        })
+                        doc.find_id(node, &value, true)
                     };
                     return self.dom_value(matched);
                 }
@@ -7839,6 +8258,13 @@ impl Realm {
                     )?;
                     return Err(Fault::Throw(error));
                 };
+                if matches!(method, DomMethod::QuerySelector)
+                    && !doc.quirks_mode
+                    && let [selector] = &selectors[..]
+                    && let Some(id) = selector.simple_id()
+                {
+                    return self.dom_value(doc.find_id(node, id, false));
+                }
                 for selector in &mut selectors {
                     selector.scope_to(node);
                 }
@@ -8031,6 +8457,15 @@ impl Realm {
                             .unwrap()
                             .document
                             .set_node_namespace(created, &uri);
+                    }
+                    if matches!(method, DomMethod::CreateElement)
+                        && matches!(arg(1), Value::Object(_))
+                    {
+                        let is = self.read_property(&arg(1), &"is".into())?;
+                        if is != Value::Undefined {
+                            let name = self.as_string(is)?.to_string_lossy();
+                            self.set_dom_attribute(created, "is".into(), Some(name));
+                        }
                     }
                     let upgraded = self.upgrade_created_custom_element(created, owner)?;
                     self.dom_value(Some(upgraded))
@@ -8229,14 +8664,8 @@ impl Realm {
                 Ok(Value::Boolean(!attributes.is_empty()))
             }
             DomMethod::GetClientRects => {
-                let rect = self.client_rect(node)?;
-                if rect == crate::layout::Rect::default()
-                    && !self.cached_node_geometry(node).layout_box
-                {
-                    return self.array_values(std::iter::empty());
-                }
-                let list = self.layout_rect_value(rect, false)?;
-                self.array_values(std::iter::once(list))
+                let rects = self.client_rects(node)?;
+                self.rect_list(rects)
             }
             DomMethod::ScrollIntoViewIfNeeded | DomMethod::ScrollIntoView => {
                 self.scroll_element_into_view(
@@ -8812,6 +9241,18 @@ impl Realm {
         if open {
             return Ok(());
         }
+        let id = self.dom_wrapper(node)?;
+        if !self.fire_event(
+            id,
+            "beforetoggle",
+            false,
+            None,
+            &interactions::toggle_fields(true),
+            true,
+        ) {
+            return Ok(());
+        }
+        self.queue_toggle(node, true);
         let dom = self.dom.as_mut().unwrap();
         dom.document
             .set_attribute(node, "open".into(), Some(String::new()));
@@ -8835,6 +9276,17 @@ impl Realm {
         if dom.document.node(node).attribute("open").is_none() {
             return Ok(());
         }
+        let id = self.dom_wrapper(node)?;
+        self.fire_event(
+            id,
+            "beforetoggle",
+            false,
+            None,
+            &interactions::toggle_fields(false),
+            true,
+        );
+        self.queue_toggle(node, false);
+        let dom = self.dom.as_mut().unwrap();
         dom.document.set_attribute(node, "open".into(), None);
         let modal = dom
             .forms
@@ -8869,6 +9321,13 @@ impl Realm {
             || submitter.is_some_and(|id| doc.node(id).attribute("formnovalidate").is_some())
         {
             return Ok(true);
+        }
+        let controls: Vec<_> = forms::listed_controls(doc, form)
+            .filter(|&n| forms::will_validate(doc, n))
+            .collect();
+        let doc = &mut self.dom.as_mut().unwrap().document;
+        for id in controls {
+            doc.update_element_state(id, |s| s.submitted = true);
         }
         self.validate_control(form, true)
     }
@@ -9317,12 +9776,19 @@ impl Realm {
     }
 
     pub(super) fn queue_location_navigation(&mut self, url: String) {
+        if !self.fire_event(ObjectId::GLOBAL, "beforeunload", false, None, &[], true) {
+            return;
+        }
         let dom = self.dom.as_mut().unwrap();
         dom.pending_form_submission = None;
         dom.navigation = Some(url);
     }
 
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> RuntimeResult<()> {
+        self.replace_html(node, html, false)
+    }
+
+    fn replace_html(&mut self, node: NodeId, html: &str, sanitize: bool) -> RuntimeResult<()> {
         let (namespace, name, target) = {
             let document = &self.dom.as_ref().unwrap().document;
             let entry = document.node(node);
@@ -9346,6 +9812,10 @@ impl Realm {
             .document
             .owner_document(node)
             .unwrap_or(Document::ROOT);
+        let mut fragment = fragment;
+        if sanitize {
+            interactions::sanitize_fragment(&mut fragment);
+        }
         let mut imported = Vec::new();
         for child in fragment.node(Document::ROOT).children.clone() {
             imported.push(self.import_node(&fragment, child, owner)?);
@@ -9624,7 +10094,7 @@ impl Realm {
         }
         // Nested scripts share the caller's watchdog and microtask checkpoint.
         let previous = dom.current_script.replace(script);
-        let result = self.execute_parsed(&source, || super::parser::parse(&source));
+        let result = self.execute_parsed(&source, || super::parser::parse_once(&source));
         self.dom.as_mut().unwrap().current_script = previous;
         if let Err(error) = self.report_page_result(result, None) {
             if error.kind == ErrorKind::Limit {
@@ -9827,20 +10297,38 @@ fn validate_attribute_namespace(
 fn serialize_html(document: &Document, node: NodeId, outer: bool) -> String {
     let mut output = String::new();
     if outer {
-        serialize_node(document, node, &mut output);
+        serialize_node(document, node, &mut output, None);
     } else {
-        serialize_children(document, node, &mut output);
+        serialize_children(document, node, &mut output, None);
     }
     output
 }
 
-fn serialize_children(document: &Document, node: NodeId, output: &mut String) {
+fn serialize_children(
+    document: &Document,
+    node: NodeId,
+    output: &mut String,
+    roots: Option<&HashMap<NodeId, ShadowRoot>>,
+) {
+    if let Some(root) = roots.and_then(|roots| roots.get(&node)) {
+        output.push_str(if root.open {
+            "<template shadowrootmode=\"open\""
+        } else {
+            "<template shadowrootmode=\"closed\""
+        });
+        if root.serializable {
+            output.push_str(" shadowrootserializable=\"\"");
+        }
+        output.push('>');
+        serialize_children(document, root.root, output, roots);
+        output.push_str("</template>");
+    }
     let raw = is_raw_text(document, node);
     for child in &document.node(node).children {
         if raw && let NodeKind::Text(text) = &document.node(*child).kind {
             output.push_str(text);
         } else {
-            serialize_node(document, *child, output);
+            serialize_node(document, *child, output, roots);
         }
     }
 }
@@ -9859,7 +10347,12 @@ fn is_raw_text(document: &Document, node: NodeId) -> bool {
     )
 }
 
-fn serialize_node(document: &Document, node: NodeId, output: &mut String) {
+fn serialize_node(
+    document: &Document,
+    node: NodeId,
+    output: &mut String,
+    roots: Option<&HashMap<NodeId, ShadowRoot>>,
+) {
     let entry = document.node(node);
     match &entry.kind {
         NodeKind::Element {
@@ -9880,14 +10373,7 @@ fn serialize_node(document: &Document, node: NodeId, output: &mut String) {
             if *namespace == Namespace::Html && is_void(name) {
                 return;
             }
-            let raw = is_raw_text(document, node);
-            for child in &entry.children {
-                if raw && let NodeKind::Text(text) = &document.node(*child).kind {
-                    output.push_str(text);
-                } else {
-                    serialize_node(document, *child, output);
-                }
-            }
+            serialize_children(document, node, output, roots);
             output.push_str("</");
             output.push_str(name);
             output.push('>');
@@ -9910,7 +10396,9 @@ fn serialize_node(document: &Document, node: NodeId, output: &mut String) {
             output.push_str(name);
             output.push('>');
         }
-        NodeKind::Document | NodeKind::Fragment => serialize_children(document, node, output),
+        NodeKind::Document | NodeKind::Fragment => {
+            serialize_children(document, node, output, roots)
+        }
     }
 }
 

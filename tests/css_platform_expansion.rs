@@ -576,7 +576,8 @@ fn math_controls_layout_and_color4_values_reach_background_border_and_gradient_p
     let gradient = paint.gradient.as_ref().unwrap();
     assert!((gradient.angle - 45.0).abs() < 0.00001);
     assert_eq!(gradient.stops[0].1, Color(255, 0, 0, 255));
-    assert_eq!(gradient.stops[1].1, Color(0, 0, 255, 255));
+    // Colors outside sRGB notations mix in Oklab, which takes extra stops.
+    assert_eq!(gradient.stops.last().unwrap().1, Color(0, 0, 255, 255));
     assert_eq!(paint.background, Color(99, 99, 99, 255));
     assert_eq!(paint.border_color, [Color(0, 255, 0, 255); 4]);
 }

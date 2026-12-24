@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use crate::css::{Component, Token};
 
@@ -82,7 +82,7 @@ pub(super) fn areas(values: &[&Component]) -> Option<GridAreas> {
         return Some(GridAreas::default());
     }
     let mut grid = GridAreas::default();
-    let mut counts = HashMap::<&str, usize>::new();
+    let mut counts = HashMap::<&str, usize>::default();
     for value in values {
         let Component::Token(Token::String(value)) = value else {
             return None;

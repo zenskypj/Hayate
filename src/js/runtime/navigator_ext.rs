@@ -42,7 +42,6 @@ pub(super) enum Method {
     SchedulingIsInputPending,
     UaGetHighEntropyValues,
     UaToJSON,
-    ServiceWorkerRegister,
     PluginRefresh,
 }
 
@@ -314,29 +313,6 @@ impl Realm {
         self.objects[navigator.0]
             .descriptors
             .insert("scheduling".into(), Attributes::data(false, true, true));
-
-        let service_worker = self.builtin(ObjectKind::Ordinary);
-        let register = self.function_builtin(
-            "register",
-            1u8,
-            Native::Navigator(Method::ServiceWorkerRegister),
-        );
-        self.set_property(service_worker, "register".into(), Value::Object(register))
-            .ok();
-        self.set_property(service_worker, "controller".into(), Value::Null)
-            .ok();
-        self.set_property(service_worker, "oncontrollerchange".into(), Value::Null)
-            .ok();
-        if let Ok(ready) = self.host_promise() {
-            self.set_property(service_worker, "ready".into(), Value::Object(ready))
-                .ok();
-        }
-        self.objects[navigator.0]
-            .properties
-            .insert("serviceWorker".into(), Value::Object(service_worker));
-        self.objects[navigator.0]
-            .descriptors
-            .insert("serviceWorker".into(), Attributes::data(false, true, true));
 
         let activation = self.builtin(ObjectKind::Ordinary);
         self.set_property(activation, "isActive".into(), Value::Boolean(true))
@@ -634,23 +610,29 @@ impl Realm {
                 Ok(Value::Object(promise))
             }
             Method::LocksRequest => {
-                let callback = if self.callable(&argument(0)) {
-                    argument(0)
+                let callback = if arguments.len() > 2 {
+                    argument(2)
                 } else {
                     argument(1)
+                };
+                let mode = if arguments.len() > 2 && matches!(argument(1), Value::Object(_)) {
+                    self.read_property(&argument(1), &"mode".into())?
+                } else {
+                    Value::Undefined
                 };
                 let promise = self.host_promise()?;
                 if self.callable(&callback) {
                     let lock = self.object(ObjectKind::Ordinary)?;
-                    self.set_property(lock, "name".into(), Value::String("".into()))?;
-                    self.set_property(lock, "mode".into(), Value::String("exclusive".into()))?;
-                    match self.call(callback, Value::Undefined, vec![Value::Object(lock)]) {
-                        Ok(value) => self.resolve_host(promise, value)?,
-                        Err(fault) => {
-                            let reason = self.rejection_reason(fault)?;
-                            self.settle(promise, reason, true);
-                        }
-                    }
+                    let name = self.as_string(argument(0))?;
+                    self.set_property(lock, "name".into(), Value::String(name))?;
+                    let mode = if mode == Value::String("shared".into()) {
+                        "shared"
+                    } else {
+                        "exclusive"
+                    };
+                    self.set_property(lock, "mode".into(), Value::String(mode.into()))?;
+                    let result = self.call(callback, Value::Undefined, vec![Value::Object(lock)]);
+                    self.settle_host_promise(promise, result)?;
                 } else {
                     self.resolve_host(promise, Value::Undefined)?;
                 }
@@ -691,15 +673,6 @@ impl Realm {
                 let data = self.object(ObjectKind::Ordinary)?;
                 self.write_identity_hints(data, &identity)?;
                 Ok(Value::Object(data))
-            }
-            Method::ServiceWorkerRegister => {
-                let promise = self.host_promise()?;
-                let error = self.dom_exception(
-                    "NotSupportedError".into(),
-                    "service workers are not supported".into(),
-                )?;
-                self.settle(promise, error, true);
-                Ok(Value::Object(promise))
             }
             Method::PluginRefresh => Ok(Value::Undefined),
         }

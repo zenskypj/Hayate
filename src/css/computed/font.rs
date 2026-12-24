@@ -304,7 +304,7 @@ pub(super) fn apply(
         ("font-family", _) => {
             let (paint, css) = family(input)?;
             let different = paint != css;
-            target.font.family = paint;
+            target.font.family = paint.into();
             different.then_some(css)
         }
         ("font-style", _) => {

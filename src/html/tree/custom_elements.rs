@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use super::{Attribute, AttributeNamespace, Document, Namespace, NodeId, NodeKind};
 
@@ -58,6 +58,12 @@ impl Document {
         self.custom_elements.as_ref()?.shadows.get(&host).copied()
     }
 
+    pub(crate) fn containing_shadow_host(&self, node: NodeId) -> Option<NodeId> {
+        let state = self.custom_elements.as_ref()?;
+        let root = std::iter::successors(Some(node), |&id| self.dom_parent(id)).last()?;
+        state.hosts.get(&root).copied()
+    }
+
     /// Make a private flat-tree snapshot for layout. The original parent links
     /// and selector scopes remain intact for DOM queries and event delivery.
     pub(crate) fn flat_tree(&self) -> Option<(Document, HashMap<NodeId, NodeId>)> {
@@ -67,9 +73,9 @@ impl Document {
         }
         let mut flat = self.clone();
         flat.translations.clone_from(&self.translations);
-        let mut scopes = HashMap::new();
+        let mut scopes = HashMap::default();
         for (&host, &root) in roots {
-            let mut assignments: HashMap<&str, Vec<NodeId>> = HashMap::new();
+            let mut assignments: HashMap<&str, Vec<NodeId>> = HashMap::default();
             for &child in &self.node(host).children {
                 let node = self.node(child);
                 if matches!(node.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
@@ -180,7 +186,10 @@ impl Document {
             .filter_map(|node| {
                 let entry = self.node(node);
                 if entry.namespace() != Some(Namespace::Html)
-                    || !entry.name().is_some_and(|name| state.names.contains(name))
+                    || !(entry.name().is_some_and(|name| state.names.contains(name))
+                        || entry
+                            .attribute("is")
+                            .is_some_and(|name| state.names.contains(name)))
                 {
                     return None;
                 }

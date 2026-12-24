@@ -811,20 +811,32 @@ impl Realm {
             if geometry.layout_box {
                 let rect = geometry.border;
                 if property == "transform-origin" {
-                    return Ok(format!(
+                    let mut origin = format!(
                         "{} {}",
                         css_px(style.transform_origin[0].resolve(rect.width)),
                         css_px(style.transform_origin[1].resolve(rect.height))
-                    ));
+                    );
+                    if style.transform_origin_z != 0.0 {
+                        origin.push(' ');
+                        origin.push_str(&css_px(style.transform_origin_z));
+                    }
+                    return Ok(origin);
                 }
-                let m = crate::layout::transform_matrix(rect, &style.transform);
-                let numbers = [m.a, m.b, m.c, m.d, m.e, m.f].map(|n| {
+                let number = |n: f64| {
                     if n.abs() < 1e-12 {
                         "0".to_owned()
                     } else {
                         n.to_string()
                     }
-                });
+                };
+                if crate::layout::space::has_depth(&style.transform) {
+                    let space = crate::layout::space::ops_matrix(rect, &style.transform);
+                    if !space.is_flat() {
+                        return Ok(format!("matrix3d({})", space.0.map(number).join(", ")));
+                    }
+                }
+                let m = crate::layout::transform_matrix(rect, &style.transform);
+                let numbers = [m.a, m.b, m.c, m.d, m.e, m.f].map(number);
                 return Ok(format!("matrix({})", numbers.join(", ")));
             }
         }
@@ -1011,8 +1023,9 @@ impl Realm {
                         &dom.document,
                         dom.viewport,
                         &dom.css_resources,
+                        dom.computed_cascade.current(),
                     ),
-                    styles: std::collections::HashMap::new(),
+                    styles: crate::hash::HashMap::default(),
                 });
                 if let Some(layout) = measured_layout {
                     self.remember_layout_geometry(&layout, viewport);
@@ -1054,7 +1067,7 @@ pub(super) struct Snapshot {
     pub(super) viewport: crate::css::Viewport,
     shadow: Option<crate::css::ShadowStyles>,
     pub(super) styles:
-        std::collections::HashMap<(NodeId, Option<PseudoElement>), std::rc::Rc<ComputedStyle>>,
+        crate::hash::HashMap<(NodeId, Option<PseudoElement>), std::rc::Rc<ComputedStyle>>,
 }
 
 fn style_chain(
@@ -1082,12 +1095,12 @@ fn style_for_chain(
     node: NodeId,
     pseudo: Option<PseudoElement>,
 ) -> ComputedStyle {
-    let mut result = ComputedStyle::default();
+    let mut result = std::rc::Rc::clone(&outer.initial);
     let mut root_size = result.font.size;
     for &step in chain.iter().rev() {
         let cascade = shadow.and_then(|tree| tree.scope(step)).unwrap_or(outer);
-        result = if let Some(host) = shadow.and_then(|tree| tree.host(document, step)) {
-            (*cascade.computed_for_host(
+        result = if let Some(host) = shadow.and_then(|tree| tree.host(document, step, outer)) {
+            cascade.computed_for_host(
                 host,
                 document,
                 step,
@@ -1095,10 +1108,9 @@ fn style_for_chain(
                 root_size,
                 viewport,
                 Some(forms),
-            ))
-            .clone()
+            )
         } else {
-            cascade.computed_with_forms(document, step, &result, root_size, viewport, Some(forms))
+            cascade.computed_shared(document, step, &result, root_size, viewport, Some(forms))
         };
         if document.node(step).parent == Some(Document::ROOT)
             && document.node(step).name() == Some("html")
@@ -1110,9 +1122,9 @@ fn style_for_chain(
         let cascade = shadow.and_then(|tree| tree.scope(node)).unwrap_or(outer);
         result = cascade
             .computed_pseudo(document, node, &result, root_size, viewport, forms, pseudo)
-            .unwrap_or_else(|| ComputedStyle::anonymous(&result));
+            .unwrap_or_else(|| std::rc::Rc::new(ComputedStyle::anonymous(&result)));
     }
-    result
+    std::rc::Rc::unwrap_or_clone(result)
 }
 
 fn type_error(message: &'static str) -> Error {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use super::{
     Document, Error, ErrorKind, NodeId, NodeKind, ObjectKind, Realm, RuntimeResult, Value,

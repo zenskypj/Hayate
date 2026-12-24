@@ -7,7 +7,7 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct Sites {
-    entries: std::collections::HashMap<*const Template, (Arc<Template>, ObjectId)>,
+    entries: crate::hash::HashMap<*const Template, (Arc<Template>, ObjectId)>,
 }
 
 impl Sites {
@@ -97,6 +97,24 @@ impl Realm {
         Ok(Value::String(JsString::from_units(units)))
     }
 
+    /// Join a template whose substitutions are already strings.
+    pub(super) fn join_template(
+        &mut self,
+        template: &Template,
+        texts: &[Value],
+    ) -> RuntimeResult<Value> {
+        let mut units = Vec::new();
+        for (index, chunk) in template.chunks.iter().enumerate() {
+            if index > 0
+                && let Value::String(text) = &texts[index - 1]
+            {
+                self.append_template_text(&mut units, text)?;
+            }
+            self.append_template_text(&mut units, chunk.cooked.as_ref().unwrap())?;
+        }
+        Ok(Value::String(JsString::from_units(units)))
+    }
+
     pub(super) fn evaluate_tagged_template(
         &mut self,
         scope: ScopeId,
@@ -155,7 +173,7 @@ impl Realm {
         for key in object.properties.keys() {
             object
                 .descriptors
-                .insert(key.clone(), Attributes::data(false, true, false));
+                .insert(key.into_owned(), Attributes::data(false, true, false));
         }
         object
             .descriptors

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use super::{
     Error, ErrorKind, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
@@ -297,7 +297,7 @@ impl Realm {
         let prototype = self.read_property(&Value::Object(constructor), &"prototype".into())?;
         let id = self.object(ObjectKind::Collection(Box::new(Collection {
             kind,
-            indices: HashMap::new(),
+            indices: HashMap::default(),
             entries: Vec::new(),
         })))?;
         if let Value::Object(prototype) = prototype {
@@ -364,7 +364,7 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let mut collection = Collection {
             kind: Kind::Map,
-            indices: HashMap::new(),
+            indices: HashMap::default(),
             entries: Vec::new(),
         };
         for (key, group) in groups {

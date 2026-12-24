@@ -3,7 +3,7 @@
 //! Task boundaries allow full collection. At loop back edges, conservatively
 //! retain objects and scopes visible to suspended callers, including Rust
 //! locals outside the traced heap. The loop explicitly roots its completion
-//! value and current lexical environment.
+//! value or operand slots and its current lexical environment.
 
 use super::{
     Native, Object, ObjectId, ObjectKind, PropertyKey, Realm, ScopeId, Value,
@@ -24,11 +24,14 @@ pub(super) struct Mark {
     pending_objects: Vec<ObjectId>,
     pending_scopes: Vec<ScopeId>,
     keep_symbols: bool,
-    symbols: std::collections::HashSet<u64>,
-    ephemerons: std::collections::HashMap<Target, Vec<Value>>,
+    symbols: crate::hash::HashSet<u64>,
+    ephemerons: crate::hash::HashMap<Target, Vec<Value>>,
     pending_values: Vec<Value>,
     /// target -> [(listener callback, abort signal)] collected once per cycle.
-    listeners: std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>>,
+    listeners: crate::hash::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>>,
+    /// Objects with references in a table outside their own slot. Few have
+    /// any, so one flag replaces a lookup in every table for each object.
+    associated: Vec<bool>,
 }
 
 impl Mark {
@@ -39,13 +42,21 @@ impl Mark {
             pending_objects: Vec::new(),
             pending_scopes: Vec::new(),
             keep_symbols: false,
-            symbols: std::collections::HashSet::new(),
-            ephemerons: std::collections::HashMap::new(),
+            symbols: crate::hash::HashSet::default(),
+            ephemerons: crate::hash::HashMap::default(),
             pending_values: Vec::new(),
-            listeners: std::collections::HashMap::new(),
+            listeners: crate::hash::HashMap::default(),
+            associated: vec![false; objects],
         }
     }
 
+    pub(super) fn associate(&mut self, id: ObjectId) {
+        if let Some(slot) = self.associated.get_mut(id.0) {
+            *slot = true;
+        }
+    }
+
+    #[inline]
     pub(super) fn object(&mut self, id: ObjectId) {
         if let Some(slot) = self.objects.get_mut(id.0)
             && !*slot
@@ -56,6 +67,7 @@ impl Mark {
         }
     }
 
+    #[inline]
     pub(super) fn value(&mut self, value: &Value) {
         match value {
             Value::Object(id) => self.object(*id),
@@ -70,6 +82,7 @@ impl Mark {
         }
     }
 
+    #[inline]
     pub(super) fn property_key(&mut self, key: &PropertyKey) {
         if let PropertyKey::Symbol(symbol) = key {
             self.symbol(symbol.id());
@@ -96,8 +109,11 @@ impl Mark {
         }
     }
 
+    #[inline]
     fn activate(&mut self, key: Target) {
-        if let Some(values) = self.ephemerons.remove(&key) {
+        if !self.ephemerons.is_empty()
+            && let Some(values) = self.ephemerons.remove(&key)
+        {
             self.pending_values.extend(values);
         }
     }
@@ -177,13 +193,31 @@ impl Realm {
             .max(1)
     }
 
+    /// Allocation count at which a loop starting or continuing now collects.
+    ///
+    /// A page runs many short loops over a large heap, so collections are
+    /// spaced by the heap left by the last one, whichever loop ran it. A loop
+    /// starting when a collection is already due still gets one interval:
+    /// it can only reclaim what it allocates itself.
+    fn next_loop_gc(&self) -> usize {
+        let next = self.allocations.saturating_add(self.loop_gc_interval());
+        if self.gc_trigger.is_some() {
+            return next;
+        }
+        // A new job counts its allocations from zero.
+        let collected = self.collected_allocations.min(self.allocations);
+        // Leave space for another collection as the allocation limit approaches.
+        let remaining = self.limits.allocations.saturating_sub(collected);
+        next.max(collected + (self.gc_survivors / 4).min(remaining / 2))
+    }
+
     pub(super) fn loop_boundary(&self) -> LoopBoundary {
         // Inner collections must not postpone the outer loop's chance to
         // reclaim values that predate the inner loop.
         LoopBoundary {
             serial: self.object_serial,
             scopes: self.scopes.len(),
-            next_gc: self.allocations.saturating_add(self.loop_gc_interval()),
+            next_gc: self.next_loop_gc(),
         }
     }
 
@@ -191,26 +225,18 @@ impl Realm {
         &mut self,
         boundary: &mut LoopBoundary,
         scope: ScopeId,
-        last: &Value,
+        values: &[Value],
     ) {
         if self.installing || self.allocations < boundary.next_gc {
             return;
         }
-        self.collect(Some((*boundary, scope, last)));
-        let interval = self.loop_gc_interval();
-        // Avoid scanning a growing live heap at a fixed frequency. Leave
-        // space for another collection as the allocation limit approaches.
-        let remaining = self.limits.allocations.saturating_sub(self.allocations);
-        let growth = (self.live_objects() + self.live_scopes()) / 2;
-        let delay = self
-            .gc_trigger
-            .map_or_else(|| interval.max(growth.min(remaining / 2)), |_| interval);
-        boundary.next_gc = self.allocations.saturating_add(delay);
+        self.collect(Some((*boundary, scope, values)));
+        boundary.next_gc = self.next_loop_gc();
     }
 
-    fn collect(&mut self, active: Option<(LoopBoundary, ScopeId, &Value)>) {
+    fn collect(&mut self, active: Option<(LoopBoundary, ScopeId, &[Value])>) {
         let mut mark = Mark::new(self.objects.len(), self.scopes.len());
-        if let Some((boundary, scope, last)) = active {
+        if let Some((boundary, scope, values)) = active {
             // Any caller temporary predates this loop. Symbols have no
             // arena slot, so defer clearing weak symbol keys to a full GC.
             mark.keep_symbols = true;
@@ -227,7 +253,9 @@ impl Realm {
                 }
             }
             mark.scope(scope);
-            mark.value(last);
+            for value in values {
+                mark.value(value);
+            }
         }
         self.mark_roots(&mut mark);
         loop {
@@ -262,6 +290,13 @@ impl Realm {
             );
         }
         self.sweep(mark, active.is_some());
+        self.gc_survivors = self.live_objects() + self.live_scopes();
+        self.collected_allocations = self.allocations;
+    }
+
+    /// Whether trimming could return a substantial part of the object arena.
+    pub(super) fn has_sparse_heap(&self) -> bool {
+        self.objects.len() >= 65_536 && self.free_objects.len() > self.objects.len() / 2
     }
 
     // At a quiet task boundary the parser's peak capacity is usually no
@@ -399,6 +434,34 @@ impl Realm {
         } else if let Some(events) = &self.workers.events {
             mark.listeners = events.collect_listeners();
         }
+        for &id in self.method_homes.keys().chain(self.classes.keys()) {
+            mark.associate(id);
+        }
+        self.private_elements.associate(mark);
+        self.weak_refs.associate(mark);
+        for id in mark.listeners.keys() {
+            if let Some(slot) = mark.associated.get_mut(id.0) {
+                *slot = true;
+            }
+        }
+    }
+
+    fn trace_associated(&self, id: ObjectId, mark: &mut Mark) {
+        if let Some(home) = self.method_homes.get(&id) {
+            mark.object(*home);
+        }
+        if let Some(constructor) = self.classes.get(&id) {
+            constructor.trace(mark);
+        }
+        self.private_elements.trace_object(id, mark);
+        self.weak_refs.trace_object(id, mark);
+        // Each object is traced once per cycle.
+        for (callback, signal) in mark.listeners.remove(&id).unwrap_or_default() {
+            mark.object(callback);
+            if let Some(signal) = signal {
+                mark.object(signal);
+            }
+        }
     }
 
     fn trace_object(&self, id: ObjectId, mark: &mut Mark) {
@@ -408,7 +471,10 @@ impl Realm {
         if let Some(prototype) = object.prototype {
             mark.object(prototype);
         }
-        for (key, value) in object.properties.iter() {
+        for value in object.properties.dense_values() {
+            mark.value(value);
+        }
+        for (key, value) in object.properties.stored_entries() {
             mark.property_key(key);
             mark.value(value);
         }
@@ -419,22 +485,8 @@ impl Realm {
                 mark.value(set);
             }
         }
-        if let Some(home) = self.method_homes.get(&id) {
-            mark.object(*home);
-        }
-        if let Some(constructor) = self.classes.get(&id) {
-            constructor.trace(mark);
-        }
-        self.private_elements.trace_object(id, mark);
-        self.weak_refs.trace_object(id, mark);
-        let listeners = mark.listeners.get(&id).cloned();
-        if let Some(listeners) = listeners {
-            for (callback, signal) in listeners {
-                mark.object(callback);
-                if let Some(signal) = signal {
-                    mark.object(signal);
-                }
-            }
+        if mark.associated[id.0] {
+            self.trace_associated(id, mark);
         }
         match &object.kind {
             ObjectKind::Function(closure) => mark.scope(closure.scope),
@@ -486,6 +538,7 @@ impl Realm {
             ObjectKind::PromiseInternal(internal) => internal.trace(mark),
             ObjectKind::Disposable(stack) => stack.trace(mark),
             ObjectKind::Resumable(state) => state.trace(mark),
+            ObjectKind::Codec(_) => (),
             ObjectKind::Stream(stream) => stream.trace(mark),
             ObjectKind::StreamReader(reader) => {
                 if let Some(id) = reader.stream {

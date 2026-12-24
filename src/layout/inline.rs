@@ -60,6 +60,7 @@ struct Line {
 }
 
 mod bidi;
+pub(super) mod boxes;
 mod wrap;
 #[derive(Clone)]
 struct Piece {
@@ -68,6 +69,15 @@ struct Piece {
     baseline: f64,
     outer_height: f64,
     align: crate::css::VerticalAlign,
+    /// The innermost element around this piece that has a box of its own.
+    open: Option<Rc<boxes::Open>>,
+    sides: Option<Box<boxes::Sides>>,
+    /// Margins of an atomic box to its left and right.
+    outside: [f64; 2],
+    /// Runs from right to left.
+    flipped: bool,
+    /// White space that disappears at the end of a line.
+    hangs: bool,
 }
 
 pub(super) struct StaticPosition {
@@ -92,7 +102,12 @@ pub(super) struct Inline {
     paragraph_rtl: Option<bool>,
     scope: Option<Rc<bidi::Scope>>,
     fragments: Vec<Fragment>,
-    collapsed: Option<(NodeId, Rc<ComputedStyle>, Option<Rc<bidi::Scope>>)>,
+    collapsed: Option<boxes::Collapsed>,
+    open: Option<Rc<boxes::Open>>,
+    /// Elements opened since the last piece.
+    opening: Vec<Rc<boxes::Open>>,
+    /// End edges of the elements around the last child being placed.
+    pub(super) tail: f64,
     trailing: Option<char>,
     can_break: bool,
     search_space: bool,
@@ -119,6 +134,9 @@ impl Inline {
             scope: None,
             fragments: Vec::new(),
             collapsed: None,
+            open: None,
+            opening: Vec::new(),
+            tail: 0.,
             trailing: None,
             can_break: false,
             search_space: false,
@@ -148,7 +166,7 @@ impl Inline {
         }
         self.positioned.push(StaticPosition {
             node,
-            x: if inline { self.used } else { 0. },
+            x: if inline { self.occupied() } else { 0. },
             y: self.position_y(),
             from_right: false,
             inline,
@@ -178,15 +196,22 @@ impl Inline {
     ) {
         self.paragraph = None;
         let text = format!("{text} ");
-        let metrics = measure.measure(&style.font, &text);
+        // A symbol from a fallback font does not make the line taller.
+        let metrics = TextMetrics {
+            advance: measure.measure(&style.font, &text).advance,
+            ..measure.measure(&style.font, "")
+        };
         self.clear_for(metrics.advance);
-        self.glyph(owner, &text, style, metrics, false);
+        self.glyph(owner, &text, style, metrics, false, measure);
     }
 
     fn bounds(&self) -> (f64, f64) {
-        let (mut left, mut right) = self
-            .exclusions
-            .bounds(self.origin + self.y, 1.0, self.width);
+        // The height of the line is not known yet. Only shapes need it.
+        let size = self.parent.font.size;
+        let line = self.parent.line_height.resolve(size, size * 1.2);
+        let (mut left, mut right) =
+            self.exclusions
+                .line_bounds(self.origin + self.y, line, self.width);
         let indent = self.parent.text_indent;
         if self.indent_line != indent.hanging {
             let offset = indent.length.resolve(if self.width.is_finite() {
@@ -228,7 +253,29 @@ impl Inline {
             top = self.position_y();
         }
         let placed = self.exclusions.place(top, self.width, size, style.float);
-        self.exclusions.push(placed, style.float);
+        let outline = style.float_shape.as_ref().map(|shape| {
+            let base = if self.width.is_finite() { self.width } else { 0.0 };
+            let resolve = |size: crate::css::Size| match size {
+                crate::css::Size::Length(length) => length.resolve(base),
+                _ => 0.0,
+            };
+            let insets = [
+                style.margin.map(resolve),
+                style.border.map(|border| {
+                    if border.style.visible() {
+                        border.width.resolve(base)
+                    } else {
+                        0.0
+                    }
+                }),
+                style.padding.map(resolve),
+            ];
+            super::floats::Outline {
+                polygons: shape.outline(placed, insets, style.radius),
+                margin: style.shape_margin.resolve(base),
+            }
+        });
+        self.exclusions.push_shaped(placed, style.float, outline);
         placed
     }
 
@@ -260,20 +307,19 @@ impl Inline {
     ) {
         self.paragraph = None;
         let end = text.trim_end_matches(css_space);
-        let split = end.rfind(css_space).map_or(0, |i| i + 1);
+        let mut split = end.rfind(css_space).map_or(0, |i| i + 1);
+        if !end[split..].is_ascii() && !style.white_space.nowrap() {
+            split += line_breaks(&end[split..], &style)
+                .take_while(|&at| split + at < end.len())
+                .last()
+                .unwrap_or(0);
+        }
         if split != 0 {
             self.text(owner, &text[..split], style.clone(), measure);
         }
         self.wrap_inset += padding;
         self.text(owner, &text[split..], style, measure);
         self.wrap_inset -= padding;
-    }
-
-    pub(super) fn end_padding(&mut self, padding: f64) {
-        if padding > 0. && !self.line.is_empty() {
-            self.paragraph = None;
-            self.used += padding;
-        }
     }
 
     pub fn text(
@@ -306,7 +352,7 @@ impl Inline {
                             space.advance =
                                 style.tab_size.advance(edge + self.used, space.advance, ch);
                             if space.advance > 0.0 {
-                                self.glyph(owner, "\t", &style, space, true);
+                                self.glyph(owner, "\t", &style, space, true, measure);
                             }
                             self.can_break = !style.white_space.nowrap();
                             self.trailing = Some('\t');
@@ -340,8 +386,16 @@ impl Inline {
                     if css_space(first) {
                         if style.white_space.preserves_breaks_only() && first == '\n' {
                             self.line_break(measure);
-                        } else if !self.line.is_empty() && self.collapsed.is_none() {
-                            self.collapsed = Some((owner, Rc::clone(&style), self.scope.clone()));
+                        } else if self.line.last().is_some_and(|piece| !piece.hangs)
+                            && self.collapsed.is_none()
+                        {
+                            self.collapsed = Some(boxes::Collapsed {
+                                owner,
+                                style: Rc::clone(&style),
+                                scope: self.scope.clone(),
+                                open: self.open.clone(),
+                                opened: std::mem::take(&mut self.opening),
+                            });
                         }
                         rest = &rest[first.len_utf8()..];
                         continue;
@@ -370,12 +424,12 @@ impl Inline {
         if breaks.peek().is_some_and(|&end| end < text.len()) {
             let transformed = style.text_transform.transform(text);
             let advance = measure.measure(&style.font, &transformed).advance;
-            let space = self.collapsed.as_ref().map_or(0.0, |(_, style, _)| {
-                measure.measure(&style.font, " ").advance
+            let space = self.collapsed.as_ref().map_or(0.0, |space| {
+                measure.measure(&space.style.font, " ").advance
             });
             // Keep the same shaping as intrinsic width measurement when
             // the text fits without taking any of its soft wrap opportunities.
-            if self.used + space + advance <= self.current_width() + super::LAYOUT_EPSILON {
+            if self.occupied() + space + advance <= self.current_width() + super::LAYOUT_EPSILON {
                 self.push_text(owner, text, style, measure, wrap, false);
                 return;
             }
@@ -417,9 +471,9 @@ impl Inline {
         let metrics = measure.measure(&style.font, text);
         self.clear_for(metrics.advance);
         let pending = self.collapsed.take();
-        let spacing = pending
-            .as_ref()
-            .map(|(_, style, _)| measure.measure(&style.font, " "));
+        let spacing = pending.as_ref().map_or(0.0, |space| {
+            measure.measure(&space.style.font, " ").advance
+        });
         if wrap
             && style.word_break != WordBreak::BreakAll
             && !style.break_anywhere()
@@ -428,23 +482,25 @@ impl Inline {
                 || self.can_break
                 || pending.is_some()
                 || self.break_between(text, style))
-            && self.used + spacing.map_or(0.0, |metrics| metrics.advance) + metrics.advance
+            && self.occupied() + spacing + metrics.advance
                 > self.current_width() + super::LAYOUT_EPSILON
         {
-            self.flush(false, false, measure);
             self.search_space = pending.is_some();
+            let searched = self.search_space;
+            self.drop_space(pending);
+            self.flush(false, false, measure);
+            self.search_space = searched;
             self.clear_for(metrics.advance);
-        } else if let (Some((owner, style, scope)), Some(metrics)) = (pending, spacing) {
-            self.glyph(owner, " ", &style, metrics, true);
-            self.line.last_mut().unwrap().scope = scope;
+        } else if let Some(space) = pending {
+            self.space(space, measure);
         }
         if wrap
             && overflow_wrap(style) != OverflowWrap::Normal
-            && self.used + metrics.advance > self.current_width() + super::LAYOUT_EPSILON
+            && self.occupied() + metrics.advance > self.current_width() + super::LAYOUT_EPSILON
         {
             self.wrap_graphemes(owner, text, style, measure);
         } else {
-            self.glyph(owner, text, style, metrics, true);
+            self.glyph(owner, text, style, metrics, true, measure);
         }
         self.trailing = text.chars().last();
         self.can_break = false;
@@ -463,12 +519,12 @@ impl Inline {
         while first < ends.len() {
             let head = measure.measure(&style.font, &text[start..ends[first]]);
             if !self.line.is_empty()
-                && self.used + head.advance > self.current_width() + super::LAYOUT_EPSILON
+                && self.occupied() + head.advance > self.current_width() + super::LAYOUT_EPSILON
             {
                 self.flush(false, false, measure);
             }
             self.clear_for(head.advance);
-            let available = (self.current_width() - self.used).max(0.0);
+            let available = (self.current_width() - self.occupied()).max(0.0);
             let mut last = first;
             let mut metrics = head;
             // Probe short prefixes first to avoid shaping the entire suffix for every line.
@@ -494,7 +550,7 @@ impl Inline {
                     upper = mid;
                 }
             }
-            self.glyph(owner, &text[start..ends[last]], style, metrics, true);
+            self.glyph(owner, &text[start..ends[last]], style, metrics, true, measure);
             start = ends[last];
             first = last + 1;
             if first < ends.len() {
@@ -510,12 +566,33 @@ impl Inline {
         style: &ComputedStyle,
         metrics: TextMetrics,
         searchable: bool,
+        measure: &mut impl TextMeasurer,
     ) {
+        // A fallback font only makes the line taller when its height is normal.
+        let metrics = if style.line_height != crate::css::LineHeight::Normal && !text.is_ascii() {
+            TextMetrics {
+                advance: metrics.advance,
+                ..measure.measure(&style.font, "")
+            }
+        } else {
+            metrics
+        };
         let (baseline, height) = line_metrics(style, metrics);
-        self.line.push(Piece {
+        // An element with a box of its own paints its background there.
+        let boxed = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.is(style));
+        let piece = Piece {
             scope: self.scope.clone(),
+            open: None,
+            sides: None,
+            outside: [0.; 2],
+            flipped: false,
+            hangs: false,
             fragment: Fragment {
                 node: Some(owner),
+                generated: None,
                 pointer_events: !style.inert() && style.pointer_events && style.visible,
                 cursor: style.cursor,
                 rect: Rect {
@@ -525,6 +602,7 @@ impl Inline {
                     height,
                 },
                 kind: FragmentKind::Text(TextPaint {
+                    shadows: style.text_shadows.clone(),
                     text: text.to_owned(),
                     rtl: style.right_to_left,
                     override_direction: false,
@@ -540,6 +618,7 @@ impl Inline {
                         None
                     },
                     background: if style.visible
+                        && !boxed
                         && style.display == crate::css::Display::Inline
                         && !style.background_clip_text
                     {
@@ -556,7 +635,7 @@ impl Inline {
                     selectable: !style.inert() && style.user_select != crate::css::UserSelect::None,
                     search_space_before: std::mem::take(&mut self.search_space),
                 }),
-                children: Vec::new(),
+                children: super::Fragments::new(),
             },
             baseline,
             outer_height: height,
@@ -565,8 +644,8 @@ impl Inline {
             } else {
                 crate::css::VerticalAlign::Baseline
             },
-        });
-        self.used += metrics.advance;
+        };
+        self.push_piece(piece, metrics.advance);
     }
 
     pub fn atomic(
@@ -574,13 +653,17 @@ impl Inline {
         item: ElementBox,
         align: crate::css::VerticalAlign,
         table_only: bool,
+        own_baseline: Option<f64>,
         measure: &mut impl TextMeasurer,
     ) {
         // A block table establishes its own formatting context. Its cell
         // text is not a line box of the enclosing inline-block.
-        let baseline = (!table_only)
-            .then(|| last_baseline(&item.fragment))
-            .flatten()
+        let baseline = own_baseline
+            .or_else(|| {
+                (!table_only)
+                    .then(|| last_baseline(&item.fragment))
+                    .flatten()
+            })
             .unwrap_or(item.fragment.rect.height + item.edges.margin(2));
         self.atomic_piece(
             item.fragment,
@@ -604,32 +687,52 @@ impl Inline {
         let width = fragment.rect.width + left + right;
         self.clear_for(width);
         let pending = self.collapsed.take();
-        let spacing = pending
-            .as_ref()
-            .map(|(_, style, _)| measure.measure(&style.font, " "));
+        let spacing = pending.as_ref().map_or(0.0, |space| {
+            measure.measure(&space.style.font, " ").advance
+        });
         if self.allows_wrapping()
             && !self.line.is_empty()
-            && self.used + width + spacing.map_or(0.0, |metrics| metrics.advance)
+            && self.occupied() + width + spacing
                 > self.current_width() + super::LAYOUT_EPSILON
         {
+            self.drop_space(pending);
             self.flush(false, false, measure);
             self.clear_for(width);
-        } else if let (Some((owner, style, scope)), Some(metrics)) = (pending, spacing) {
-            self.glyph(owner, " ", &style, metrics, true);
-            self.line.last_mut().unwrap().scope = scope;
+        } else if let Some(space) = pending {
+            self.space(space, measure);
         }
         let outer_height = fragment.rect.height + top + bottom;
         fragment.rect = fragment.rect.offset(self.used + left, top);
-        self.line.push(Piece {
+        let piece = Piece {
             scope: self.scope.clone(),
+            open: None,
+            sides: None,
+            outside: [left, right],
+            flipped: false,
+            hangs: false,
             fragment,
             baseline: baseline + top,
             outer_height,
             align: crate::css::VerticalAlign::Baseline,
-        });
-        self.used += width;
+        };
+        self.push_piece(piece, width);
         self.trailing = None;
         self.can_break = true;
+    }
+
+    /// Start a new line for unbreakable contents that do not fit.
+    pub(super) fn keep_together(&mut self, width: f64, measure: &mut impl TextMeasurer) {
+        let space = self.collapsed.as_ref().map_or(0.0, |space| {
+            measure.measure(&space.style.font, " ").advance
+        });
+        if !self.line.is_empty()
+            && (self.can_break
+                || self.collapsed.is_some()
+                || self.trailing.is_some_and(|ch| !ch.is_ascii()))
+            && self.occupied() + space + width > self.current_width() + super::LAYOUT_EPSILON
+        {
+            self.flush(false, false, measure);
+        }
     }
 
     pub fn soft_break(&mut self) {
@@ -642,10 +745,11 @@ impl Inline {
         let (left, _) = self.bounds();
         self.fragments.push(Fragment {
             node: Some(node),
+            generated: None,
             pointer_events: false,
             cursor: crate::css::Cursor::Auto,
             rect: Rect {
-                x: left + self.used,
+                x: left + self.occupied(),
                 y: self.y,
                 ..Rect::default()
             },
@@ -656,7 +760,7 @@ impl Inline {
                 Color::TRANSPARENT,
                 false,
             )),
-            children: Vec::new(),
+            children: super::Fragments::new(),
         });
     }
 
@@ -668,7 +772,9 @@ impl Inline {
     }
 
     fn flush(&mut self, force: bool, last: bool, measure: &mut impl TextMeasurer) {
-        self.collapsed = None;
+        let space = self.collapsed.take();
+        self.drop_space(space);
+        self.trim_end();
         self.can_break = false;
         self.trailing = None;
         if self.line.is_empty() && !force {
@@ -733,12 +839,14 @@ impl Inline {
             && self.used > line_width + super::LAYOUT_EPSILON
             && line_width.is_finite()
         {
+            let mut around = Vec::with_capacity(self.line.len());
             let mut fragments = self
                 .line
                 .drain(..)
                 .map(|piece| {
                     let mut fragment = piece.fragment;
                     fragment.rect.y = ascent - piece.baseline;
+                    around.push((piece.open, piece.sides, piece.outside));
                     fragment
                 })
                 .collect::<Vec<_>>();
@@ -751,14 +859,25 @@ impl Inline {
                 measure,
                 marker.as_deref().unwrap_or("…"),
             );
+            let kept = fragments.len() - 1;
+            around.truncate(kept);
+            let around = around
+                .into_iter()
+                .chain(std::iter::once((None, None, [0.; 2])));
             self.line = fragments
                 .into_iter()
-                .map(|mut fragment| {
+                .zip(around)
+                .map(|(mut fragment, (open, sides, outside))| {
                     let baseline = ascent - fragment.rect.y;
                     let outer_height = fragment.rect.height;
                     fragment.rect.y = 0.0;
                     Piece {
                         scope: None,
+                        open,
+                        sides,
+                        outside,
+                        flipped: false,
+                        hangs: false,
                         fragment,
                         baseline,
                         outer_height,
@@ -840,14 +959,19 @@ impl Inline {
         let content = self.used;
         let right_to_left = !self.position_bidi(measure, rtl) && rtl;
         let start = self.fragments.len();
-        for mut piece in self.line.drain(..) {
+        for piece in &mut self.line {
             if right_to_left {
                 piece.fragment.rect.x = content - piece.fragment.rect.x - piece.fragment.rect.width;
+                piece.flipped = true;
             }
             piece.fragment.rect = piece
                 .fragment
                 .rect
                 .offset(offset, self.y + ascent - piece.baseline);
+        }
+        boxes::spans(&self.line, self.y + ascent, measure, &mut self.fragments);
+        for mut piece in self.line.drain(..) {
+            boxes::inherit(&mut piece);
             self.fragments.push(piece.fragment);
         }
         self.y += ascent + descent;
@@ -881,6 +1005,12 @@ impl Inline {
                 .drain(last.start..last.end)
                 .collect::<Vec<_>>();
             self.fragments.truncate(last.start);
+            // The boxes of inline elements follow the text that remains.
+            let mut boxes = visible
+                .extract_if(.., |fragment| {
+                    matches!(&fragment.kind, FragmentKind::Box(paint) if paint.inline_box)
+                })
+                .collect::<Vec<_>>();
             let top = if limit > 1 {
                 self.lines[limit - 2].bottom
             } else {
@@ -926,6 +1056,14 @@ impl Inline {
                 }
                 fragment.rect = fragment.rect.offset(offset, top);
             }
+            let ends = [offset, offset + used];
+            boxes.retain_mut(|item| {
+                let left = item.rect.x.max(ends[0]);
+                item.rect.width = item.rect.right().min(ends[1]) - left;
+                item.rect.x = left;
+                item.rect.width > 0.
+            });
+            self.fragments.append(&mut boxes);
             self.fragments.extend(visible);
             self.y = last.bottom;
         }
@@ -934,6 +1072,17 @@ impl Inline {
             fragments: std::mem::take(&mut self.fragments),
             height: std::mem::take(&mut self.y),
         }
+    }
+}
+
+/// The first line of text of a box, from its top border edge.
+pub(super) fn first_baseline(fragment: &Fragment) -> Option<f64> {
+    match &fragment.kind {
+        FragmentKind::Text(paint) => Some(paint.baseline),
+        FragmentKind::Box(_) => fragment.children.iter().find_map(|child| {
+            first_baseline(child).map(|baseline| child.rect.y + baseline)
+        }),
+        _ => None,
     }
 }
 
@@ -1000,6 +1149,7 @@ fn ellipsize(
     let (_, height) = line_metrics(style, metrics);
     fragments.push(Fragment {
         node: None,
+        generated: None,
         pointer_events: false,
         cursor: style.cursor,
         rect: Rect {
@@ -1009,6 +1159,7 @@ fn ellipsize(
             height,
         },
         kind: FragmentKind::Text(TextPaint {
+            shadows: style.text_shadows.clone(),
             text: marker.to_owned(),
             rtl: style.right_to_left,
             override_direction: false,
@@ -1025,7 +1176,7 @@ fn ellipsize(
             selectable: false,
             search_space_before: false,
         }),
-        children: Vec::new(),
+        children: super::Fragments::new(),
     });
     used + marker_width
 }

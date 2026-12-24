@@ -95,6 +95,9 @@ export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(pwd)=/hayate"$'\x1f'"--rem
 export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$(pwd)=/hayate -ffile-prefix-map=$CARGO_TARGET_DIR=/cargo-build -ffile-prefix-map=$cargo_dir=/cargo"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
+# aws-lc-sys ships its x86-64 Windows assembly as objects, covered by the
+# checksum in Cargo.lock. Use them so that no NASM is needed here.
+export AWS_LC_SYS_PREBUILT_NASM=1
 
 cargo fetch --locked
 report=$scratch/assets/OPEN_SOURCE_LICENSES.html

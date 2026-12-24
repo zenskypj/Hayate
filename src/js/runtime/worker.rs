@@ -1,8 +1,8 @@
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 #[path = "media_source.rs"]
 mod mse;
+use crate::hash::{HashMap, HashSet};
 use std::{
-    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -19,7 +19,10 @@ use super::{
     Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
     properties::Attributes, symbols::WellKnown, windows,
 };
-use crate::browser::fetch::{Credentials, FetchContext, FetchRequest, Redirect};
+use crate::browser::{
+    fetch::{Credentials, FetchContext, FetchRequest, Redirect},
+    script_policy::{ScriptAttributes, ScriptDigests, ScriptPolicy},
+};
 
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 impl super::dom::ScriptPage {
@@ -27,6 +30,8 @@ impl super::dom::ScriptPage {
         self.realm
             .workers
             .urls
+            .lock()
+            .unwrap()
             .get(url.as_str())
             .map(|(bytes, _)| Arc::clone(bytes))
     }
@@ -79,6 +84,119 @@ enum Source {
     Blob(Arc<[u8]>),
     Request(crate::browser::fetch::FetchTask),
 }
+/// Object URLs, shared by a page and its workers so that a worker can load a
+/// script the page created.
+type ObjectUrls = Arc<std::sync::Mutex<HashMap<String, (Arc<[u8]>, String)>>>;
+
+/// What a worker inherits from the realm that starts it.
+struct Boot {
+    module: bool,
+    credentials: Credentials,
+    name: String,
+    policy: ScriptPolicy,
+    urls: ObjectUrls,
+}
+
+/// Blocking module loader for a worker thread.
+struct WorkerModules<'a> {
+    context: FetchContext,
+    credentials: Credentials,
+    stop: &'a AtomicBool,
+}
+
+impl WorkerModules<'_> {
+    fn get(&self, url: &Url) -> Result<(Url, Vec<u8>, String), String> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("unsupported module URL".into());
+        }
+        let task = self.context.start(
+            url.clone(),
+            FetchRequest {
+                method: HttpMethod::GET,
+                headers: HeaderMap::new(),
+                body: None,
+                credentials: self.credentials,
+                same_origin_only: false,
+                redirect: Redirect::Follow,
+            },
+        )?;
+        let response = loop {
+            if self.stop.load(Ordering::Acquire) {
+                return Err("worker terminated".into());
+            }
+            match task.receiver.recv_timeout(Duration::from_millis(25)) {
+                Ok(result) => break result?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("module request stopped".into());
+                }
+            }
+        };
+        if !(200..300).contains(&response.status) {
+            return Err(format!("HTTP {}", response.status));
+        }
+        let mime = response
+            .headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let url = Url::parse(&response.url).map_err(|error| error.to_string())?;
+        Ok((url, response.body.unwrap_or_default(), mime))
+    }
+}
+
+impl super::dom::ParserResources for WorkerModules<'_> {
+    fn styles(&mut self, _: &crate::html::Document) -> crate::resources::Resources {
+        crate::resources::Resources::default()
+    }
+
+    fn module_allowed(
+        &self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+    ) -> bool {
+        policy.allows_external(self.context.document_url(), url, attributes)
+    }
+
+    fn module_data(
+        &mut self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+        kind: &str,
+    ) -> Result<(Url, Vec<u8>, ScriptDigests), String> {
+        let (url, bytes, mime) = self.get(url)?;
+        let json =
+            matches!(mime.as_str(), "application/json" | "text/json") || mime.ends_with("+json");
+        if (kind == "json" && !json) || !self.module_allowed(&url, policy, attributes) {
+            return Err(format!("expected a {kind} module, received {mime}"));
+        }
+        let digests = ScriptDigests::new(&bytes);
+        Ok((url, bytes, digests))
+    }
+
+    fn module(
+        &mut self,
+        url: &Url,
+        policy: &ScriptPolicy,
+        attributes: &ScriptAttributes,
+    ) -> Result<(Url, String, ScriptDigests), String> {
+        let (url, bytes, mime) = self.get(url)?;
+        if !javascript_mime(&mime) || !self.module_allowed(&url, policy, attributes) {
+            return Err(format!("expected a JavaScript module, received {mime}"));
+        }
+        let source = String::from_utf8_lossy(&bytes);
+        let source = source.trim_start_matches('\u{feff}').to_owned();
+        Ok((url, source, ScriptDigests::new(&bytes)))
+    }
+}
+
 pub(super) type Packet = super::structured_clone::Graph;
 
 /// One worker message with the endpoints transferred alongside it.
@@ -111,7 +229,7 @@ impl Drop for Endpoint {
 pub(super) struct Workers {
     pub(super) abort: Option<super::abort::Interfaces>,
     pub(super) events: Option<super::events::Events>,
-    urls: HashMap<String, (Arc<[u8]>, String)>,
+    urls: ObjectUrls,
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     media: HashMap<String, mse::Registration>,
     blob_bytes: usize,
@@ -155,7 +273,15 @@ impl Workers {
         }
     }
 
+    /// Whether this realm belongs to a worker thread.
+    pub(super) fn inside_worker(&self) -> bool {
+        self.parent.is_some()
+    }
+
     pub(super) fn report_errors(&self, errors: Vec<Error>) {
+        if !errors.is_empty() && std::env::var_os("KAZE_TRACE").is_some() {
+            eprintln!("KAZE_WORKER errors {errors:?}");
+        }
         if let Some(parent) = &self.parent {
             for error in errors {
                 let _ = parent.try_send(Event::Error(error.to_string()));
@@ -401,6 +527,10 @@ impl Realm {
         Ok(id)
     }
 
+    pub(super) fn object_url(&self, url: &str) -> Option<(Arc<[u8]>, String)> {
+        self.workers.urls.lock().unwrap().get(url).cloned()
+    }
+
     fn blob_data(&self, receiver: Value) -> RuntimeResult<Arc<[u8]>> {
         if let Value::Object(id) = receiver
             && let ObjectKind::Blob(blob) = &self.objects[id.0].kind
@@ -449,20 +579,43 @@ impl Realm {
             self.construct_blob(parts, native_endings, mime)?
         } else {
             let url = self.as_string(arg(0))?.to_string_lossy();
+            let mut module = false;
+            let mut credentials = Credentials::SameOrigin;
+            let mut name = String::new();
             if let Value::Object(_) = arg(1) {
                 let kind = self.read_property(&arg(1), &"type".into())?;
-                if kind != Value::Undefined && self.as_string(kind)?.to_string_lossy() != "classic"
-                {
-                    return Err(
-                        Error::new(ErrorKind::Type, "Only classic workers are supported").into(),
-                    );
+                if kind != Value::Undefined {
+                    module = match self.as_string(kind)?.to_string_lossy().as_str() {
+                        "classic" => false,
+                        "module" => true,
+                        _ => return Err(Error::new(ErrorKind::Type, "Invalid worker type").into()),
+                    };
+                }
+                let mode = self.read_property(&arg(1), &"credentials".into())?;
+                if mode != Value::Undefined {
+                    credentials = match self.as_string(mode)?.to_string_lossy().as_str() {
+                        "omit" => Credentials::Omit,
+                        "same-origin" => Credentials::SameOrigin,
+                        "include" => Credentials::Include,
+                        _ => {
+                            return Err(Error::new(
+                                ErrorKind::Type,
+                                "Invalid worker credentials mode",
+                            )
+                            .into());
+                        }
+                    };
+                }
+                let value = self.read_property(&arg(1), &"name".into())?;
+                if value != Value::Undefined {
+                    name = self.as_string(value)?.to_string_lossy();
                 }
             }
             if self.workers.attached.len() >= MAX_WORKERS {
                 return Err(Error::new(ErrorKind::Range, "Too many active workers").into());
             }
-            let (source, transport) = if let Some((bytes, mime)) = self.workers.urls.get(&url) {
-                if !mime.is_empty() && !javascript_mime(mime) {
+            let (source, transport) = if let Some((bytes, mime)) = self.object_url(&url) {
+                if (module || !mime.is_empty()) && !javascript_mime(&mime) {
                     return Err(
                         Error::new(ErrorKind::Type, "Invalid worker script media type").into(),
                     );
@@ -470,7 +623,7 @@ impl Realm {
                 let transport = self
                     .worker_base_url()
                     .and_then(|base| self.worker_context(&base));
-                (Source::Blob(bytes.clone()), transport)
+                (Source::Blob(bytes), transport)
             } else {
                 let (resolved, task) = self
                     .fetch_worker_script(&url)
@@ -496,6 +649,13 @@ impl Realm {
                 }
             }
             let permit = Permit;
+            let boot = Boot {
+                module,
+                credentials,
+                name,
+                policy: self.script_policy.clone(),
+                urls: Arc::clone(&self.workers.urls),
+            };
             let preferences = self.web_preferences.clone();
             let user_agent = self.web_user_agent.clone();
             let mailbox = Arc::new(std::sync::Mutex::new(windows::Mailbox::default()));
@@ -511,6 +671,7 @@ impl Realm {
                     run_worker(
                         agent,
                         source,
+                        boot,
                         commands,
                         messages,
                         &worker_stop,
@@ -615,7 +776,7 @@ impl Realm {
                 let ObjectKind::Blob(blob) = &self.objects[id.0].kind else {
                     return Err(Error::new(ErrorKind::Type, "Blob required").into());
                 };
-                if self.workers.urls.len() >= 256 {
+                if self.workers.urls.lock().unwrap().len() >= 256 {
                     return Err(Error::new(ErrorKind::Range, "Too many object URLs").into());
                 }
                 let origin = self.dom.as_ref().map_or_else(
@@ -626,12 +787,14 @@ impl Realm {
                 let url = format!("blob:{origin}/{serial}");
                 self.workers
                     .urls
+                    .lock()
+                    .unwrap()
                     .insert(url.clone(), (blob.bytes.clone(), blob.mime.clone()));
                 return Ok(Value::String(url.as_str().into()));
             }
             Method::RevokeUrl => {
                 let url = self.as_string(arg(0))?.to_string_lossy();
-                self.workers.urls.remove(&url);
+                self.workers.urls.lock().unwrap().remove(&url);
                 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
                 self.revoke_mse(&url);
             }
@@ -944,7 +1107,7 @@ impl Realm {
     }
 }
 
-fn javascript_mime(value: &str) -> bool {
+pub(super) fn javascript_mime(value: &str) -> bool {
     matches!(
         value.split(';').next().unwrap_or("").trim(),
         "text/javascript"
@@ -958,6 +1121,7 @@ fn javascript_mime(value: &str) -> bool {
 fn run_worker(
     agent: super::binary::atomics::Agent,
     source: Source,
+    boot: Boot,
     commands: Receiver<WorkerMessage>,
     messages: SyncSender<Event>,
     stop: &AtomicBool,
@@ -970,6 +1134,7 @@ fn run_worker(
     if std::env::var_os("KAZE_TRACE").is_some() {
         eprintln!("KAZE_WORKER start network={}", transport.is_some());
     }
+    let mut policy = boot.policy;
     let source = match source {
         Source::Blob(bytes) => bytes,
         Source::Request(task) => loop {
@@ -989,6 +1154,9 @@ fn run_worker(
                             .as_ref()
                             .is_some_and(|body| body.len() <= MAX_BYTES) =>
                 {
+                    // A worker from the network has its own policy. Only
+                    // local schemes inherit the one of their creator.
+                    policy = ScriptPolicy::from_headers(&response.headers);
                     break Arc::from(response.body.unwrap());
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1003,12 +1171,18 @@ fn run_worker(
         },
     };
     let limits = super::Limits {
-        steps: 8_000_000,
-        allocations: 1_000_000,
-        wall_clock: Some(Duration::from_secs(10)),
+        // Workers run the same applications as pages, so time interrupts them
+        // and one job may create as many objects. They do not block input, and
+        // terminating the worker interrupts a job long before this deadline.
+        steps: usize::MAX,
+        allocations: super::Limits::for_browsing().allocations,
+        buffer_limit: Some(1_000_000),
+        wall_clock: Some(Duration::from_secs(60)),
         ..super::Limits::default()
     };
     let mut realm = Realm::new_with_agent(limits, agent);
+    realm.script_policy = policy;
+    realm.workers.urls = boot.urls;
     realm.windows.own = mailbox;
     if let Ok(mut own) = realm.windows.own.lock() {
         own.active = true;
@@ -1056,9 +1230,21 @@ fn run_worker(
             let _ = realm.set_property(prototype, name.into(), Value::Object(function));
         }
     }
+    let _ = realm.set_property(
+        ObjectId::GLOBAL,
+        "name".into(),
+        Value::String(boot.name.as_str().into()),
+    );
     realm.install_indexed_db(transport.as_ref().map(FetchContext::indexed_storage));
+    let mut loader = None;
     if let Some(context) = transport {
         let base = context.document_url().clone();
+        loader = Some(WorkerModules {
+            context: context.fork(),
+            credentials: boot.credentials,
+            stop,
+        });
+        realm.set_module_referrer(base.clone());
         realm.install_fetch(context);
         if let Err(error) = realm.evaluate_builtin(&crate::js::runtime::scripts::WORKER_XHR) {
             // A worker without a working XHR cannot fetch challenge payloads;
@@ -1073,7 +1259,20 @@ fn run_worker(
             return;
         }
     }
-    if let Err(error) = realm.evaluate(&String::from_utf8_lossy(&source)) {
+    let source = String::from_utf8_lossy(&source);
+    let result = match &mut loader {
+        Some(loader) if boot.module => {
+            let base = loader.context.document_url().clone();
+            let source = source.trim_start_matches('\u{feff}');
+            realm.run_module_script(base, None, Some(source), None, loader)
+        }
+        None if boot.module => Err(Error::new(
+            ErrorKind::Type,
+            "module workers need a document loader",
+        )),
+        _ => realm.evaluate(&source),
+    };
+    if let Err(error) = result {
         if std::env::var_os("KAZE_TRACE").is_some() {
             eprintln!("KAZE_WORKER script error: {}", error.message);
         }
@@ -1083,13 +1282,16 @@ fn run_worker(
     if std::env::var_os("KAZE_TRACE").is_some() {
         eprintln!("KAZE_WORKER script evaluated");
     }
+    let mut trim_at = None;
     while !realm.workers.closed && !stop.load(Ordering::Acquire) {
+        let mut worked = false;
         let delay = realm
             .next_timer_delay()
             .unwrap_or(Duration::from_millis(25))
             .min(Duration::from_millis(25));
         match commands.recv_timeout(delay) {
             Ok(message) => {
+                worked = true;
                 realm.reset_budget();
                 let result = (|| {
                     let source = realm.workers.parent_mailbox.clone().unwrap_or_default();
@@ -1128,14 +1330,37 @@ fn run_worker(
             if !realm.poll_timer() {
                 break;
             }
+            worked = true;
         }
-        while realm.poll_worker_port() {}
+        while realm.poll_worker_port() {
+            worked = true;
+        }
         if realm.poll_atomic_waits() {
             let errors = realm.microtask_checkpoint();
             realm.workers.report_errors(errors);
         }
-        let (_, errors) = realm.poll_fetch();
+        let (fetched, errors) = realm.poll_fetch();
         realm.workers.report_errors(errors);
+        if let Some(loader) = &mut loader {
+            while !stop.load(Ordering::Acquire) && realm.run_pending_module_import(loader) {
+                worked = true;
+            }
+        }
+        if worked || fetched {
+            // A finished computation can leave a much larger arena than the
+            // worker needs while it waits for its next message.
+            trim_at = realm
+                .has_sparse_heap()
+                .then(|| std::time::Instant::now() + Duration::from_secs(1));
+        } else if trim_at.is_some_and(|at| at <= std::time::Instant::now()) {
+            trim_at = None;
+            realm.trim_idle_heap();
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            // SAFETY: glibc's thread-safe trim only releases unused allocator pages.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        }
     }
 }
 
@@ -1195,5 +1420,54 @@ impl Realm {
         let errors = self.microtask_checkpoint();
         self.workers.report_errors(errors);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminating_a_worker_interrupts_its_running_job() {
+        for source in [
+            "for (;;) {}",
+            "let n = 0; for (;;) { n = (n + 3) % 1000; }",
+            "for (;;) { try { for (;;) ({}); } catch {} finally { continue; } }",
+        ] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let limits = crate::js::Limits {
+                steps: usize::MAX,
+                wall_clock: Some(Duration::from_secs(60)),
+                ..Default::default()
+            };
+            let agent = super::super::binary::atomics::Agent::standalone().worker(stop.clone());
+            let mut realm = Realm::new_with_agent(limits, agent);
+            let started = std::time::Instant::now();
+            let timer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(50));
+                stop.store(true, Ordering::Release);
+            });
+            let error = realm.evaluate(source).unwrap_err();
+            timer.join().unwrap();
+            assert_eq!(error.message, "worker terminated", "{source}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{source}");
+        }
+    }
+
+    #[test]
+    fn worker_jobs_are_not_limited_to_the_page_callback_time() {
+        let limits = crate::js::Limits {
+            wall_clock: Some(Duration::from_secs(60)),
+            ..Default::default()
+        };
+        let mut realm = Realm::new(limits);
+        let long = std::time::Instant::now() + Duration::from_secs(30);
+        realm.reset_budget();
+        realm.cap_task_budget();
+        assert!(realm.deadline.unwrap() < long);
+        realm.workers.parent = Some(mpsc::sync_channel(1).0);
+        realm.reset_budget();
+        realm.cap_task_budget();
+        assert!(realm.deadline.unwrap() > long);
     }
 }

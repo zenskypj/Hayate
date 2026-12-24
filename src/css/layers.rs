@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use super::{Component, Token};
 
@@ -85,7 +85,7 @@ impl Layer {
             normal,
             important,
             next_child: 0,
-            named: HashMap::new(),
+            named: HashMap::default(),
         }
     }
 }

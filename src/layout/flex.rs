@@ -33,10 +33,27 @@ struct Placed {
     cross: f64,
 }
 
+impl Placed {
+    /// Distance from the cross-start margin edge to the first baseline. A
+    /// box without text is aligned by its bottom border edge.
+    fn baseline(&self, margin: f64) -> f64 {
+        let text = match (&self.element, &self.text) {
+            (Some(element), _) => inline::first_baseline(&element.fragment),
+            (_, Some(text)) => text.fragments.iter().find_map(|fragment| {
+                inline::first_baseline(fragment).map(|baseline| fragment.rect.y + baseline)
+            }),
+            _ => None,
+        };
+        margin + text.unwrap_or(self.cross)
+    }
+}
+
 struct Line {
     start: usize,
     end: usize,
     cross: f64,
+    /// Largest distance from the cross-start edge to an aligned baseline.
+    baseline: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -256,13 +273,20 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height: 0.0,
             };
         }
-        let main = definite_main.unwrap_or_else(|| {
-            items
-                .iter()
-                .map(|item| item.hypothetical + axis.main_margins(item))
-                .sum::<f64>()
-                + gap_count(items.len()) * gap
-        });
+        // The content decides an indefinite main size, within the limits of
+        // the container. Its items flex when a limit applies.
+        let (mut main, limited) = definite_main.map_or_else(
+            || {
+                let content = items
+                    .iter()
+                    .map(|item| item.hypothetical + axis.main_margins(item))
+                    .sum::<f64>()
+                    + gap_count(items.len()) * gap;
+                let main = content.clamp(height_limits.0, height_limits.1);
+                (main, (main - content).abs() > super::LAYOUT_EPSILON)
+            },
+            |main| (main, false),
+        );
         // The caller is measuring just the border-box height. In a column
         // the main size is known before placement. Horizontal overflow can
         // add a scrollbar, in which case the actual fragments are required.
@@ -282,12 +306,28 @@ impl<M: TextMeasurer> Engine<'_, M> {
             main,
             gap,
             axis,
-            style.flex_wrap != FlexWrap::NoWrap && definite_main.is_some(),
+            style.flex_wrap != FlexWrap::NoWrap && (definite_main.is_some() || limited),
         );
+        if limited && lines.len() > 1 {
+            // Wrapped lines need only the length of the longest one.
+            let longest = lines
+                .iter()
+                .map(|line| {
+                    let group = &items[line.start..line.end];
+                    group
+                        .iter()
+                        .map(|item| item.hypothetical + axis.main_margins(item))
+                        .sum::<f64>()
+                        + gap_count(group.len()) * gap
+                })
+                .fold(0.0, f64::max);
+            main = longest.clamp(height_limits.0, height_limits.1);
+        }
         let mut placed = Vec::with_capacity(items.len());
         for line in &mut lines {
+            let mut below = 0.0_f64;
             let group = &mut items[line.start..line.end];
-            if definite_main.is_some() {
+            if definite_main.is_some() || limited {
                 distribute(group, axis, main, gap);
             } else {
                 for item in group.iter_mut() {
@@ -312,12 +352,25 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     None
                 };
                 let previous = self.measuring_height;
-                if probing && let Subject::Element(child) = item.subject {
+                let aligned = axis.row
+                    && align == Alignment::Baseline
+                    && item.edges.margin[0].is_some()
+                    && item.edges.margin[2].is_some();
+                if aligned {
+                    self.measuring_height = None;
+                } else if probing && let Subject::Element(child) = item.subject {
                     self.measuring_height = Some(child);
                 }
                 let placement = self.layout_flex_subject(item, axis, space, force_cross, depth);
                 self.measuring_height = previous;
-                line.cross = line.cross.max(placement.cross + axis.cross_margins(item));
+                let outer = placement.cross + axis.cross_margins(item);
+                line.cross = line.cross.max(outer);
+                if aligned {
+                    let baseline = placement.baseline(item.edges.margin(0));
+                    line.baseline = line.baseline.max(baseline);
+                    below = below.max(outer - baseline);
+                    line.cross = line.cross.max(line.baseline + below);
+                }
                 placed.push(placement);
             }
         }
@@ -470,6 +523,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         cross_free = 0.0;
                     }
                     cross_offset += match align {
+                        Alignment::Baseline if axis.row => {
+                            line.baseline - placement.baseline(item.edges.margin(0))
+                        }
                         Alignment::Center => cross_free / 2.0,
                         Alignment::End | Alignment::FlexEnd => {
                             if wrap_reverse {
@@ -775,6 +831,7 @@ fn make_lines(items: &[Item], available: f64, gap: f64, axis: Axis, wrap: bool) 
                 start,
                 end: index,
                 cross: 0.0,
+                baseline: 0.0,
             });
             start = index;
             occupied = size;
@@ -786,6 +843,7 @@ fn make_lines(items: &[Item], available: f64, gap: f64, axis: Axis, wrap: bool) 
         start,
         end: items.len(),
         cross: 0.0,
+        baseline: 0.0,
     });
     lines
 }

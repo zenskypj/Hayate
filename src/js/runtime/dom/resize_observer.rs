@@ -1,4 +1,4 @@
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use super::geometry::BoxGeometry;
 
@@ -149,7 +149,7 @@ impl Realm {
             })?;
         let id = self.object(ObjectKind::ResizeObserver(Box::new(Observer {
             callback,
-            observations: IndexMap::new(),
+            observations: IndexMap::default(),
         })))?;
         self.objects[id.0].prototype = Some(prototype);
         Ok(Value::Object(id))

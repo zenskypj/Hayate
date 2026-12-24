@@ -1,7 +1,5 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use crate::hash::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::browser::permissions::{
     Decision, Kind, Operation, Position, Request, Result as Outcome, secure_origin,

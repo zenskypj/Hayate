@@ -5,7 +5,7 @@ use super::{
     Component, Declaration, STYLE_NAMES, Token, Tokenizer, computed::supports_declaration,
     serialize_components, syntax,
 };
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 pub(super) fn flex_alias(name: &str) -> &str {
     match name.strip_prefix("-webkit-") {
@@ -466,7 +466,7 @@ pub(crate) fn parse_in(text: &str, quirks: bool) -> Vec<Declaration> {
 
 pub(crate) fn parse_components(input: &[Component], quirks: bool) -> Vec<Declaration> {
     let mut result: Vec<Option<Declaration>> = Vec::new();
-    let mut positions = HashMap::<String, usize>::new();
+    let mut positions = HashMap::<String, usize>::default();
     for mut decl in super::quirks::declarations(input, quirks) {
         decl.name = property(&decl.name);
         if !known(&decl.name) || !supports_declaration(&decl.name, &decl.value) {
@@ -837,7 +837,7 @@ fn zero_length(name: &str) -> bool {
 
 pub(crate) fn serialize(declarations: &[Declaration]) -> String {
     let mut output = String::new();
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     for (index, item) in declarations.iter().enumerate() {
         if used.contains(&item.name.as_str()) {
             continue;

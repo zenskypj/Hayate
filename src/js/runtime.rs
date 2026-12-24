@@ -75,16 +75,14 @@ mod websocket;
 pub(crate) mod windows;
 mod worker;
 
+use crate::hash::IndexMap;
 use crate::html::NodeId;
 pub use dom::ScriptPage;
 pub(crate) use dom::{EnterKey, KeyboardInput, ParserResources, PointerClick};
-use indexmap::IndexMap;
 pub(crate) use timers::NavigationTiming;
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::{
     BigInt, Error, ErrorKind, JsString, Value,
@@ -206,6 +204,7 @@ struct Closure {
 enum Native {
     Dom(dom::DomMethod),
     NodeFirstChild,
+    Platform(&'static str, &'static str, Option<bool>),
     TreeProperty(&'static str, bool),
     Reflected(&'static dom::reflection::Field, bool),
     Hyperlink(&'static str, bool),
@@ -302,6 +301,7 @@ enum Native {
     ModuleComplete(usize, bool),
     AbstractModuleSource,
     ModuleSourceTag,
+    ModuleMetaResolve(ScopeId),
     History(history::Method),
     IntlLocale(intl::Method),
     IntlFormat(intl::FormatMethod),
@@ -452,6 +452,7 @@ enum ObjectKind {
     Error(JsString),
     Promise(promises::State),
     Resumable(Box<resumable::State>),
+    Codec(Box<streams::Codec>),
     Stream(Box<streams::Stream>),
     StreamReader(streams::Reader),
     StreamController(ObjectId),
@@ -617,6 +618,8 @@ pub struct Realm {
     dom: Option<dom::DomState>,
     steps: usize,
     charge_ticks: u32,
+    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64", not(miri)))]
+    numeric_kernel: Option<bytecode::Kernel>,
     canvas_gradient: Option<ObjectId>,
     webgl: Option<webgl::Prototypes>,
     #[cfg(any(target_os = "linux", windows))]
@@ -636,7 +639,7 @@ pub struct Realm {
     call_depth: usize,
     stack: Vec<(Option<String>, usize)>,
     /// `KAZE_PROFILE=1` sampling histogram: (function, offset) -> samples.
-    profile: Option<std::collections::HashMap<(String, usize), u32>>,
+    profile: Option<crate::hash::HashMap<(String, usize), u32>>,
     last_sample: Option<std::time::Instant>,
     frames: Vec<ObjectId>,
     script_policy: crate::browser::script_policy::ScriptPolicy,
@@ -662,6 +665,10 @@ pub struct Realm {
     /// `KAZE_GC_TRIGGER` test hook: forces a collection at this allocation
     /// count even when the limit is far away.
     gc_trigger: Option<usize>,
+    /// Objects and scopes left by the last collection.
+    gc_survivors: usize,
+    /// `allocations` when the last collection finished.
+    collected_allocations: usize,
     /// Heap cost of the installed standard library, excluded from limits.
     gc_baseline: usize,
     output: Vec<String>,
@@ -703,9 +710,9 @@ pub struct Realm {
     extension: Option<(JsString, JsString)>,
     extension_storage: Option<crate::extensions::storage::Local>,
     extension_events:
-        std::collections::HashMap<extensions_api::EventKind, Vec<extensions_api::Listener>>,
+        crate::hash::HashMap<extensions_api::EventKind, Vec<extensions_api::Listener>>,
     extension_messages: Option<std::sync::Arc<str>>,
-    extension_action: std::collections::HashMap<String, String>,
+    extension_action: crate::hash::HashMap<String, String>,
 }
 
 impl Default for Realm {
@@ -738,6 +745,8 @@ impl Realm {
             dom: None,
             steps: limits.steps,
             charge_ticks: 0,
+            #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64", not(miri)))]
+            numeric_kernel: None,
             canvas_gradient: None,
             webgl: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -756,10 +765,10 @@ impl Realm {
             allocations: 0,
             installing: true,
             allocation_profile: std::env::var_os("KAZE_PROFILE_ALLOCATIONS")
-                .map(|_| HashMap::new()),
+                .map(|_| HashMap::default()),
             call_depth: 0,
             stack: Vec::new(),
-            profile: std::env::var_os("KAZE_PROFILE").map(|_| std::collections::HashMap::new()),
+            profile: std::env::var_os("KAZE_PROFILE").map(|_| crate::hash::HashMap::default()),
             last_sample: None,
             frames: Vec::new(),
             script_policy: Default::default(),
@@ -769,7 +778,7 @@ impl Realm {
             scopes: vec![Scope {
                 outer: None,
                 variable_scope: 0,
-                bindings: IndexMap::new(),
+                bindings: IndexMap::default(),
                 this: Some(Value::Object(ObjectId::GLOBAL)),
                 new_target: Some(Value::Undefined),
                 method: None,
@@ -779,23 +788,27 @@ impl Realm {
             free_scopes: Vec::new(),
             call_scopes: Vec::new(),
             scope_frame_depth: 0,
-            classes: HashMap::new(),
+            classes: HashMap::default(),
             private_elements: classes::PrivateElements::default(),
-            method_homes: HashMap::new(),
+            method_homes: HashMap::default(),
             objects: vec![Object::new(ObjectKind::Global)],
             free_objects: Vec::new(),
             gc_roots: Vec::new(),
             weak_refs: weak_refs::State::default(),
             object_serial: 0,
-            next_gc: (limits.allocations / 8).clamp(256, 32_768),
+            // Limit transient objects retained across short jobs before the
+            // first sweep. Later thresholds adapt to the measured live heap.
+            next_gc: (limits.allocations / 8).clamp(256, 8_192),
+            gc_survivors: 0,
+            collected_allocations: 0,
             gc_trigger: std::env::var("KAZE_GC_TRIGGER")
                 .ok()
                 .and_then(|v| v.parse().ok()),
             gc_baseline: 0,
             output: Vec::new(),
             symbols: symbols::Registry::default(),
-            message_ports: HashMap::new(),
-            message_endpoints: HashMap::new(),
+            message_ports: HashMap::default(),
+            message_endpoints: HashMap::default(),
             screen_orientation: None,
             clipboard_item_prototype: None,
             path2d_prototype: None,
@@ -804,7 +817,7 @@ impl Realm {
             websocket_prototype: None,
             websocket_tasks: Vec::new(),
             xml_serializer_prototype: None,
-            joining_arrays: HashSet::new(),
+            joining_arrays: HashSet::default(),
             site_permissions: site_permissions::State::default(),
             media_capture: media_capture::State::default(),
             #[cfg(any(target_os = "linux", windows))]
@@ -1320,31 +1333,38 @@ impl Realm {
     }
 
     fn evaluate_with_budget(&mut self, source: &str) -> Result<Value, Error> {
-        let result = self.evaluate_parsed(source, || parser::parse(source));
+        let result = self.evaluate_parsed(source, || parser::parse_once(source));
         self.complete_evaluation(result)
     }
 
-    fn evaluate_parsed(
+    fn evaluate_parsed<S: AsRef<[Stmt]>>(
         &mut self,
         source: &str,
-        parse: impl FnOnce() -> scripts::Parsed,
+        parse: impl FnOnce() -> Result<S, Error>,
     ) -> Result<Value, Error> {
         self.execute_parsed(source, parse)
             .map_err(|fault| self.public_error(fault))
     }
 
-    fn execute_parsed(
+    fn execute_parsed<S: AsRef<[Stmt]>>(
         &mut self,
         source: &str,
-        parse: impl FnOnce() -> scripts::Parsed,
+        parse: impl FnOnce() -> Result<S, Error>,
     ) -> RuntimeResult<Value> {
         if source.len() > self.limits.source_bytes {
             return Err(Error::new(ErrorKind::Limit, "source exceeds the byte limit").into());
         }
         let statements = parse()?;
         self.schedule_mutation_observers()?;
-        self.instantiate(self.intrinsics.scope, &statements, true)?;
-        match self.execute_list(self.intrinsics.scope, &statements)? {
+        let statements = statements.as_ref();
+        // Expression statements cannot introduce declarations in this scope.
+        if !statements
+            .iter()
+            .all(|stmt| matches!(stmt, Stmt::Expression(_)))
+        {
+            self.instantiate(self.intrinsics.scope, statements, true)?;
+        }
+        match self.execute_list(self.intrinsics.scope, statements)? {
             Completion::Normal(value) => Ok(value.unwrap_or(Value::Undefined)),
             _ => unreachable!("non-locally completed top-level statement"),
         }
@@ -1421,7 +1441,7 @@ impl Realm {
     }
 
     pub fn describe(&self, value: &Value) -> String {
-        self.primitive(value.clone(), &mut HashSet::new(), 0)
+        self.primitive(value.clone(), &mut HashSet::default(), 0)
             .map(|value| self.primitive_string(value).to_string_lossy())
             .unwrap_or_else(|_| "[object]".to_string())
     }
@@ -1431,6 +1451,10 @@ impl Realm {
     /// otherwise a slow page load leaves the deadline in the past and every
     /// later script fails before it runs.
     pub(super) fn reset_budget(&mut self) {
+        #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64", not(miri)))]
+        {
+            self.numeric_kernel = None;
+        }
         super::input::end_job();
         // Animated styles are stable within one task, but a new task must
         // resample both the animation and any animated container sizes.
@@ -1439,6 +1463,7 @@ impl Realm {
         {
             dom.style_snapshot.get_mut().take();
             dom.query_containers.get_mut().take();
+            dom.forget_moving_geometry();
         }
         self.callback_clock = None;
         self.steps = self.limits.steps;
@@ -1468,7 +1493,8 @@ impl Realm {
     /// full budget, but a runaway callback must not freeze input for that
     /// long.
     pub(super) fn cap_task_budget(&mut self) {
-        if self.extension.is_some() {
+        // Worker jobs run beside the page and cannot hold up its input.
+        if self.extension.is_some() || self.workers.inside_worker() {
             return;
         }
         if let Some(deadline) = self.deadline.as_mut() {
@@ -1493,6 +1519,31 @@ impl Realm {
             return Err(Error::new(ErrorKind::Limit, "execution step limit exceeded").into());
         };
         self.steps = remaining;
+        Ok(())
+    }
+
+    /// Charge a side-effect-free sequence of unit-cost instructions.
+    /// Keep the same poll points and first failing instruction as charge(1).
+    #[inline]
+    fn charge_instructions(&mut self, mut count: u32) -> RuntimeResult<()> {
+        let period = if self.profile.is_some() { 128 } else { 4096 };
+        while count != 0 {
+            // Advance to just before the next observable poll. Keep the
+            // actual poll and first failing instruction on the normal path.
+            let safe = if self.profile.is_none() && self.deadline.is_none() {
+                count
+            } else {
+                count.min(period - 1 - self.charge_ticks % period)
+            };
+            let batch = self.steps.min(safe as usize) as u32;
+            self.charge_ticks = self.charge_ticks.wrapping_add(batch);
+            self.steps -= batch as usize;
+            count -= batch;
+            if count != 0 {
+                self.charge(1)?;
+                count -= 1;
+            }
+        }
         Ok(())
     }
 
@@ -1526,6 +1577,10 @@ impl Realm {
         let Some(deadline) = self.deadline else {
             return Ok(());
         };
+        if self.agent.stopped() {
+            self.steps = 0;
+            return Err(Error::new(ErrorKind::Limit, "worker terminated").into());
+        }
         let now = std::time::Instant::now();
         if super::input::interrupt(now) {
             self.steps = 0;
@@ -1538,6 +1593,10 @@ impl Realm {
                 && let Some(until) = clock.resume_until(deadline, now)
             {
                 self.deadline = Some(until);
+                return Ok(());
+            }
+            if super::input::stoppable(now) {
+                self.deadline = Some(now + std::time::Duration::from_secs(1));
                 return Ok(());
             }
             self.steps = 0;
@@ -1602,7 +1661,7 @@ impl Realm {
         let mut entry = Scope {
             outer: Some(outer),
             variable_scope,
-            bindings: IndexMap::new(),
+            bindings: IndexMap::default(),
             this: function_this,
             new_target: None,
             method: None,
@@ -1741,7 +1800,7 @@ impl Realm {
         variable: Option<ScopeId>,
         statements: &[Stmt],
     ) -> RuntimeResult<()> {
-        let mut lexical = HashSet::new();
+        let mut lexical = HashSet::default();
         let mut declared_variables = Vec::new();
         parser::collect_var_names(statements, &mut declared_variables);
         if variable.is_none() {
@@ -2236,7 +2295,7 @@ impl Realm {
             if let Some(update) = update {
                 self.eval(scope, update)?;
             }
-            self.collect_at_back_edge(&mut boundary, scope, &last);
+            self.collect_at_back_edge(&mut boundary, scope, std::slice::from_ref(&last));
         }
         Ok(Completion::Normal(Some(last)))
     }
@@ -2892,6 +2951,30 @@ impl Realm {
         true
     }
 
+    /// Reads of lexical bindings need no reference object. Stop before a
+    /// dynamic lookup, module aliases or an uninitialized binding and let the
+    /// full evaluator handle those cases.
+    fn lexical_value(&self, mut scope: ScopeId, name: &str) -> Option<&Value> {
+        loop {
+            let env = &self.scopes[scope];
+            if env.object.is_some() || self.has_module_aliases(scope) {
+                return None;
+            }
+            let binding = if env.bindings.len() <= 4 {
+                env.bindings
+                    .iter()
+                    .find(|(key, _)| key.as_str() == name)
+                    .map(|(_, value)| value)
+            } else {
+                env.bindings.get(name)
+            };
+            if let Some(binding) = binding {
+                return binding.value.as_ref();
+            }
+            scope = env.outer?;
+        }
+    }
+
     fn eval(&mut self, scope: ScopeId, expr: &Expr) -> RuntimeResult<Value> {
         if self.expression_depth >= 32768 {
             return Err(Error::new(ErrorKind::Limit, "expression depth limit exceeded").into());
@@ -2905,31 +2988,8 @@ impl Realm {
             Expr::Boolean(b) => return Ok(Value::Boolean(*b)),
             Expr::Null => return Ok(Value::Null),
             Expr::Name(name) => {
-                // Reads of lexical bindings need no reference object. Stop
-                // before dynamic lookup, module aliases or an uninitialized
-                // binding and let the full evaluator handle those cases.
-                let mut current = scope;
-                loop {
-                    let env = &self.scopes[current];
-                    if env.object.is_some() || self.has_module_aliases(current) {
-                        break;
-                    }
-                    let binding = if env.bindings.len() <= 4 {
-                        env.bindings
-                            .iter()
-                            .find(|(key, _)| key.as_str() == name)
-                            .map(|(_, value)| value)
-                    } else {
-                        env.bindings.get(name)
-                    };
-                    if let Some(binding) = binding {
-                        if let Some(value) = &binding.value {
-                            return Ok(value.clone());
-                        }
-                        break;
-                    }
-                    let Some(outer) = env.outer else { break };
-                    current = outer;
+                if let Some(value) = self.lexical_value(scope, name) {
+                    return Ok(value.clone());
                 }
             }
             _ => {}
@@ -2982,26 +3042,12 @@ impl Realm {
             Expr::Spread(_) => unreachable!("spread is evaluated inside a list"),
             Expr::Array(values) => self.eval_array_literal(scope, values),
             Expr::Object(entries) => self.eval_object_literal(scope, entries),
-            Expr::Function(function) => {
-                let captured = if function.name.is_some() {
-                    self.scope(scope, None)?
-                } else {
-                    scope
-                };
-                let value = self.function_object(Closure {
-                    function: Arc::clone(function),
-                    scope: captured,
-                })?;
-                if let Some(name) = &function.name {
-                    self.bind(captured, name, BindingKind::Const, Some(value.clone()))?;
-                }
-                Ok(value)
-            }
-            Expr::Call(callee, arguments, offset) => {
+            Expr::Function(function) => self.function_expression(scope, function),
+            Expr::Call(callee, arguments, site) => {
                 let operand = self.operand(scope, callee)?;
                 let function = operand.value(self)?;
                 let arguments = self.arguments(scope, arguments)?;
-                self.call_expression(scope, operand, function, arguments, *offset)
+                self.call_expression(scope, operand, function, arguments, *site)
             }
             Expr::OptionalChain(base, parts) => self.chain(scope, base, parts)?.value(self),
             Expr::Construct(constructor, arguments, offset) => {
@@ -3114,6 +3160,26 @@ impl Realm {
         }
     }
 
+    fn function_expression(
+        &mut self,
+        scope: ScopeId,
+        function: &Arc<Function>,
+    ) -> RuntimeResult<Value> {
+        let captured = if function.name.is_some() {
+            self.scope(scope, None)?
+        } else {
+            scope
+        };
+        let value = self.function_object(Closure {
+            function: Arc::clone(function),
+            scope: captured,
+        })?;
+        if let Some(name) = &function.name {
+            self.bind(captured, name, BindingKind::Const, Some(value.clone()))?;
+        }
+        Ok(value)
+    }
+
     fn eval_array_literal(
         &mut self,
         scope: ScopeId,
@@ -3165,7 +3231,7 @@ impl Realm {
         for (key, property) in entries {
             let key = self.eval(scope, key)?;
             if matches!(property, Property::Spread) {
-                self.copy_data_properties(object, key, &HashSet::new())?;
+                self.copy_data_properties(object, key, &HashSet::default())?;
                 continue;
             }
             let key = if matches!(property, Property::Proto(_)) {
@@ -3255,32 +3321,34 @@ impl Realm {
         Ok(())
     }
 
-    fn unary(&mut self, scope: ScopeId, op: &str, expr: &Expr) -> RuntimeResult<Value> {
-        if matches!(op, "delete" | "delete.strict") {
-            let result = match self.operand(scope, expr)? {
-                Operand::Reference(Reference::Super(..)) => {
-                    return Err(
-                        Error::new(ErrorKind::Reference, "cannot delete a super property").into(),
-                    );
-                }
-                Operand::Reference(Reference::Property(Value::Object(id), name))
-                    if self.is_proxy(id)
-                        || matches!(
-                            self.objects[id.0].kind,
-                            ObjectKind::ModuleNamespace { .. }
-                        ) =>
-                {
-                    self.internal_delete(id, &name)?
-                }
-                Operand::Reference(reference) => self.delete(reference),
-                Operand::Value(_) => true,
-            };
-            if !result && op == "delete.strict" {
+    fn delete_operand(&mut self, operand: Operand, strict: bool) -> RuntimeResult<Value> {
+        let result = match operand {
+            Operand::Reference(Reference::Super(..)) => {
                 return Err(
-                    Error::new(ErrorKind::Type, "cannot delete non-configurable property").into(),
+                    Error::new(ErrorKind::Reference, "cannot delete a super property").into(),
                 );
             }
-            return Ok(Value::Boolean(result));
+            Operand::Reference(Reference::Property(Value::Object(id), name))
+                if self.is_proxy(id)
+                    || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. }) =>
+            {
+                self.internal_delete(id, &name)?
+            }
+            Operand::Reference(reference) => self.delete(reference),
+            Operand::Value(_) => true,
+        };
+        if !result && strict {
+            return Err(
+                Error::new(ErrorKind::Type, "cannot delete non-configurable property").into(),
+            );
+        }
+        Ok(Value::Boolean(result))
+    }
+
+    fn unary(&mut self, scope: ScopeId, op: &str, expr: &Expr) -> RuntimeResult<Value> {
+        if matches!(op, "delete" | "delete.strict") {
+            let operand = self.operand(scope, expr)?;
+            return self.delete_operand(operand, op == "delete.strict");
         }
         let value = if op == "typeof" && referencable(expr) {
             let reference = self.reference(scope, expr)?;
@@ -3706,10 +3774,10 @@ impl Realm {
         operand: Operand,
         function: Value,
         arguments: Vec<Value>,
-        offset: usize,
+        site: parser::CallSite,
     ) -> RuntimeResult<Value> {
         self.check_callable_operand(&operand, &function)
-            .map_err(|fault| fault.at_call(offset))?;
+            .map_err(|fault| fault.at_call(site.offset))?;
         let direct_eval = match &operand {
             Operand::Reference(Reference::Binding(scope, index)) => self.scopes[*scope]
                 .bindings
@@ -3721,9 +3789,9 @@ impl Realm {
             function,
             operand.receiver(),
             arguments,
-            direct_eval.then_some(scope),
+            direct_eval.then_some((scope, site.strict)),
         )
-        .map_err(|fault| fault.at_call(offset))
+        .map_err(|fault| fault.at_call(site.offset))
     }
 
     fn check_callable_operand(&self, operand: &Operand, function: &Value) -> RuntimeResult<()> {
@@ -3835,7 +3903,7 @@ impl Realm {
         function: Value,
         receiver: Value,
         arguments: Vec<Value>,
-        direct_eval_scope: Option<ScopeId>,
+        direct_eval: Option<(ScopeId, bool)>,
     ) -> RuntimeResult<Value> {
         self.schedule_mutation_observers()?;
         let (function, receiver, arguments) =
@@ -3872,10 +3940,8 @@ impl Realm {
                 let function = *function;
                 self.call_depth += 1;
                 let result = if matches!(function, Native::Eval) {
-                    self.eval_source(
-                        direct_eval_scope.unwrap_or(self.intrinsics.scope),
-                        arguments,
-                    )
+                    let (caller, strict) = direct_eval.unwrap_or((self.intrinsics.scope, false));
+                    self.eval_source(caller, strict, arguments)
                 } else {
                     self.native(function, receiver, arguments)
                 };
@@ -3932,7 +3998,12 @@ impl Realm {
         }
     }
 
-    fn eval_source(&mut self, caller: ScopeId, arguments: Vec<Value>) -> RuntimeResult<Value> {
+    fn eval_source(
+        &mut self,
+        caller: ScopeId,
+        strict: bool,
+        arguments: Vec<Value>,
+    ) -> RuntimeResult<Value> {
         let input = arguments.into_iter().next().unwrap_or(Value::Undefined);
         let Value::String(source) = input else {
             return Ok(input);
@@ -3943,7 +4014,7 @@ impl Realm {
             return Err(Error::new(ErrorKind::Limit, "eval source exceeds the byte limit").into());
         }
         self.charge(1 + source.len() / 16)?;
-        let (statements, strict) = parser::parse_script(&source)?;
+        let (statements, strict) = parser::parse_eval(&source, strict)?;
         let scope = self.scope(caller, None)?;
         if strict {
             self.scopes[scope].variable_scope = scope;
@@ -4564,10 +4635,22 @@ impl Realm {
         } else {
             Some(Value::Object(self.to_object(receiver)?))
         };
-        if let Some(program) = &plan.program
-            && !method.is_some_and(|context| context.derived.is_some())
-        {
-            return self.execute_program(program, closure.scope, this, arguments, callee);
+        let (program, grown) = if method.is_some_and(|context| context.derived.is_some()) {
+            (None, false)
+        } else {
+            plan.program(function)
+        };
+        if grown {
+            self.function_plans.retain(function, plan.clone());
+        }
+        if let Some(program) = program {
+            let call = bytecode::Invocation {
+                callee,
+                receiver: this,
+                method,
+                new_target,
+            };
+            return self.execute_program(program, closure.scope, arguments, call);
         }
         let mut scope = self.scope(closure.scope, this)?;
         self.scopes[scope].variable_scope = scope;
@@ -4719,7 +4802,7 @@ impl Realm {
                     )
                     .into());
                 }
-                let mut excluded = HashSet::new();
+                let mut excluded = HashSet::default();
                 for (key, property) in properties {
                     let key = self.eval(scope, key)?;
                     let key = self.to_property_key(key)?;
@@ -4796,7 +4879,7 @@ impl Realm {
                     )
                     .into());
                 }
-                let mut excluded = HashSet::new();
+                let mut excluded = HashSet::default();
                 for (key, property) in properties {
                     match property {
                         Property::Data(target) => {
@@ -4899,9 +4982,7 @@ impl Realm {
             self.allocate()?;
             let object = &mut self.objects[array.0];
             object.charges += 1;
-            if index < PropertyKey::CACHED_INDEX_COUNT
-                && let own_properties::OwnProperties::Dense(items) = &mut object.properties
-            {
+            if let own_properties::OwnProperties::Dense(items) = &mut object.properties {
                 items.push(value);
             } else {
                 object.properties.insert(PropertyKey::index(index), value);
@@ -5007,6 +5088,7 @@ impl Realm {
                 "AbstractModuleSource cannot be constructed",
             )
             .into()),
+            Native::ModuleMetaResolve(scope) => self.module_meta_resolve(scope, first()),
             Native::ModuleSourceTag => Ok(
                 if matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::WasmModule(_)))
                 {
@@ -5039,6 +5121,9 @@ impl Realm {
             }
             Native::Reflected(field, write) => {
                 self.reflected_property(receiver, field, write.then(first))
+            }
+            Native::Platform(interface, name, write) => {
+                self.platform_call(interface, name, write, receiver, arguments)
             }
             Native::TreeProperty(name, write) => {
                 self.tree_property(receiver, name, write.then(first))
@@ -5331,7 +5416,7 @@ impl Realm {
                             | ObjectKind::Native(_)
                     )
                 {
-                    self.primitive(Value::Object(id), &mut HashSet::new(), 0)
+                    self.primitive(Value::Object(id), &mut HashSet::default(), 0)
                 } else if self.callable(&receiver) {
                     Ok(Value::String("function () { [native code] }".into()))
                 } else {
@@ -5511,4 +5596,8 @@ fn primitive_kind(value: &Value) -> Option<usize> {
         Value::BigInt(_) => Some(4),
         _ => None,
     }
+}
+
+pub(super) fn path_polygons(text: &str) -> Option<Vec<Vec<[f64; 2]>>> {
+    dom::path2d::parse_path_data(text).map(|parts| dom::canvas::flatten_path(&parts))
 }

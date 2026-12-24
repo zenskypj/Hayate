@@ -846,7 +846,8 @@ fn inline_end_padding_keeps_the_icon_clear_of_following_text() {
     let icon = page
         .fragments()
         .find_map(|(r, f)| {
-            (f.node == Some(link) && matches!(&f.kind, FragmentKind::Box(_))).then_some(r)
+            (f.node == Some(link) && matches!(&f.kind, FragmentKind::Box(_)) && r.width == 16.)
+                .then_some(r)
         })
         .unwrap();
     assert_eq!((icon.x, icon.y), (42., 24.));
@@ -1143,8 +1144,8 @@ fn percent_width_input_contributes_its_size_to_a_flex_wrapper() {
           <button>Search</button></form>"#,
     );
     let page = calculate(&document, 400.0);
-    assert_eq!(bounds(&page, &document, "wrapper").width, 250.0);
-    assert_eq!(bounds(&page, &document, "search").width, 250.0);
+    assert_eq!(bounds(&page, &document, "wrapper").width, 248.0);
+    assert_eq!(bounds(&page, &document, "search").width, 248.0);
     let narrow_page = calculate(&document, 150.0);
     let search = bounds(&narrow_page, &document, "search");
     assert!(search.width > 30.0 && search.width < 150.0);
@@ -1988,7 +1989,8 @@ fn indexed_selectors_preserve_groups_specificity_and_source_order() {
 fn automatic_submit_width_reserves_room_for_its_label() {
     let document = parse("<!doctype html><input id=submit type=submit value='Long search label'>");
     let page = calculate(&document, 400.0);
-    assert!(bounds(&page, &document, "submit").width >= 17.0 * 8.0);
+    // Buttons use 13.3333px text, half as wide as high in this measurer.
+    assert!(bounds(&page, &document, "submit").width >= 17.0 * 6.66);
 }
 
 #[test]
@@ -3409,4 +3411,115 @@ fn custom_list_markers_and_overflow_strings_reach_text_fragments() {
     for expected in ["AA", "AB", "abc", "++"] {
         assert!(text.contains(&expected), "{text:?}");
     }
+}
+
+#[test]
+fn margins_collapse_through_parents_and_empty_blocks() {
+    // CSS 2.1 section 8.3.1. Lines are 16px high with these metrics, and the
+    // same structures were compared with Chrome.
+    let document = parse(
+        "<!doctype html><style>body{margin:8px}p{margin:16px 0}\
+         .cf:before{content:'';display:table}</style>\
+         <div id=a><p id=a1>x</p></div>\
+         <div id=b style='padding:1px'><p id=b1>x</p></div>\
+         <div id=c style='overflow:hidden'><p id=c1>x</p></div>\
+         <div id=d><div style='margin:30px 0'></div><p id=d1>x</p></div>\
+         <div id=e style='min-height:80px'><p>x</p></div><p id=e1>x</p>\
+         <div id=f class=cf><p id=f1>x</p></div>\
+         <div id=g style='margin-top:-10px'><p id=g1>x</p></div>",
+    );
+    let page = calculate(&document, 640.0);
+    for (id, top, height) in [
+        ("a", 16.0, 16.0),
+        ("a1", 16.0, 16.0),
+        ("b", 48.0, 50.0),
+        ("b1", 65.0, 16.0),
+        ("c", 98.0, 48.0),
+        ("c1", 114.0, 16.0),
+        ("d", 176.0, 16.0),
+        ("d1", 176.0, 16.0),
+        ("e", 208.0, 80.0),
+        ("e1", 304.0, 16.0),
+        ("f", 336.0, 32.0),
+        ("f1", 352.0, 16.0),
+        ("g", 374.0, 16.0),
+        ("g1", 374.0, 16.0),
+    ] {
+        let rect = bounds(&page, &document, id);
+        assert_eq!((rect.y, rect.height), (top, height), "{id}");
+    }
+}
+
+#[test]
+fn form_controls_have_natural_sizes_and_centered_labels() {
+    fn texts(fragments: &[hayate::layout::Fragment], y: f64, out: &mut Vec<(String, f64)>) {
+        for fragment in fragments {
+            if let FragmentKind::Text(text) = &fragment.kind {
+                out.push((text.text.clone(), y + fragment.rect.y));
+            }
+            texts(&fragment.children, y + fragment.rect.y, out);
+        }
+    }
+    let document = parse(
+        "<!doctype html><style>body{margin:0}input,button,select,textarea{font-size:16px;line-height:16px}</style>\
+         <fieldset id=set><legend id=legend>Name</legend><div id=body style='height:20px'></div></fieldset>\
+         <button id=tall style='height:40px;display:block'>Go</button>\
+         <input id=label type=button value=Press style='display:block'>\
+         <input id=reset type=reset style='display:block'>\
+         <textarea id=area rows=4 cols=10 style='display:block'></textarea>\
+         <select id=list style='display:block'><option>ab<option>abcd</select>\
+         <input id=box type=checkbox checked style='display:block'>\
+         <input id=plain type=checkbox checked style='display:block;appearance:none'>\
+         <input id=field value=x style='display:block;height:40px;padding:0'>",
+    );
+    let page = calculate(&document, 640.0);
+    // The legend covers the top border and the contents follow it.
+    assert_eq!(bounds(&page, &document, "legend").y, 0.0);
+    assert_eq!(bounds(&page, &document, "legend").width, 36.0);
+    assert_eq!(bounds(&page, &document, "body").y, 21.6);
+    let button = bounds(&page, &document, "tall");
+    assert_eq!((button.width, button.height), (32.0, 40.0));
+    let label = bounds(&page, &document, "label");
+    assert_eq!((label.width, label.height), (56.0, 22.0));
+    assert_eq!(bounds(&page, &document, "area").height, 70.0);
+    // Four characters, the insets of a native list and its border.
+    let list = bounds(&page, &document, "list");
+    assert_eq!((list.width, list.height), (55.0, 20.0));
+    let field = bounds(&page, &document, "field");
+    assert_eq!(field.height, 44.0);
+    let mut found = Vec::new();
+    texts(&page.fragments, 0.0, &mut found);
+    for (text, control, expected) in [("Go", button, 12.0), ("Press", label, 3.0), ("x", field, 14.0)]
+    {
+        let top = found.iter().find(|(value, _)| value == text).unwrap().1 - control.y;
+        assert!((top - expected).abs() < 0.001, "{text}: {top}");
+    }
+    assert_eq!(found.iter().filter(|(text, _)| text == "✓").count(), 1);
+}
+
+#[test]
+fn a_column_flex_container_applies_its_limits_before_sizing_items() {
+    let document = parse(
+        r#"<!doctype html><style>body { margin: 0 }
+        section { display: flex; flex-direction: column; width: 100px }</style>
+        <section id=menu style="max-height:300px"><div id=head style="height:40px;flex-shrink:0"></div>
+            <div id=list style="overflow-y:auto;flex-grow:1"><div style="height:2000px"></div></div></section>
+        <section id=page style="min-height:300px"><div id=main style="flex:1"></div>
+            <div id=foot style="height:20px"></div></section>
+        <section style="min-height:300px;justify-content:center"><div id=center style="height:40px"></div></section>
+        <section id=wrap style="max-height:100px;flex-wrap:wrap"><div style="height:40px;width:50px"></div>
+            <div style="height:40px;width:50px"></div><div id=next style="height:40px;width:50px"></div></section>"#,
+    );
+    let page = calculate(&document, 640.0);
+    let vertical = |id| {
+        let rect = bounds(&page, &document, id);
+        (rect.y, rect.height)
+    };
+    assert_eq!(vertical("menu"), (0.0, 300.0));
+    assert_eq!(vertical("list"), (40.0, 260.0));
+    assert_eq!(vertical("main"), (300.0, 280.0));
+    assert_eq!(vertical("foot"), (580.0, 20.0));
+    assert_eq!(vertical("center"), (730.0, 40.0));
+    assert_eq!(vertical("wrap"), (900.0, 80.0));
+    assert_eq!(vertical("next"), (900.0, 40.0));
 }

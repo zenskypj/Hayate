@@ -778,6 +778,43 @@ fn eval_handles_direct_and_indirect_calls_without_leaking_lexical_bindings() {
 }
 
 #[test]
+fn direct_eval_inherits_strict_mode_from_the_calling_code() {
+    let result = Realm::default()
+        .evaluate(
+            r#"
+            const failure = run => { try { return String(run()); } catch (e) { return e.name; } };
+            const legacy = "var a = 0x1; a = 01; a";
+            function sloppy() { return eval(legacy); }
+            function strict() { "use strict"; return eval(legacy); }
+            function indirect() { "use strict"; return (0, eval)(legacy); }
+            function alias(eval) { return eval(legacy); }
+            function scoped() { "use strict"; eval("var inner = 1"); return typeof inner; }
+            function leaked() { eval("var inner = 1"); return typeof inner; }
+            function receiver() { "use strict"; return eval("(function () { return this; })()"); }
+            function nested() { "use strict"; return eval("eval('01')"); }
+            function* suspended() { "use strict"; return eval(yield); }
+            class Body { static run() { return (eval)(legacy); } }
+            const generator = suspended();
+            generator.next();
+            [failure(sloppy), failure(strict), failure(indirect), failure(() => alias(eval)),
+                scoped(), leaked(), receiver(), failure(nested),
+                failure(() => generator.next("01").value), failure(Body.run)].join()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        Value::String(
+            "1,SyntaxError,1,1,undefined,number,,SyntaxError,SyntaxError,SyntaxError".into()
+        )
+    );
+    let error = Realm::default()
+        .evaluate(r#""use strict"; eval("a = 0x1;a = 01;")"#)
+        .unwrap_err();
+    assert_eq!(error.kind, hayate::js::ErrorKind::Syntax);
+}
+
+#[test]
 fn legacy_regular_expression_classes_match_javascript_syntax() {
     let value = Realm::default()
         .evaluate(

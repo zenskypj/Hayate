@@ -137,6 +137,7 @@ impl Registration {
             result.computed(
                 value,
                 Units {
+                    zoom: 1.0,
                     length_percentage: true,
                     font: 16.,
                     root: 16.,
@@ -340,7 +341,7 @@ impl Alternative {
             }
             "<color>" => values::color(value, current).map(serialized::color),
             "<image>"
-                if values::linear_gradient(value, current).is_some()
+                if super::gradient::parse(value, current, units).is_some()
                     || matches!(value,Component::Function{name,arguments} if name.eq_ignore_ascii_case("light-dark") && arguments.iter().any(|a| matches!(a,Component::Token(Token::Comma)))) =>
             {
                 Some(as_text())
@@ -434,10 +435,8 @@ fn references<'a>(input: &'a [Component], out: &mut Vec<&'a str>) {
 }
 
 use super::CustomProperties;
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::rc::Rc;
 type Fallbacks<'a> = HashMap<&'a str, Option<Rc<Vec<Component>>>>;
 
 pub(super) fn resolve_one<'a>(
@@ -488,7 +487,7 @@ pub(super) fn resolve_one<'a>(
                 substituted = super::substitute(
                     &raw,
                     values,
-                    &mut HashSet::from([name.to_owned()]),
+                    &mut HashSet::from_iter([name.to_owned()]),
                     &mut 8192,
                     0,
                 );

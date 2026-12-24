@@ -1,5 +1,6 @@
 pub(crate) mod borders;
 mod columns;
+mod controls;
 mod flex;
 mod floats;
 mod geometry;
@@ -10,24 +11,28 @@ mod inline;
 mod lists;
 #[cfg(any(test, target_os = "android"))]
 pub(crate) mod mobile;
+mod motion;
 mod ratio;
+mod reuse;
 mod ruby;
 mod scroll;
+pub(crate) mod space;
+mod shared;
 use ratio::Ratio;
 pub(crate) use scroll::ViewportScroll;
 pub(crate) mod svg;
+pub(crate) mod svg_shapes;
+mod svg_text;
 mod table;
+mod verify;
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::{rc::Rc, sync::Arc};
 
 use crate::{
     css::{
-        BoxSizing, Cascade, ClipPath, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
-        Float, ListStylePosition, Overflow, Position, PseudoElement, Size, Viewport, WhiteSpace,
+        BoxSizing, Cascade, Color, ComputedStyle, Display, FlexDirection, FlexWrap,
+        Float, ListStylePosition, Overflow, Position, PseudoElement, PseudoStyles, Size, StyleRecord, Viewport, WhiteSpace,
         WritingMode,
     },
     html::{
@@ -44,7 +49,12 @@ pub use geometry::{
     BoxPaint, Fragment, FragmentKind, ImagePaint, LayoutPage, Rect, TextMeasurer, TextMetrics,
     TextPaint,
 };
+pub(crate) use motion::{Extents, Motion, filtered_area, plane_area};
+pub(crate) use reuse::{Boxes, GENERATED};
+pub(crate) use shared::edit_where;
+pub use shared::{Fragments, SharedPaint};
 pub(crate) use svg::Images as SvgImages;
+pub(crate) use svg_text::Outliner as SvgOutliner;
 
 const MAX_LAYOUT_DEPTH: usize = 256;
 const LAYOUT_EPSILON: f64 = 1e-5;
@@ -55,7 +65,8 @@ fn with_layout_stack<T>(layout: impl FnOnce() -> T) -> T {
         return layout();
     }
     // Geometry reads can start layout on a stack already in use by JavaScript.
-    stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, layout)
+    // Computing styles alone takes over 256 KiB in an unoptimized build.
+    stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, layout)
 }
 
 #[derive(Clone, Copy)]
@@ -193,8 +204,11 @@ struct Content {
     height: f64,
 }
 
+#[derive(Clone)]
 struct ElementBox {
     fragment: Fragment,
+    /// Bottom margins of the last children that collapse with this box's own.
+    trailing: CollapsedMargins,
     natural_height: f64,
     edges: Edges,
 }
@@ -203,6 +217,11 @@ struct FloatContext<'a> {
     exclusions: &'a mut floats::Exclusions,
     paint: Option<&'a mut Vec<Fragment>>,
     parent: &'a ComputedStyle,
+    /// Whether the block's top and bottom margins adjoin those of its first
+    /// and last in-flow children (CSS 2.1 section 8.3.1).
+    adjoin: [bool; 2],
+    /// Margins left over below the last child, for the caller to collapse.
+    trailing: Option<&'a mut CollapsedMargins>,
     x: f64,
     y: f64,
 }
@@ -239,20 +258,27 @@ struct Engine<'a, M> {
     auto_scrollbars: HashSet<NodeId>,
     escapes_clip: bool,
     styles: HashMap<NodeId, Rc<ComputedStyle>>,
-    placeholders: HashMap<NodeId, ComputedStyle>,
+    placeholders: HashMap<NodeId, Rc<ComputedStyle>>,
     marker_styles: HashMap<NodeId, Rc<ComputedStyle>>,
     intrinsic: HashMap<NodeId, Intrinsic>,
     flex_heights: HashMap<flex::HeightRequest, f64>,
     measuring_height: Option<NodeId>,
     subgrids: HashMap<NodeId, grid::InheritedGrid>,
     collapsed_tables: HashMap<NodeId, table::collapse::Collapsed>,
-    grid_tracks: HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
+    grid_tracks: HashMap<NodeId, Rc<[crate::layout::UsedGridAxis; 2]>>,
     viewport_positions: HashMap<NodeId, [Option<f64>; 2]>,
     nested_positions: HashMap<NodeId, (NodeId, usize)>,
     list_numbers: HashMap<NodeId, i64>,
     percent_heights: HashMap<NodeId, bool>,
     measure: &'a mut M,
     budget: usize,
+    /// Some part was left out for lack of budget or for its depth.
+    truncated: bool,
+    /// The deepest level since the innermost watched element.
+    deepest: usize,
+    effects: Vec<reuse::Effect>,
+    owners: HashMap<NodeId, NodeId>,
+    boxes: Boxes,
 }
 
 fn positioned_start(
@@ -383,7 +409,21 @@ pub(crate) fn layout_document_at(
     if let Some(state) = &cascade.transitions {
         state.borrow_mut().end_frame();
     }
+    cascade.finish_paint();
     (layout, cascade.pending_animation.get())
+}
+
+thread_local! {
+    /// Milliseconds spent on styles, boxes and finishing, then boxes laid out.
+    static PHASES: std::cell::Cell<[f64; 5]> = const { std::cell::Cell::new([0.; 5]) };
+}
+
+fn add_phase(index: usize, amount: f64) {
+    PHASES.with(|value| {
+        let mut phases = value.get();
+        phases[index] += amount;
+        value.set(phases);
+    });
 }
 
 pub(crate) fn layout_with_cascade(
@@ -402,11 +442,14 @@ pub(crate) fn layout_with_cascade(
     crate::css::MATCH_NANOS.with(|value| value.set(0.0));
     crate::css::CANDIDATES.with(|value| value.set(0));
     crate::css::SELECTORS.with(|value| value.set(0));
+    #[cfg(not(target_os = "android"))]
+    crate::raster::begin_measure_profile();
     crate::raster::MEASURE_NANOS.with(|value| value.set(0.0));
     crate::raster::MEASURE_CALLS.with(|value| value.set(0));
+    PHASES.with(|value| value.set([0.; 5]));
     let mut result = None;
     let mut passes = 0;
-    let shadow = crate::css::ShadowStyles::new(document, viewport, resources);
+    let shadow = crate::css::ShadowStyles::new(document, viewport, resources, cascade);
     cascade.index_ancestors(document);
     // Each pass evaluates query rules against the prior pass's content boxes.
     for _ in 0..=if cascade.has_container_queries { 8 } else { 0 } {
@@ -436,12 +479,49 @@ pub(crate) fn layout_with_cascade(
         }
         cascade.containers = boxes;
     }
-    cascade.clear_ancestors();
     let page = result.unwrap();
+    if verify::enabled() {
+        let containers = std::mem::take(&mut cascade.containers);
+        let pending = cascade.pending_animation.get();
+        let kept = cascade.set_aside_styles();
+        let boxes = cascade.boxes.take();
+        cascade.boxes.replace(boxes.without_reuse());
+        let shadow = crate::css::ShadowStyles::new(document, viewport, resources, cascade);
+        cascade.containers.clone_from(&containers);
+        cascade.pending_animation.set(false);
+        let (fresh, _) = with_layout_stack(|| {
+            layout_pass(
+                document,
+                shadow.as_ref(),
+                resources,
+                forms,
+                viewport,
+                measure,
+                cascade,
+                script_failed,
+                transparent_canvas,
+            )
+        });
+        drop(shadow);
+        cascade.restore_styles(kept);
+        cascade.boxes.replace(boxes);
+        cascade.containers = containers;
+        if let Some(difference) = verify::difference(&page, &fresh) {
+            panic!("KAZE_LAYOUT_VERIFY: {difference}");
+        }
+        assert_eq!(
+            pending,
+            cascade.pending_animation.get(),
+            "KAZE_LAYOUT_VERIFY: animation"
+        );
+    }
+    cascade.clear_ancestors();
+    #[cfg(not(target_os = "android"))]
+    crate::raster::end_measure_profile();
     if std::env::var_os("KAZE_TRACE").is_some() || std::env::var_os("KAZE_LAYOUT_PROFILE").is_some()
     {
         eprintln!(
-            "KAZE_LAYOUT_TIME {:.1}ms nodes={} passes={} containers={} styled={} style_ms={:.1} match_ms={:.1} cand={} sels={} measures={} measure_ms={:.1}",
+            "KAZE_LAYOUT_TIME {:.1}ms nodes={} passes={} containers={} styled={} style_ms={:.1} match_ms={:.1} cand={} sels={} measures={} measure_ms={:.1} phases={:.1?} boxes={:?}",
             started.elapsed().as_secs_f64() * 1000.0,
             document.node_count(),
             passes,
@@ -452,7 +532,10 @@ pub(crate) fn layout_with_cascade(
             crate::css::CANDIDATES.with(|value| value.get()),
             crate::css::SELECTORS.with(|value| value.get()),
             crate::raster::MEASURE_CALLS.with(|value| value.get()),
-            crate::raster::MEASURE_NANOS.with(|value| value.get())
+            crate::raster::MEASURE_NANOS.with(|value| value.get()),
+            PHASES.with(|value| value.get()),
+            // Reused, laid out and remembered.
+            cascade.boxes.borrow_mut().take_counts()
         );
     }
     page
@@ -470,8 +553,10 @@ fn layout_pass(
     script_failed: bool,
     transparent_canvas: bool,
 ) -> (LayoutPage, HashMap<NodeId, crate::css::QueryContainer>) {
+    let started = std::time::Instant::now();
+    let mut boxes = cascade.boxes.take();
     let (generated_document, mut styles, generated_owners, placeholders, marker_styles) =
-        layout_styles(document, shadow, cascade, forms, viewport);
+        layout_styles(document, shadow, cascade, forms, viewport, &mut boxes.ids);
     let document = shadow.map_or(document, |tree| &tree.document);
     if script_failed {
         reveal_document_heading(document, &mut styles);
@@ -492,27 +577,37 @@ fn layout_pass(
             ..viewport
         },
         viewport_overflow: scroll::overflow_source(document, &styles),
-        auto_scrollbars: HashSet::new(),
+        auto_scrollbars: HashSet::default(),
         escapes_clip: false,
         styles,
         placeholders,
         marker_styles,
-        intrinsic: HashMap::new(),
-        flex_heights: HashMap::new(),
+        intrinsic: HashMap::default(),
+        flex_heights: HashMap::default(),
         measuring_height: None,
-        subgrids: HashMap::new(),
-        collapsed_tables: HashMap::new(),
-        grid_tracks: HashMap::new(),
-        viewport_positions: HashMap::new(),
-        nested_positions: HashMap::new(),
-        list_numbers: HashMap::new(),
-        percent_heights: HashMap::new(),
+        subgrids: HashMap::default(),
+        collapsed_tables: HashMap::default(),
+        grid_tracks: HashMap::default(),
+        viewport_positions: HashMap::default(),
+        nested_positions: HashMap::default(),
+        list_numbers: HashMap::default(),
+        percent_heights: HashMap::default(),
         measure,
         budget: 100_000,
+        truncated: false,
+        deepest: 0,
+        effects: Vec::new(),
+        owners: generated_owners,
+        boxes,
     };
+    add_phase(0, started.elapsed().as_secs_f64() * 1000.);
+    let started = std::time::Instant::now();
+    engine.prepare_reuse(viewport);
+    add_phase(4, started.elapsed().as_secs_f64() * 1000.);
+    let started = std::time::Instant::now();
     engine.prepare_collapsed_tables();
     let base = engine.style(Document::ROOT);
-    let contents = engine.flow(
+    let mut contents = engine.flow(
         Document::ROOT,
         Space::new(layout_width, Some(viewport.height)),
         &base,
@@ -520,6 +615,10 @@ fn layout_pass(
         None,
         [0.0; 4],
     );
+    engine.settle(&mut contents.fragments);
+    add_phase(1, started.elapsed().as_secs_f64() * 1000.);
+    add_phase(3, (100_000 - engine.budget) as f64);
+    let started = std::time::Instant::now();
     let mut page = LayoutPage {
         viewport_scroll: ViewportScroll::new(layout_width),
         container: Rect {
@@ -534,9 +633,16 @@ fn layout_pass(
             Color::WHITE
         }),
         fragments: contents.fragments,
-        grid_tracks: std::mem::take(&mut engine.grid_tracks),
+        grid_tracks: HashMap::default(),
     };
     engine.resolve_nested_positions(&mut page.fragments);
+    page.grid_tracks = std::mem::take(&mut engine.grid_tracks)
+        .into_iter()
+        .map(|(id, tracks)| (id, Rc::unwrap_or_clone(tracks)))
+        .collect();
+    let intrinsic = std::mem::take(&mut engine.intrinsic);
+    engine.boxes.finish_pass(engine.truncated, intrinsic);
+    cascade.boxes.replace(std::mem::take(&mut engine.boxes));
     geometry::apply_viewport_positions(&mut page.fragments, &engine.viewport_positions);
     if engine.escapes_clip {
         scroll::reparent_positioned(&mut page.fragments, &engine.styles);
@@ -574,29 +680,16 @@ fn layout_pass(
             0,
             Fragment {
                 node: None,
+                generated: None,
                 pointer_events: false,
                 cursor: crate::css::Cursor::Auto,
                 rect: page.container,
                 kind: FragmentKind::TiledBackground(Arc::clone(image)),
-                children: Vec::new(),
+                children: Fragments::new(),
             },
         );
     }
-    if !generated_owners.is_empty() {
-        let mut pending = page.fragments.iter_mut().collect::<Vec<_>>();
-        while let Some(fragment) = pending.pop() {
-            if let Some(origin) = fragment.node.and_then(|node| generated_owners.get(&node)) {
-                fragment.node = Some(*origin);
-                match &mut fragment.kind {
-                    FragmentKind::Box(paint) => paint.generated = true,
-                    FragmentKind::Text(text) => text.searchable = false,
-                    _ => {}
-                }
-            }
-            pending.extend(fragment.children.iter_mut());
-        }
-    }
-    let mut query_containers = HashMap::new();
+    let mut query_containers = HashMap::default();
     if cascade.has_container_queries {
         for (rect, fragment) in page.fragments() {
             if let Some(id) = fragment.node
@@ -620,6 +713,7 @@ fn layout_pass(
             }
         }
     }
+    add_phase(2, started.elapsed().as_secs_f64() * 1000.);
     (page, query_containers)
 }
 
@@ -691,9 +785,115 @@ type LayoutStyles = (
     Option<Document>,
     HashMap<NodeId, Rc<ComputedStyle>>,
     HashMap<NodeId, NodeId>,
-    HashMap<NodeId, ComputedStyle>,
+    HashMap<NodeId, Rc<ComputedStyle>>,
     HashMap<NodeId, Rc<ComputedStyle>>,
 );
+
+// Replaced elements cannot supply internal table boxes. Keep them as atomic
+// inline content for anonymous table box fixup.
+fn replaced_table_part(node: &crate::html::Node, computed: Rc<ComputedStyle>) -> Rc<ComputedStyle> {
+    if matches!(
+        computed.display,
+        Display::TableRow
+            | Display::TableRowGroup
+            | Display::TableRowGroupHeader
+            | Display::TableRowGroupFooter
+            | Display::TableColumn
+            | Display::TableColumnGroup
+            | Display::TableCell
+            | Display::TableCaption
+    ) && matches!(
+        node.name(),
+        Some(
+            "img"
+                | "input"
+                | "iframe"
+                | "video"
+                | "audio"
+                | "canvas"
+                | "embed"
+                | "select"
+                | "textarea"
+        )
+    ) {
+        let mut style = (*computed).clone();
+        style.display = Display::InlineBlock;
+        Rc::new(style)
+    } else {
+        computed
+    }
+}
+
+fn in_top_layer(node: &crate::html::Node, id: NodeId, forms: &FormState) -> bool {
+    node.platform
+        .as_ref()
+        .is_some_and(|state| state.popover || state.fullscreen)
+        || node.attribute("open").is_some() && forms.modal_dialogs.iter().any(|entry| entry.0 == id)
+}
+
+fn pseudo_styles(
+    cascade: &Cascade,
+    document: &Document,
+    id: NodeId,
+    computed: &Rc<ComputedStyle>,
+    root_size: f64,
+    viewport: Viewport,
+    forms: &FormState,
+) -> Option<Box<PseudoStyles>> {
+    let node = document.node(id);
+    let style = |pseudo| {
+        cascade.computed_pseudo(document, id, computed, root_size, viewport, forms, pseudo)
+    };
+    let mut found = PseudoStyles::default();
+    if cascade.has_placeholder_rules
+        && node.attribute("placeholder").is_some()
+        && matches!(
+            forms::input(node),
+            Some(Input::Text | Input::Password | Input::Textarea)
+        )
+        && let Some(style) = style(PseudoElement::Placeholder)
+    {
+        let mut style = (*style).clone();
+        style.color.3 = (f64::from(style.color.3) * style.opacity).round() as u8;
+        found.placeholder = Some(Rc::new(style));
+    }
+    if cascade.has_file_button_rules && forms::input(node) == Some(Input::File) {
+        found.placeholder = style(PseudoElement::FileSelectorButton);
+    }
+    if computed.display != Display::None && in_top_layer(node, id, forms) {
+        found.backdrop =
+            style(PseudoElement::Backdrop).filter(|style| style.display != Display::None);
+    }
+    if cascade.has_marker_rules && computed.display == Display::ListItem {
+        found.marker = style(PseudoElement::Marker);
+    }
+    if cascade.has_generated_rules
+        && computed.display != Display::None
+        && !matches!(
+            node.name(),
+            None | Some(
+                "img"
+                    | "input"
+                    | "textarea"
+                    | "select"
+                    | "br"
+                    | "wbr"
+                    | "hr"
+                    | "iframe"
+                    | "object"
+            )
+        )
+    {
+        found.before = style(PseudoElement::Before);
+        found.after = style(PseudoElement::After);
+    }
+    (found.placeholder.is_some()
+        || found.marker.is_some()
+        || found.backdrop.is_some()
+        || found.before.is_some()
+        || found.after.is_some())
+    .then(|| Box::new(found))
+}
 
 fn layout_styles(
     document: &Document,
@@ -701,16 +901,32 @@ fn layout_styles(
     outer: &Cascade,
     forms: &FormState,
     viewport: Viewport,
+    ids: &mut reuse::GeneratedIds,
 ) -> LayoutStyles {
-    let default = Rc::new(ComputedStyle::default());
-    let mut styles = HashMap::from([(Document::ROOT, Rc::clone(&default))]);
+    let default = Rc::clone(&outer.initial);
+    let mut styles = HashMap::default();
     let mut root_size = default.font.size;
     let mut layout_document = None;
-    let mut generated_owners = HashMap::new();
-    let mut placeholders = HashMap::new();
-    let mut marker_styles = HashMap::new();
+    let mut generated_owners = HashMap::default();
+    let mut placeholders = HashMap::default();
+    let mut marker_styles = HashMap::default();
     let flat = shadow.map_or(document, |tree| &tree.document);
+    let mut kept = outer.take_kept();
+    styles.reserve(kept.styled + kept.styled / 8);
+    styles.insert(Document::ROOT, Rc::clone(&default));
+    let keeping = outer.keeps_styles(shadow.is_some());
+    let mut earlier = std::mem::take(&mut kept.records);
+    let earlier_root = kept.root_size;
+    let mut records = Vec::new();
+    let mut changes = keeping.then(|| {
+        records.resize_with(document.shared_nodes().len(), || None);
+        kept.update(outer, document, forms)
+    });
+    if let Some(changes) = &mut changes {
+        changes.visit(Document::ROOT);
+    }
     for (id, node) in flat.walk(Document::ROOT).skip(1) {
+        let changed = changes.as_mut().is_none_or(|changes| changes.visit(id));
         let cascade = shadow.and_then(|tree| tree.scope(id)).unwrap_or(outer);
         let Some(parent) = node.parent.and_then(|id| styles.get(&id)) else {
             continue;
@@ -718,127 +934,152 @@ fn layout_styles(
         if parent.display == Display::None {
             continue;
         }
-        let computed = if let Some(host) = shadow.and_then(|tree| tree.host(document, id)) {
-            cascade.computed_for_host(host, document, id, parent, root_size, viewport, Some(forms))
-        } else if node.name().is_some() {
-            cascade.computed_shared(document, id, parent, root_size, viewport, Some(forms))
+        if node.name().is_none() {
+            let style = Rc::clone(parent);
+            styles.insert(id, style);
+            continue;
+        }
+        let parent = Rc::clone(parent);
+        let is_root = node.parent == Some(Document::ROOT) && node.name() == Some("html");
+        let record = earlier
+            .get_mut(id.index())
+            .and_then(Option::take)
+            .filter(|record| {
+                !changed
+                    && Rc::ptr_eq(&record.parent, &parent)
+                    && (is_root || root_size == earlier_root)
+            });
+        cascade.positional.set(false);
+        let (target, sampled) =
+            if let Some(host) = shadow.and_then(|tree| tree.host(document, id, outer)) {
+                let style = cascade.computed_for_host(
+                    host,
+                    document,
+                    id,
+                    &parent,
+                    root_size,
+                    viewport,
+                    Some(forms),
+                );
+                (Rc::clone(&style), style)
+            } else {
+                let target = record.as_ref().map_or_else(
+                    || {
+                        cascade.computed_target(
+                            document,
+                            id,
+                            &parent,
+                            root_size,
+                            viewport,
+                            Some(forms),
+                        )
+                    },
+                    |record| Rc::clone(&record.target),
+                );
+                let sampled = cascade.sample_transitions(id, Rc::clone(&target));
+                cascade.record_query_style(document, id, &sampled, &parent, root_size, viewport);
+                (target, sampled)
+            };
+        let settled = Rc::ptr_eq(&target, &sampled);
+        let reused = record.filter(|_| settled).and_then(|record| {
+            let StyleRecord {
+                settled, pseudos, ..
+            } = record;
+            settled.map(|computed| (computed, pseudos))
+        });
+        let (computed, pseudos) = if let Some((computed, pseudos)) = reused {
+            if is_root {
+                root_size = computed.font.size;
+            }
+            (computed, pseudos)
         } else {
-            Rc::clone(parent)
+            let computed = replaced_table_part(node, sampled);
+            if is_root {
+                root_size = computed.font.size;
+            }
+            let pseudos =
+                pseudo_styles(cascade, document, id, &computed, root_size, viewport, forms);
+            (computed, pseudos)
         };
-        // Replaced elements cannot supply internal table boxes. Keep
-        // them as atomic inline content for anonymous table box fixup.
-        let computed = if matches!(
-            computed.display,
-            Display::TableRow
-                | Display::TableRowGroup
-                | Display::TableRowGroupHeader
-                | Display::TableRowGroupFooter
-                | Display::TableColumn
-                | Display::TableColumnGroup
-                | Display::TableCell
-                | Display::TableCaption
-        ) && matches!(
-            node.name(),
-            Some(
-                "img"
-                    | "input"
-                    | "iframe"
-                    | "video"
-                    | "audio"
-                    | "canvas"
-                    | "embed"
-                    | "select"
-                    | "textarea"
-            )
-        ) {
-            let mut style = (*computed).clone();
-            style.display = Display::InlineBlock;
-            Rc::new(style)
-        } else {
-            computed
-        };
-        if node.parent == Some(Document::ROOT) && node.name() == Some("html") {
-            root_size = computed.font.size;
-        }
-        if cascade.has_placeholder_rules
-            && node.attribute("placeholder").is_some()
-            && matches!(
-                forms::input(node),
-                Some(Input::Text | Input::Password | Input::Textarea)
-            )
-            && let Some(mut style) = cascade.computed_pseudo(
-                document,
-                id,
-                &computed,
-                root_size,
-                viewport,
-                forms,
-                PseudoElement::Placeholder,
-            )
-        {
-            style.color.3 = (f64::from(style.color.3) * style.opacity).round() as u8;
-            placeholders.insert(id, style);
-        }
-        if cascade.has_marker_rules
-            && computed.display == Display::ListItem
-            && node.name().is_some()
-            && let Some(style) = cascade.computed_pseudo(
-                document,
-                id,
-                &computed,
-                root_size,
-                viewport,
-                forms,
-                PseudoElement::Marker,
-            )
-        {
-            marker_styles.insert(id, Rc::new(style));
-        }
-        if cascade.has_generated_rules
-            && computed.display != Display::None
-            && generated_owners.len() < 20_000
-            && node.name().is_some_and(|tag| {
-                !matches!(
-                    tag,
-                    "img"
-                        | "input"
-                        | "textarea"
-                        | "select"
-                        | "br"
-                        | "wbr"
-                        | "hr"
-                        | "iframe"
-                        | "object"
-                )
-            })
-        {
-            for pseudo in [PseudoElement::Before, PseudoElement::After] {
-                if let Some(mut style) = cascade
-                    .computed_pseudo(document, id, &computed, root_size, viewport, forms, pseudo)
-                {
+        if let Some(pseudos) = pseudos.as_deref() {
+            if let Some(style) = &pseudos.placeholder {
+                placeholders.insert(id, Rc::clone(style));
+            }
+            if let Some(style) = &pseudos.marker {
+                marker_styles.insert(id, Rc::clone(style));
+            }
+            if let Some(style) = &pseudos.backdrop {
+                let doc = layout_document.get_or_insert_with(|| flat.clone());
+                let mut style = (**style).clone();
+                // Directly below its element, wherever that was stacked.
+                style.z_index = computed.z_index;
+                let backdrop = ids.id(id, reuse::Role::Backdrop);
+                doc.insert_generated_sibling(id, backdrop);
+                styles.insert(backdrop, Rc::new(style));
+                generated_owners.insert(backdrop, id);
+            }
+            let room = generated_owners.len() < 20_000;
+            for (style, before) in [(&pseudos.before, true), (&pseudos.after, false)] {
+                if let Some(style) = style.as_ref().filter(|_| room) {
                     let doc = layout_document.get_or_insert_with(|| flat.clone());
                     let (generated, text) = doc.insert_generated_content(
                         id,
-                        pseudo == PseudoElement::Before,
-                        style.content.take().unwrap_or_default(),
+                        before,
+                        style.content.clone().unwrap_or_default(),
+                        if before {
+                            [reuse::Role::Before, reuse::Role::BeforeText]
+                        } else {
+                            [reuse::Role::After, reuse::Role::AfterText]
+                        }
+                        .map(|role| ids.id(id, role)),
                     );
-                    let style = Rc::new(style);
                     if let Some(text) = text {
-                        styles.insert(text, Rc::clone(&style));
+                        styles.insert(text, Rc::clone(style));
                         generated_owners.insert(text, id);
                     }
-                    styles.insert(generated, style);
+                    styles.insert(generated, Rc::clone(style));
                     generated_owners.insert(generated, id);
                 }
             }
         }
+        if changes.is_some()
+            && !cascade.positional.get()
+            && !cascade.volatile(&target)
+            && pseudos.as_deref().is_none_or(|pseudos| {
+                [
+                    &pseudos.placeholder,
+                    &pseudos.marker,
+                    &pseudos.backdrop,
+                    &pseudos.before,
+                    &pseudos.after,
+                ]
+                .into_iter()
+                .flatten()
+                .all(|style| !cascade.volatile(style))
+            })
+        {
+            records[id.index()] = Some(StyleRecord {
+                parent,
+                target,
+                settled: settled.then(|| Rc::clone(&computed)),
+                pseudos,
+            });
+        }
         styles.insert(id, computed);
+    }
+    drop(changes);
+    if keeping {
+        kept.records = records;
+        kept.root_size = root_size;
+        kept.styled = styles.len();
+        outer.keep(kept);
     }
     table::anonymous::repair(
         flat,
         &mut layout_document,
         &mut styles,
         &mut generated_owners,
+        ids,
     );
     (
         layout_document,
@@ -847,42 +1088,6 @@ fn layout_styles(
         placeholders,
         marker_styles,
     )
-}
-
-fn clip_path_rect(path: ClipPath, width: f64, height: f64) -> Rect {
-    let (x, y, right, bottom) = match path {
-        ClipPath::Inset([top, right, bottom, left]) => {
-            let x = left.resolve(width);
-            let y = top.resolve(height);
-            let right = right.resolve(width);
-            let bottom = bottom.resolve(height);
-            let (x, right) = if x + right > width {
-                let meet = width * (x / (x + right));
-                (meet, meet)
-            } else {
-                (x, width - right)
-            };
-            let (y, bottom) = if y + bottom > height {
-                let meet = height * (y / (y + bottom));
-                (meet, meet)
-            } else {
-                (y, height - bottom)
-            };
-            (x, y, right, bottom)
-        }
-        ClipPath::Rect([top, right, bottom, left]) => (
-            left.map_or(0.0, |length| length.resolve(width)),
-            top.map_or(0.0, |length| length.resolve(height)),
-            right.map_or(width, |length| length.resolve(width)),
-            bottom.map_or(height, |length| length.resolve(height)),
-        ),
-    };
-    Rect {
-        x,
-        y,
-        width: (right - x).max(0.0),
-        height: (bottom - y).max(0.0),
-    }
 }
 
 fn finite_viewport(value: f64) -> f64 {
@@ -935,8 +1140,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
 
     fn step(&mut self, depth: usize) -> bool {
         if depth >= MAX_LAYOUT_DEPTH || self.budget == 0 {
+            self.truncated = true;
             return false;
         }
+        self.deepest = self.deepest.max(depth);
         self.budget -= 1;
         true
     }
@@ -1024,21 +1231,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     self.intrinsic_text(alt, &style)
                 }
             }
-            NodeKind::Element { .. }
-                if forms::input(self.document.node(id)) == Some(Input::Submit) =>
-            {
-                let label = self
-                    .document
-                    .node(id)
-                    .attribute("value")
-                    .unwrap_or(crate::ui!("送信", "Submit"));
-                let width = self.measure.measure(&style.font, label).advance.ceil();
-                Intrinsic::new(width, width)
-            }
-            NodeKind::Element { .. } if text_input => {
-                let columns = forms::input_size(node);
-                let character = self.measure.measure(&style.font, "0").advance;
-                let width = (f64::from(columns) * character).ceil();
+            NodeKind::Element { .. } if controls::is_control(node) && !forms::is_html(node, "button") => {
+                let width = self.control_width(id, &style).unwrap_or(0.0);
                 Intrinsic::new(width, width)
             }
             NodeKind::Element { .. }
@@ -1348,10 +1542,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let available = (space.width - edges.margin(3) - edges.margin(1)).max(0.0);
         let specified = box_dimension(style.width, Some(space.width), frame, style.box_sizing);
         let shrink = force.shrink_width
-            || matches!(
-                forms::input(self.document.node(node)),
-                Some(Input::Text | Input::Password)
-            )
+            || controls::is_control(self.document.node(node))
+            || self.is_rendered_legend(node)
             || style.display == Display::Table
             || matches!(style.display, Display::Grid | Display::InlineGrid)
                 && style.writing_mode != WritingMode::HorizontalTb
@@ -1437,11 +1629,34 @@ impl<M: TextMeasurer> Engine<'_, M> {
         if self.nested_positions.is_empty() {
             return;
         }
-        let mut boxes = HashMap::<NodeId, Rect>::new();
-        let mut pending: Vec<_> = fragments.iter_mut().map(|f| (f, 0., 0.)).collect();
-        while let Some((fragment, x, y)) = pending.pop() {
-            if let Some(id) = fragment.node
-                && matches!(&fragment.kind, FragmentKind::Box(paint) if !paint.generated)
+        let steps = shared::trace(fragments, &|fragment| self.is_nested(fragment));
+        let mut boxes = HashMap::default();
+        self.resolve_nested(fragments, &steps, [0.; 2], None, &mut boxes);
+    }
+
+    fn is_nested(&self, fragment: &Fragment) -> bool {
+        matches!(&fragment.kind, FragmentKind::Box(_))
+            && fragment
+                .source()
+                .is_some_and(|id| self.nested_positions.contains_key(&id))
+    }
+
+    // `boxes` holds the padding boxes around these fragments.
+    fn resolve_nested(
+        &mut self,
+        fragments: &mut [Fragment],
+        steps: &shared::Trace,
+        [x, y]: [f64; 2],
+        parent: Option<NodeId>,
+        boxes: &mut HashMap<NodeId, Rect>,
+    ) {
+        let Some(steps) = steps else { return };
+        for (fragment, step) in fragments.iter_mut().zip(steps) {
+            let node = fragment.source();
+            let mut replaced = None;
+            // The mark inside a checkbox belongs to the same node as its box.
+            if step.wanted
+                && let Some(id) = node.filter(|_| node != parent)
                 && let Some(&(ancestor, depth)) = self.nested_positions.get(&id)
                 && let Some(&area) = boxes.get(&ancestor)
             {
@@ -1456,12 +1671,31 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         resolved.rect.y = fragment.rect.y;
                     }
                     *fragment = resolved;
+                    replaced = Some(shared::trace(&fragment.children, &|fragment| {
+                        self.is_nested(fragment)
+                    }));
                 }
             }
-            let rect = fragment.rect.offset(x, y);
-            if let (Some(id), FragmentKind::Box(paint)) = (fragment.node, &fragment.kind)
-                && !paint.generated
+            let inside = replaced.as_ref().unwrap_or(&step.inside);
+            // Positioned contents follow the boxes of an inline element
+            // instead of being nested in them. The first one is their origin.
+            if let (Some(id), FragmentKind::Box(paint)) = (node, &fragment.kind)
+                && paint.inline_box
             {
+                let [top, right, bottom, left] = paint.border_width;
+                let rect = fragment.rect.offset(x, y);
+                boxes.entry(id).or_insert(Rect {
+                    x: rect.x + left,
+                    y: rect.y + top,
+                    width: (rect.width - left - right).max(0.),
+                    height: (rect.height - top - bottom).max(0.),
+                });
+            }
+            if inside.is_none() {
+                continue;
+            }
+            let rect = fragment.rect.offset(x, y);
+            if let (Some(id), FragmentKind::Box(paint)) = (node, &fragment.kind) {
                 let [top, right, bottom, left] = paint.border_width;
                 boxes.insert(
                     id,
@@ -1473,7 +1707,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     },
                 );
             }
-            pending.extend(fragment.children.iter_mut().map(|f| (f, rect.x, rect.y)));
+            self.resolve_nested(
+                &mut fragment.children,
+                inside,
+                [rect.x, rect.y],
+                node,
+                boxes,
+            );
         }
     }
 
@@ -1492,10 +1732,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     && style_at_ancestor.position != Position::Static)
         });
         if let Some(ancestor) = containing
-            && self.document.node(id).parent != Some(ancestor)
+            && (self.document.node(id).parent != Some(ancestor)
+                || self.style(ancestor).display == Display::Inline)
             && style.inset.iter().any(|&side| side != Size::Auto)
         {
-            self.nested_positions.insert(id, (ancestor, depth));
+            self.apply(reuse::Effect::Nested(id, (ancestor, depth)));
         }
         let viewport_contained = containing.is_none();
         if viewport_contained {
@@ -1585,7 +1826,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 (top.is_some() || bottom.is_some()).then_some(child.fragment.rect.y),
             ];
             if position.iter().any(Option::is_some) {
-                self.viewport_positions.insert(id, position);
+                self.apply(reuse::Effect::Viewport(id, position));
             }
         }
         if let FragmentKind::Box(paint) = &mut child.fragment.kind {
@@ -1599,13 +1840,56 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 });
             if escapes {
                 paint.positioned_parent = Some(containing.unwrap_or(Document::ROOT));
-                self.escapes_clip = true;
+                self.apply(reuse::Effect::Escapes);
             }
         }
         Some(child.fragment)
     }
 
     fn element_with_floats(
+        &mut self,
+        id: NodeId,
+        space: Space,
+        force: Override,
+        depth: usize,
+        shared: Option<FloatContext<'_>>,
+    ) -> Option<ElementBox> {
+        let mut shared = shared;
+        let attempt = match self.recall(id, space, force, depth, &mut shared) {
+            Ok(kept) => return Some(kept),
+            Err(attempt) => attempt,
+        };
+        let watched = shared
+            .as_mut()
+            .map(|context| (context.exclusions.absolute(context.y), context));
+        let (top, context) = watched.unzip();
+        let (result, context) = match context {
+            Some(context) => {
+                let part = FloatContext {
+                    exclusions: &mut *context.exclusions,
+                    paint: context.paint.as_deref_mut(),
+                    parent: context.parent,
+                    adjoin: context.adjoin,
+                    trailing: None,
+                    x: context.x,
+                    y: context.y,
+                };
+                let result = self.lay_out_element(id, space, force, depth, Some(part));
+                (result, Some(context))
+            }
+            None => (
+                self.lay_out_element(id, space, force, depth, None),
+                None,
+            ),
+        };
+        if let Some(attempt) = attempt {
+            let exclusions = context.map(|context| &mut *context.exclusions).zip(top);
+            self.remember(id, depth, attempt, exclusions, result.as_ref());
+        }
+        result
+    }
+
+    fn lay_out_element(
         &mut self,
         id: NodeId,
         space: Space,
@@ -1627,8 +1911,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 && paint.gutters == [0.; 2]
                 && self.styles[&id].overflow_y == Overflow::Auto
                 && self.styles[&id].scrollbar_width.thickness() > 0.
-                && self.auto_scrollbars.insert(id)
+                && !self.auto_scrollbars.contains(&id)
             {
+                self.apply(reuse::Effect::Scrollbar(id));
                 return self
                     .layout_element(id, space, force, depth, None)
                     .or(Some(first));
@@ -1708,6 +1993,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .or_else(|| Some(raster_dimensions((300.0, 150.0))))
         } else if node.name() == Some("img") || forms::is_image_submitter(node) {
             self.image_dimensions(id)
+                .map(|(w, h)| (w * style.zoom.total, h * style.zoom.total))
                 .or_else(|| style.contained_size(0).map(|w| (w, 0.0)))
                 .map(raster_dimensions)
         } else if canvas {
@@ -1821,13 +2107,26 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let fixed_probe = self.measuring_height == Some(id)
             && height.is_some()
             && style.display != Display::TableCell;
+        let mut regions = None;
         if inline_svg && style.visible && !fixed_probe {
             let mut cache = self
                 .resources
                 .svg
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            image = cache.render(self.document, id, contents, &self.styles, self.resources);
+            image = cache.render(
+                self.document,
+                id,
+                contents,
+                &self.styles,
+                self.resources,
+                self.measure,
+            );
+            regions = image.is_some().then(|| {
+                cache.regions(self.document, id, contents, &self.styles, self.measure)
+            });
+            drop(cache);
+            self.boxes.record_artwork(id, contents, image.as_ref());
         }
         if controls && image.is_none() {
             let mut blank = crate::resources::RasterImage::transparent(1, 1).unwrap();
@@ -1836,6 +2135,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             image = Some(Arc::new(blank));
         }
         let replaced_content = image.is_some() || iframe;
+        let mut trailing = CollapsedMargins::default();
         let mut output = if fixed_probe {
             // The border-box height is already definite. The final layout
             // pass will produce the children and paint data at their used size.
@@ -1849,6 +2149,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height,
                 fragments: vec![Fragment {
                     node: Some(id),
+                    generated: None,
                     pointer_events: !style.inert() && style.pointer_events && style.visible,
                     cursor: style.cursor,
                     rect: Rect {
@@ -1870,8 +2171,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         visible: style.visible,
                         selectable: !style.inert()
                             && style.user_select != crate::css::UserSelect::None,
+                        regions: regions.flatten(),
                     }),
-                    children: Vec::new(),
+                    children: Fragments::new(),
                 }],
             }
         } else if inline_svg || iframe || canvas {
@@ -1892,9 +2194,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height: 0.,
                 fragments: Vec::new(),
             }
-        } else if let Some(kind) =
-            forms::input(self.document.node(id)).filter(|kind| *kind != Input::Other)
-        {
+        } else if let Some(content) = self.native_contents(id, &style, contents) {
+            content
+        } else if forms::input(node) == Some(Input::File) {
+            self.file_contents(id, &style, contents)
+        } else if let Some(kind) = forms::input(node) {
             self.control_contents(id, kind, &style, contents)
         } else if forms::is_html(self.document.node(id), "select")
             && !forms::is_dropdown(self.document.node(id))
@@ -1928,11 +2232,17 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     forms::option_label(self.document, option)
                 });
             let label = label.chars().take(2048).collect::<String>();
-            self.control_text(id, &format!("{label}  ▾"), &style, contents)
+            self.dropdown_contents(id, &label, &style, contents)
         } else if matches!(style.display, Display::Flex | Display::InlineFlex) {
+            // The limits of the box include a permanent horizontal scrollbar.
+            let bar = if scrollbox && style.overflow_x == Overflow::Scroll {
+                style.scrollbar_width.thickness()
+            } else {
+                0.0
+            };
             let to_content = |size| {
                 box_dimension(size, space.height, edges.vertical(), style.box_sizing)
-                    .map(|length| (length - edges.vertical()).max(0.0))
+                    .map(|length| (length - edges.vertical() - bar).max(0.0))
             };
             let min = to_content(style.min_height).unwrap_or(0.0);
             let max = to_content(style.max_height)
@@ -1982,6 +2292,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let float_context = shared.map(|mut context| {
                 context.x += block_left(edges, width, space.width, context.parent) + edges.frame(3);
                 context.y += edges.frame(0);
+                context.trailing = Some(&mut trailing);
+                let adjoin = self.margins_adjoin(id, &style);
+                context.adjoin = [
+                    adjoin && edges.frame(0) == 0.0,
+                    adjoin
+                        && edges.frame(2) == 0.0
+                        && style.height == Size::Auto
+                        && height.is_none()
+                        && zero_minimum(style.min_height),
+                ];
                 context
             });
             self.flow(
@@ -1998,11 +2318,21 @@ impl<M: TextMeasurer> Engine<'_, M> {
         {
             output.height = size;
         }
+        if controls::is_control(node)
+            && let Some(minimum) = self.control_height(id, &style)
+        {
+            output.height = if controls::fixed_height(node) {
+                minimum
+            } else {
+                output.height.max(minimum)
+            };
+        }
         for child in &mut output.fragments {
             child.rect = child
                 .rect
                 .offset(edges.frame(3) + gutters[0], edges.frame(0));
         }
+        let legend = self.place_legend(id, edges, &mut output);
         let port = scrollbox && style.scrolls_content();
         let [right, bottom] = if port {
             scroll::overflow(
@@ -2050,6 +2380,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         .max(edges.vertical())
         .max(fill_height.unwrap_or(0.0));
+        if controls::centers_contents(node, &style) {
+            let shift = (height - edges.vertical() - output.height) / 2.0;
+            if shift.abs() > LAYOUT_EPSILON {
+                for child in &mut output.fragments {
+                    child.rect.y += shift;
+                }
+            }
+        }
         if style.list_style_position == ListStylePosition::Outside
             && let Some(text) = self.marker_text(id, &style)
         {
@@ -2098,6 +2436,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         );
         paint.padding = edges.padding;
         paint.gutters = gutters;
+        paint.legend = legend;
+        paint.native_border = style.native_appearance()
+            && style.border.iter().all(|border| {
+                matches!(
+                    border.style,
+                    crate::css::BorderStyle::Inset | crate::css::BorderStyle::Outset
+                )
+            });
         if paint.clip
             && !style.contains_paint()
             && !viewport_scroll
@@ -2124,8 +2470,20 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height: (bottom.map_or(height, |length| length.pixels) - y).max(0.0),
             });
         }
-        if let Some(path) = style.clip_path {
-            let path = clip_path_rect(path, width, height);
+        if let Some(path) = &style.clip_path {
+            let shape = path.resolve(width, height);
+            let bounds = shape
+                .bounds()
+                .map_or_else(Rect::default, |[x, y, right, bottom]| Rect {
+                    x,
+                    y,
+                    width: right - x,
+                    height: bottom - y,
+                });
+            if !path.is_rectangle() {
+                paint.clip_shape = Some(Arc::new(shape));
+            }
+            let path = bounds;
             paint.clip_rect = Some(
                 paint
                     .clip_rect
@@ -2135,8 +2493,14 @@ impl<M: TextMeasurer> Engine<'_, M> {
         paint.opacity = style.opacity;
         paint.animation.clone_from(&style.paint_animation);
         paint.filters.clone_from(&style.filters);
+        paint.backdrop.clone_from(&style.backdrop_filters);
         paint.dark_scrollbar = style.color_scheme.is_dark();
-        paint.isolate = style.isolate || style.contains_layout();
+        let depth = style.perspective();
+        paint.isolate = style.isolate
+            || style.contains_layout()
+            || style.announces_stacking()
+            || depth.is_some()
+            || style.preserves_3d();
         paint.radius = style.radius;
         if paint.clip && (style.clips_overflow() || style.contains_paint()) {
             use crate::css::BackgroundBox;
@@ -2164,24 +2528,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .background_image
                 .clone()
                 .filter(|_| !style.background_clip_text);
-            paint.background_layers = style
-                .paint_layers()
-                .map(|layer| CssImagePaint {
-                    style: layer.image,
-                    gradient: layer.gradient,
-                    origin: layer.origin,
-                    clip: layer.clip,
-                    fixed: layer
-                        .fixed
-                        .then_some((self.viewport.width, self.viewport.height)),
-                    bitmap: None,
-                })
-                .collect();
+            paint.background_layers = inline::boxes::background_layers(
+                &style,
+                Some((self.viewport.width, self.viewport.height)),
+            );
         }
-        if style.mask_image.source.is_some() {
+        if style.mask_image.source.is_some() || style.mask_image.gradient.is_some() {
             paint.mask_image = Some(Box::new(CssImagePaint {
                 style: style.mask_image.clone(),
-                gradient: None,
+                gradient: style.mask_image.gradient.as_deref().cloned(),
                 origin: crate::css::BackgroundBox::Border,
                 clip: crate::css::BackgroundBox::Border,
                 fixed: None,
@@ -2189,11 +2544,15 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }));
         }
         paint.shadows.clone_from(&style.box_shadows);
+        paint.outline = style.outline();
         paint.transform = style
             .individual_transforms()
             .chain(style.transform.iter().copied())
             .collect();
         paint.transform_origin = style.transform_origin;
+        paint.transform_origin_z = style.transform_origin_z;
+        paint.preserve_3d = style.preserves_3d();
+        paint.hides_back = style.hides_back();
         if style.position != Position::Static
             || self.document.node(id).parent.is_some_and(|parent| {
                 matches!(
@@ -2273,8 +2632,20 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 paint.vertical_scrollbar_left = Some(bar_left);
             }
         }
+        // Perspective belongs to this box but moves its children.
+        if let Some(depth) = depth {
+            let [x, y] = style.perspective_origin;
+            let (x, y) = (x.resolve(width), y.resolve(height));
+            for child in &mut output.fragments {
+                if let FragmentKind::Box(paint) = &mut child.kind {
+                    paint.perspective = Some([depth, x - child.rect.x, y - child.rect.y]);
+                }
+            }
+        }
+        self.settle(&mut output.fragments);
         let mut fragment = Fragment {
             node: Some(id),
+            generated: None,
             pointer_events: !style.inert() && style.pointer_events && style.visible,
             cursor: style.cursor,
             rect: Rect {
@@ -2283,8 +2654,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 ..Rect::default()
             },
             kind: FragmentKind::Box(paint),
-            children: output.fragments,
+            children: output.fragments.into(),
         };
+        self.settle(std::slice::from_mut(&mut fragment));
         if style.position == Position::Relative {
             let x = style.inset[3]
                 .resolve(space.width)
@@ -2302,6 +2674,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         Some(ElementBox {
             fragment,
+            trailing,
             edges,
             natural_height,
         })
@@ -2363,60 +2736,23 @@ impl<M: TextMeasurer> Engine<'_, M> {
     ) -> Content {
         let node = self.document.node(id);
         let value = self.forms.value(self.document, id);
+        if let Some(label) = self.date_label(id, &value) {
+            return self.control_text(id, &label, style, space);
+        }
         if value.is_empty() && matches!(kind, Input::Text | Input::Password | Input::Textarea) {
             let placeholder = node.attribute("placeholder").unwrap_or("");
             let placeholder_style = self.placeholders.get(&id).cloned();
             return self.control_text(
                 id,
                 placeholder,
-                placeholder_style.as_ref().unwrap_or(style),
+                placeholder_style.as_deref().unwrap_or(style),
                 space,
             );
         }
         let text = match kind {
-            Input::Radio if self.forms.checked(self.document, id) && style.visible => {
-                let height = space.height.unwrap_or(space.width);
-                let size = space.width.min(height) * 0.65;
-                let mut dot = BoxPaint::new(style.color, style.border, [0.; 4], style.color, false);
-                dot.radius = [[crate::css::Length::percent(0.5); 2]; 4];
-                return Content {
-                    height,
-                    fragments: vec![Fragment {
-                        node: Some(id),
-                        pointer_events: false,
-                        cursor: style.cursor,
-                        rect: Rect {
-                            x: (space.width - size) / 2.0,
-                            y: (height - size) / 2.0,
-                            width: size,
-                            height: size,
-                        },
-                        kind: FragmentKind::Box(dot),
-                        children: Vec::new(),
-                    }],
-                };
-            }
-            Input::Checkbox if self.forms.indeterminate.contains(&id) => "−".to_owned(),
-            Input::Checkbox if self.forms.checked(self.document, id) => "✓".to_owned(),
-            Input::Checkbox | Input::Radio | Input::Hidden => String::new(),
+            Input::Checkbox | Input::Radio | Input::Hidden | Input::File => String::new(),
             Input::Password if !value.is_empty() => "•".repeat(value.chars().take(2048).count()),
-            Input::Submit => node
-                .attribute("value")
-                .unwrap_or(crate::ui!("送信", "Submit"))
-                .to_owned(),
-            Input::File => {
-                let files = self.forms.files(id);
-                let label = if files.is_empty() {
-                    crate::ui!("選択されていません", "No file selected").into()
-                } else {
-                    files
-                        .iter()
-                        .map(|file| file.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                crate::ui_format!("ファイルを選択  {label}", "Choose file  {label}")
-            }
+            Input::Submit | Input::Other => controls::button_label(node).unwrap_or("").to_owned(),
             _ if value.is_empty() => node.attribute("placeholder").unwrap_or("").to_owned(),
             _ => value.chars().take(2048).collect(),
         };
@@ -2509,6 +2845,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     if (anchor != caret && width > 0.) || (start..offset).contains(&caret) {
                         fragments.push(Fragment {
                             node: Some(id),
+                            generated: None,
                             pointer_events: false,
                             cursor: style.cursor,
                             rect: Rect {
@@ -2524,7 +2861,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                                 style.color,
                                 false,
                             )),
-                            children: vec![],
+                            children: Fragments::new(),
                         });
                     }
                 }
@@ -2534,6 +2871,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 }
                 fragments.push(Fragment {
                     node: Some(id),
+                    generated: None,
                     pointer_events: style.pointer_events,
                     cursor: style.cursor,
                     rect: Rect {
@@ -2543,6 +2881,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         height,
                     },
                     kind: FragmentKind::Text(TextPaint {
+                        shadows: style.text_shadows.clone(),
                         background: Color::TRANSPARENT,
                         text: line.clone(),
                         rtl: if style.unicode_bidi == crate::css::UnicodeBidi::Plaintext {
@@ -2564,7 +2903,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         selectable: false,
                         search_space_before: false,
                     }),
-                    children: Vec::new(),
+                    children: Fragments::new(),
                 });
             }
             y += height;
@@ -2675,6 +3014,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let (baseline, height) = inline::line_metrics(style, metrics);
         Fragment {
             node: Some(id),
+            generated: None,
             pointer_events: style.pointer_events,
             cursor: style.cursor,
             rect: Rect {
@@ -2684,6 +3024,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height,
             },
             kind: FragmentKind::Text(TextPaint {
+                shadows: style.text_shadows.clone(),
                 background: Color::TRANSPARENT,
                 text,
                 rtl: style.right_to_left,
@@ -2700,7 +3041,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 selectable: false,
                 search_space_before: false,
             }),
-            children: Vec::new(),
+            children: Fragments::new(),
         }
     }
 
@@ -2844,6 +3185,142 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
     }
 
+    /// Whether a block shares its formatting context with its children, so
+    /// that nothing but its own border and padding separates their margins.
+    fn margins_adjoin(&self, id: NodeId, style: &ComputedStyle) -> bool {
+        let node = self.document.node(id);
+        matches!(style.display, Display::Block | Display::ListItem)
+            && style.float == Float::None
+            && !matches!(style.position, Position::Absolute | Position::Fixed)
+            && (!style.scrolls_content() || self.viewport_overflow == Some(id))
+            && !style.contains_layout()
+            && style.column_count.is_none()
+            && style.column_width.is_none()
+            && node.parent != Some(Document::ROOT)
+            && !matches!(
+                node.name(),
+                Some(
+                    "img"
+                        | "input"
+                        | "iframe"
+                        | "video"
+                        | "audio"
+                        | "canvas"
+                        | "embed"
+                        | "object"
+                        | "select"
+                        | "textarea"
+                        | "button"
+                        | "fieldset"
+                        | "svg"
+                )
+            )
+    }
+
+    /// Collect the margins that collapse at the top of a block, before its
+    /// contents are laid out. Returns true when the whole block is empty and
+    /// its own top and bottom margins collapse through it.
+    fn leading_margin(
+        &mut self,
+        id: NodeId,
+        width: f64,
+        depth: usize,
+        margins: &mut CollapsedMargins,
+    ) -> bool {
+        let style = self.style(id);
+        let edges = Self::edges(&style, width);
+        margins.add(edges.margin(0));
+        if depth >= MAX_LAYOUT_DEPTH
+            || !self.margins_adjoin(id, &style)
+            || edges.frame(0) != 0.0
+            || style.list_style_position == ListStylePosition::Inside
+                && self.marker_text(id, &style).is_some()
+        {
+            return false;
+        }
+        let inner = box_dimension(
+            style.width,
+            Some(width),
+            edges.horizontal(),
+            style.box_sizing,
+        )
+        .unwrap_or(width - edges.margin(1) - edges.margin(3))
+            - edges.horizontal();
+        let mut children = Vec::new();
+        for child in self.children(id) {
+            self.split_inline_at_blocks(child, depth, &mut children);
+        }
+        for child in children {
+            let child_style = self.style(child);
+            let block = self.document.node(child).name().is_some()
+                && block_level(child_style.display)
+                && child_style.float == Float::None
+                && !matches!(child_style.position, Position::Absolute | Position::Fixed);
+            let vertical = (child_style.writing_mode == WritingMode::HorizontalTb)
+                != (style.writing_mode == WritingMode::HorizontalTb);
+            if block {
+                if vertical {
+                    margins.add(Self::edges(&child_style, inner).margin(0));
+                    return false;
+                }
+                if !self.leading_margin(child, inner.max(0.0), depth + 1, margins) {
+                    return false;
+                }
+            } else if !self.lineless(child, &style, depth) {
+                return false;
+            }
+        }
+        let through = style.display == Display::Block
+            && style.clear == crate::css::Clear::None
+            && edges.frame(2) == 0.0
+            && zero_minimum(style.min_height)
+            && style.aspect_ratio.preferred(None).is_none()
+            && match style.height {
+                Size::Auto => true,
+                Size::Length(length) => length.pixels == 0.0 && length.percent == 0.0,
+                _ => false,
+            };
+        if through {
+            margins.add(edges.margin(2));
+        }
+        through
+    }
+
+    /// Whether inline-level or out-of-flow content produces no line box.
+    fn lineless(&self, id: NodeId, parent: &ComputedStyle, depth: usize) -> bool {
+        let node = self.document.node(id);
+        match &node.kind {
+            NodeKind::Text(text) => {
+                text.is_empty()
+                    || !parent.white_space.preserves_spaces() && text.chars().all(inline::css_space)
+            }
+            NodeKind::Element { .. } => {
+                let style = self.style(id);
+                if style.display == Display::None
+                    || style.float != Float::None
+                    || matches!(style.position, Position::Absolute | Position::Fixed)
+                {
+                    return true;
+                }
+                let edges = Self::edges(&style, 0.0);
+                depth < MAX_LAYOUT_DEPTH
+                    && style.display == Display::Inline
+                    && matches!(
+                        node.name(),
+                        Some("a" | "span" | "b" | "i" | "em" | "strong" | "ins" | "del" | "font")
+                    )
+                    && edges.horizontal() == 0.0
+                    && edges.margin(1) == 0.0
+                    && edges.margin(3) == 0.0
+                    && self
+                        .children(id)
+                        .into_iter()
+                        .all(|child| self.lineless(child, &style, depth + 1))
+            }
+            _ => true,
+        }
+    }
+
     fn flow_children(
         &mut self,
         id: NodeId,
@@ -2856,8 +3333,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
     ) -> Content {
         let mut line = inline::Inline::new(space.width, Rc::clone(parent));
         line.omit_strut = self.document.quirks_mode || self.document.limited_quirks_mode;
+        let mut origin = [0.0; 2];
         if let Some(context) = shared.as_mut() {
             line.exclusions = std::mem::take(context.exclusions);
+            origin = line.exclusions.origin();
             line.exclusions.translate_origin(context.x, context.y);
         }
         if parent.list_style_position == ListStylePosition::Inside
@@ -2870,6 +3349,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
         let mut floated = Vec::new();
         let mut y = 0.0;
         let mut margins = CollapsedMargins::default();
+        // Margins above the first content have already moved this block, so
+        // they occupy no space inside it.
+        let adjoin = shared.as_ref().map_or([false; 2], |context| context.adjoin);
+        let mut leading = adjoin[0];
         let source_order = children;
         let mut children = source_order.iter().copied().peekable();
         while let Some(id) = children.next() {
@@ -2878,7 +3361,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             }
             let style = self.style(id);
             let node = self.document.node(id);
-            line.set_origin(y + margins.size());
+            line.set_origin(y + margins.offset(leading));
             match &node.kind {
                 NodeKind::Text(text) => line.text(
                     id,
@@ -2922,9 +3405,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 }
                 NodeKind::Element { .. } if style.display == Display::TableCell => {
                     let inline = line.take(self.measure);
-                    let top = y + margins.size();
+                    let top = y + margins.offset(leading);
                     push_content(&mut fragments, inline, top, &mut y);
                     margins = CollapsedMargins::default();
+                    leading = false;
                     let mut cells = vec![id];
                     while let Some(&sibling) = children.peek() {
                         match &self.document.node(sibling).kind {
@@ -2945,18 +3429,19 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 }
                 NodeKind::Element { .. } if block_level(style.display) => {
                     let inline = line.take(self.measure);
+                    let offset = margins.offset(leading);
                     if inline.height > 0.0 {
-                        push_content(&mut fragments, inline, y + margins.size(), &mut y);
+                        push_content(&mut fragments, inline, y + offset, &mut y);
                         margins = CollapsedMargins::default();
+                        leading = false;
                     } else {
-                        append_fragments(&mut fragments, inline.fragments, y + margins.size());
+                        append_fragments(&mut fragments, inline.fragments, y + offset);
                     }
-                    let edges = Self::edges(&style, space.width);
-                    margins.add(edges.margin(0));
-                    let top = y + margins.size();
+                    let through = self.leading_margin(id, space.width, depth + 1, &mut margins);
+                    let top = y + margins.offset(leading);
                     let mut top = line.exclusions.clearance(top, style.clear);
                     let share_floats = matches!(style.display, Display::Block | Display::ListItem)
-                        && !style.scrolls_content()
+                        && (!style.scrolls_content() || self.viewport_overflow == Some(id))
                         && style.column_count.is_none()
                         && style.column_width.is_none()
                         && (style.writing_mode == WritingMode::HorizontalTb)
@@ -3001,6 +3486,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                                     && style.opacity == 1.0
                                     && !style.establishes_containing_block())
                                 .then_some(&mut floated),
+                                adjoin: [false; 2],
+                                trailing: None,
                                 x: 0.0,
                                 y: top,
                             });
@@ -3017,16 +3504,13 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         let x = left
                             + block_left(child.edges, child.fragment.rect.width, available, parent);
                         child.fragment.rect = child.fragment.rect.offset(x, top);
-                        let collapses_through = style.display == Display::Block
-                            && style.clear == crate::css::Clear::None
-                            && !style.scrolls_content()
-                            && child.fragment.rect.height == 0.0
-                            && child.fragment.children.iter().all(empty_block_fragment);
-                        if !collapses_through {
+                        if !through || child.fragment.rect.height != 0.0 {
                             y = top + child.fragment.rect.height;
                             margins = CollapsedMargins::default();
+                            leading = false;
                         }
                         margins.add(child.edges.margin(2));
+                        margins.merge(&child.trailing);
                         fragments.push(child.fragment);
                     }
                 }
@@ -3044,14 +3528,21 @@ impl<M: TextMeasurer> Engine<'_, M> {
             && parent.display == Display::Block
             && !parent.scrolls_content()
             && Self::edges(parent, space.width).frame(2) == 0.0;
-        let trailing = if omit_trailing_margin {
-            0.0
+        let offset = margins.offset(leading);
+        if inline.height > 0.0 {
+            push_content(&mut fragments, inline, y + offset, &mut y);
+            margins = CollapsedMargins::default();
         } else {
-            margins.size()
-        };
-        push_content(&mut fragments, inline, y + trailing, &mut y);
+            append_fragments(&mut fragments, inline.fragments, y + offset);
+            if !omit_trailing_margin && !adjoin[1] {
+                y += offset;
+            }
+        }
         if let Some(context) = shared {
-            line.exclusions.translate_origin(-context.x, -context.y);
+            if adjoin[1] && let Some(trailing) = context.trailing {
+                *trailing = margins;
+            }
+            line.exclusions.restore_origin(origin);
             *context.exclusions = line.exclusions;
             if let Some(paint) = context.paint {
                 paint.extend(floated.drain(..).map(|mut fragment| {
@@ -3121,7 +3612,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         // fixed backdrop cannot cover a later relatively positioned panel.
         if !positioned.is_empty()
             && fragments.iter().any(|fragment| {
-                fragment.node.is_some_and(|node| {
+                fragment.source().is_some_and(|node| {
                     self.styles.get(&node).is_some_and(|s| {
                         matches!(s.position, Position::Relative | Position::Sticky)
                     })
@@ -3136,10 +3627,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .collect();
             let mut normal = Vec::with_capacity(fragments.len());
             for fragment in fragments {
-                if let Some(node) = fragment.node
+                if let Some(node) = fragment.source()
                     && let Some(style) = self.styles.get(&node)
                     && matches!(style.position, Position::Relative | Position::Sticky)
-                    && matches!(fragment.kind, FragmentKind::Box(_))
+                    && matches!(&fragment.kind, FragmentKind::Box(paint) if !paint.inline_box)
                 {
                     positioned.push((style.z_index.unwrap_or(0), fragment));
                 } else {
@@ -3149,7 +3640,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             fragments = normal;
             positioned.sort_by_key(|(_, fragment)| {
                 fragment
-                    .node
+                    .source()
                     .and_then(|node| order.get(&node).copied())
                     .unwrap_or(usize::MAX)
             });
@@ -3219,10 +3710,6 @@ impl<M: TextMeasurer> Engine<'_, M> {
         } else if matches!(name, "img" | "canvas")
             || forms::is_html(node, "iframe")
             || svg::is_root(node)
-            || (style.display == Display::Inline
-                && style.white_space == WhiteSpace::NoWrap
-                && line.allows_wrapping()
-                && !node.children.is_empty())
             || matches!(
                 style.display,
                 Display::InlineBlock
@@ -3242,29 +3729,63 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 depth + 1,
             ) {
                 let table_only = style.display == Display::InlineBlock
-                    && matches!(child.fragment.children.as_slice(), [only] if only.node.is_some_and(|node| self.style(node).display == Display::Table));
-                line.atomic(child, style.vertical_align, table_only, self.measure);
+                    && matches!(child.fragment.children.as_slice(), [only] if only.source().is_some_and(|node| self.style(node).display == Display::Table));
+                let own = self.control_baseline(id, &style, &child);
+                line.atomic(child, style.vertical_align, table_only, own, self.measure);
             }
         } else {
             let children = self.children(id);
+            let edges = Self::edges(&style, space.width);
+            let sized = (0..4).any(|side| edges.frame(side) != 0.)
+                || edges.margin(1) != 0.
+                || edges.margin(3) != 0.;
             if children.is_empty()
+                && !sized
                 && (node.attribute("id").is_some()
                     || name == "a" && node.attribute("name").is_some())
             {
                 line.anchor(id);
             }
             let previous = line.enter_bidi(&style);
+            // Text alone defines the area of most elements. Others get a box
+            // for their decoration, and to be measured around atomic contents.
+            let boxed = !children.is_empty() || sized;
+            let boxed = boxed
+                && (inline::boxes::decorated(&style, &edges)
+                    || children.iter().any(|&child| {
+                        let node = self.document.node(child);
+                        node.name().is_some()
+                            && (matches!(node.name(), Some("img" | "canvas" | "iframe" | "svg"))
+                                || !matches!(
+                                    self.style(child).display,
+                                    Display::Inline | Display::Contents | Display::None
+                                ))
+                    }));
+            if style.white_space == WhiteSpace::NoWrap
+                && line.allows_wrapping()
+                && !children.is_empty()
+            {
+                let width = self.intrinsic(id, depth + 1).max;
+                line.keep_together(
+                    width + edges.horizontal() + edges.margin(1) + edges.margin(3),
+                    self.measure,
+                );
+            }
+            if boxed {
+                line.open(id, &style, &edges, space.width);
+            }
+            // The end edges stay on the line of the last word.
             let end = if style.right_to_left { 3 } else { 1 };
-            let padding = style.padding[end]
-                .resolve(space.width)
-                .unwrap_or_default()
-                .max(0.);
-            let last = if padding > 0. {
+            let tail = std::mem::take(&mut line.tail) + edges.margin(end) + edges.frame(end);
+            let last = if tail > 0. {
                 children.iter().rev().copied().find(|&child| {
-                    !matches!(
-                        self.style(child).position,
-                        Position::Absolute | Position::Fixed
-                    )
+                    match &self.document.node(child).kind {
+                        NodeKind::Text(text) => !text.chars().all(inline::css_space),
+                        _ => !matches!(
+                            self.style(child).position,
+                            Position::Absolute | Position::Fixed
+                        ),
+                    }
                 })
             } else {
                 None
@@ -3275,7 +3796,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         child,
                         self.document.display_text(child, text),
                         Rc::clone(&style),
-                        padding,
+                        tail,
                         self.measure,
                     ),
                     NodeKind::Text(text) => line.text(
@@ -3284,11 +3805,17 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         Rc::clone(&style),
                         self.measure,
                     ),
-                    NodeKind::Element { .. } => self.inline_children(child, line, space, depth + 1),
+                    NodeKind::Element { .. } => {
+                        line.tail = if Some(child) == last { tail } else { 0. };
+                        self.inline_children(child, line, space, depth + 1);
+                        line.tail = 0.;
+                    }
                     _ => {}
                 }
             }
-            line.end_padding(padding);
+            if boxed {
+                line.close(self.measure);
+            }
             line.leave_bidi(previous);
         }
     }
@@ -3306,17 +3833,7 @@ fn append_fragments(fragments: &mut Vec<Fragment>, children: Vec<Fragment>, top:
     }));
 }
 
-fn empty_block_fragment(fragment: &Fragment) -> bool {
-    match &fragment.kind {
-        FragmentKind::Box(paint) if paint.viewport_fixed => true,
-        FragmentKind::Box(paint) if fragment.rect.height == 0.0 && !paint.clip => {
-            fragment.children.iter().all(empty_block_fragment)
-        }
-        _ => false,
-    }
-}
-
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct CollapsedMargins {
     positive: f64,
     negative: f64,
@@ -3330,6 +3847,23 @@ impl CollapsedMargins {
 
     fn size(&self) -> f64 {
         self.positive + self.negative
+    }
+
+    fn offset(&self, escaped: bool) -> f64 {
+        if escaped { 0.0 } else { self.size() }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.add(other.positive);
+        self.add(other.negative);
+    }
+}
+
+fn zero_minimum(size: Size) -> bool {
+    match size {
+        Size::Auto => true,
+        Size::Length(length) => length.pixels == 0.0 && length.percent == 0.0,
+        _ => false,
     }
 }
 

@@ -1,7 +1,8 @@
 mod evaluation;
 
+use crate::hash::{HashMap, HashSet};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, VecDeque},
     io::Read,
     path::{Path, PathBuf},
     sync::Arc,
@@ -323,8 +324,73 @@ impl Realm {
         let meta = self.object(ObjectKind::Ordinary)?;
         self.objects[meta.0].prototype = None;
         self.create_data_property(meta, "url".into(), url)?;
+        let resolve = self.function_builtin("resolve", 1, Native::ModuleMetaResolve(scope));
+        self.create_data_property(meta, "resolve".into(), Value::Object(resolve))?;
         self.modules.meta.insert(scope, meta);
         Ok(Value::Object(meta))
+    }
+
+    /// `import.meta.resolve`: the import map and base URL of the calling
+    /// module, without fetching anything.
+    pub(super) fn module_meta_resolve(
+        &mut self,
+        scope: ScopeId,
+        specifier: Value,
+    ) -> RuntimeResult<Value> {
+        let specifier = self.as_string(specifier)?.to_string_lossy();
+        self.modules
+            .scopes
+            .get(&scope)
+            .and_then(|origin| resolve_specifier(&self.modules.maps, &origin.url, &specifier))
+            .map(|url| Value::String(url.as_str().into()))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Type,
+                    format!("cannot resolve module specifier {specifier:?}"),
+                )
+                .into()
+            })
+    }
+
+    /// Bytes and media type of a `data:` URL, or of a blob URL created by this
+    /// page (or by the page that owns this worker). None means a network URL.
+    fn local_module(&self, url: &Url) -> Option<Result<(std::sync::Arc<[u8]>, String), String>> {
+        let mut key = url.clone();
+        key.set_fragment(None);
+        match url.scheme() {
+            "blob" => Some(
+                self.object_url(key.as_str())
+                    .ok_or_else(|| "unknown object URL".into()),
+            ),
+            "data" => Some(
+                data_url::DataUrl::process(key.as_str())
+                    .ok()
+                    .and_then(|data| {
+                        let (bytes, _) = data.decode_to_vec().ok()?;
+                        Some((bytes.into(), data.mime_type().to_string()))
+                    })
+                    .ok_or_else(|| "invalid data URL".into()),
+            ),
+            _ => None,
+        }
+    }
+
+    fn local_script_module(&self, url: &Url) -> Option<Result<PrefetchedModule, String>> {
+        Some(self.local_module(url)?.and_then(|(bytes, mime)| {
+            if !super::worker::javascript_mime(&mime) {
+                return Err(format!("expected a JavaScript module, received {mime:?}"));
+            }
+            let source = String::from_utf8_lossy(&bytes);
+            Ok(PrefetchedModule::from((
+                url.clone(),
+                source.trim_start_matches('\u{feff}').to_owned(),
+                ScriptDigests::new(&bytes),
+            )))
+        }))
+    }
+
+    pub(super) fn set_module_referrer(&mut self, url: Url) {
+        self.modules.script_url = Some(url);
     }
 
     pub(super) fn install_module_source(&mut self, wasm_prototype: ObjectId) {
@@ -404,9 +470,21 @@ impl Realm {
             DataKind::Text => "text",
             DataKind::Bytes => "bytes",
         };
-        let (response_url, bytes, digests) = loader
-            .module_data(&url, &self.script_policy, &attributes, media)
-            .map_err(|message| Error::new(ErrorKind::Type, message))?;
+        let (response_url, bytes, digests) = if let Some(local) = self.local_module(&url) {
+            let (bytes, mime) = local.map_err(|message| Error::new(ErrorKind::Type, message))?;
+            let essence = mime.split(';').next().unwrap_or_default().trim();
+            if kind == DataKind::Json
+                && !matches!(essence, "application/json" | "text/json")
+                && !essence.ends_with("+json")
+            {
+                return Err(Error::new(ErrorKind::Type, "expected a JSON module").into());
+            }
+            (url.clone(), bytes.to_vec(), ScriptDigests::new(&bytes))
+        } else {
+            loader
+                .module_data(&url, &self.script_policy, &attributes, media)
+                .map_err(|message| Error::new(ErrorKind::Type, message))?
+        };
         if bytes.len() > self.limits.source_bytes {
             return Err(
                 Error::new(ErrorKind::Limit, "module source exceeds the byte limit").into(),
@@ -449,8 +527,11 @@ impl Realm {
             order: 0,
             cycle_root: id,
             imports: Vec::new(),
-            exports: HashMap::from([("default".into(), Binding::Local(scope, "default".into()))]),
-            indirect: HashMap::new(),
+            exports: HashMap::from_iter([(
+                "default".into(),
+                Binding::Local(scope, "default".into()),
+            )]),
+            indirect: HashMap::default(),
             stars: Vec::new(),
             namespaces: [None; 2],
             linked: true,
@@ -865,11 +946,13 @@ impl Realm {
         if depth >= MAX_MODULE_DEPTH {
             return Err(Error::new(ErrorKind::Limit, "module dependency depth exceeded").into());
         }
-        let fetched = prefetched.unwrap_or_else(|| {
-            loader
-                .module(&url, &self.script_policy, attributes)
-                .map(PrefetchedModule::from)
-        });
+        let fetched = prefetched
+            .or_else(|| self.local_script_module(&url))
+            .unwrap_or_else(|| {
+                loader
+                    .module(&url, &self.script_policy, attributes)
+                    .map(PrefetchedModule::from)
+            });
         let PrefetchedModule {
             url: final_url,
             source,
@@ -973,8 +1056,8 @@ impl Realm {
             order: 0,
             cycle_root: id,
             imports: Vec::new(),
-            exports: HashMap::new(),
-            indirect: HashMap::new(),
+            exports: HashMap::default(),
+            indirect: HashMap::default(),
             stars: Vec::new(),
             namespaces: [None; 2],
             linked: false,
@@ -1006,7 +1089,7 @@ impl Realm {
                 }
                 self.module_dependency(id, &base, request, loader, graph, depth)?;
             }
-            let mut source_bindings = HashMap::new();
+            let mut source_bindings = HashMap::default();
             for request in module.imports {
                 if request.request.phase == ImportPhase::Source {
                     let url =
@@ -1113,6 +1196,7 @@ impl Realm {
                 return None;
             }
             resolve_specifier(&self.modules.maps, base, &request.specifier)
+                .filter(|url| !matches!(url.scheme(), "blob" | "data"))
                 .filter(|url| loader.module_allowed(url, &self.script_policy, &attributes))
         };
         let Some(first) = resolve(&requests[0]) else {
@@ -1211,7 +1295,7 @@ impl Realm {
             let unit = &self.modules.units[id];
             let scope = unit.scope;
             let imports = unit.imports.clone();
-            let mut aliases = HashMap::new();
+            let mut aliases = HashMap::default();
             for (module, name, local) in imports {
                 let binding = match name {
                     ImportName::Named(name) => self.require_export(module, &name)?,
@@ -1233,7 +1317,7 @@ impl Realm {
 
     fn require_export(&self, module: ModuleId, name: &str) -> RuntimeResult<Binding> {
         self.modules
-            .resolve_export(module, name, &mut HashSet::new())
+            .resolve_export(module, name, &mut HashSet::default())
             .ok()
             .flatten()
             .ok_or_else(|| {
@@ -1264,7 +1348,7 @@ impl Realm {
     }
 
     fn read_export(&mut self, mut binding: Binding) -> RuntimeResult<Value> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         loop {
             match binding {
                 Binding::Source(id) => return Ok(Value::Object(id)),
@@ -1320,7 +1404,7 @@ impl Realm {
         {
             return Ok(());
         }
-        if !self.modules.ready_for_sync(module, &mut HashSet::new()) {
+        if !self.modules.ready_for_sync(module, &mut HashSet::default()) {
             return Err(
                 Error::new(ErrorKind::Type, "deferred module is already evaluating").into(),
             );
@@ -1339,7 +1423,7 @@ impl Realm {
         }
         let mut names = BTreeSet::new();
         self.modules
-            .export_names(module, true, &mut HashSet::new(), &mut names);
+            .export_names(module, true, &mut HashSet::default(), &mut names);
         let object = self.object(ObjectKind::ModuleNamespace { module, deferred })?;
         self.objects[object.0].prototype = None;
         self.objects[object.0].extensible = false;
@@ -1362,7 +1446,7 @@ impl Realm {
             }
             if let Ok(Some(binding)) =
                 self.modules
-                    .resolve_export(module, &name, &mut HashSet::new())
+                    .resolve_export(module, &name, &mut HashSet::default())
             {
                 let index = self.modules.getters.len();
                 self.modules.getters.push(binding);
@@ -1484,4 +1568,11 @@ fn resolve_specifier(
             .then_some(joined);
     }
     url
+}
+
+impl super::dom::ScriptPage {
+    /// Whether `import()` is waiting for its host to call back with a loader.
+    pub fn has_pending_module_imports(&self) -> bool {
+        self.realm.has_pending_module_imports()
+    }
 }

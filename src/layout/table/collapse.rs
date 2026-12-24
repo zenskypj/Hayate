@@ -2,11 +2,8 @@
 //! contributed by a neighbouring cell (or by a row) affects both content boxes.
 //! Work on intervals along grid lines, without expanding a rowspan × colspan
 //! into individual slots.
-use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
-};
+use crate::hash::HashMap;
+use std::{cmp::Ordering, collections::BTreeMap, rc::Rc};
 
 use crate::{
     css::{Border, BorderStyle, Color, ComputedStyle, Display, Length, Position, Size},
@@ -141,7 +138,7 @@ impl Grid {
         styles: &HashMap<NodeId, Rc<ComputedStyle>>,
     ) -> (Collapsed, HashMap<NodeId, [f64; 4]>) {
         let mut result = Collapsed::default();
-        let mut used = HashMap::new();
+        let mut used = HashMap::default();
         // The active set contains at most two neighbours of each box type.
         // A line with no cell edge inside the grid crosses a spanning cell.
         let mut active: Vec<(Candidate, Stroke)> = Vec::new();
@@ -303,7 +300,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
             let (collapsed, used) = grid.resolve(&self.styles);
             // Layout owns these copies. The cascade and getComputedStyle keep
             // the specified borders, while client boxes use the resolved halves.
-            let mut cache = HashMap::new();
+            let mut cache = HashMap::default();
             for node in std::iter::once(id).chain(cells.iter().map(|c| c.id)) {
                 let widths = used.get(&node).copied().unwrap_or_default();
                 let style = self.styles.get_mut(&node).unwrap();
@@ -365,7 +362,7 @@ fn lift_foreground(
     for mut child in parent.children.drain(..) {
         let above = matches!(child.kind, FragmentKind::Text(_) | FragmentKind::Image(_))
             || child
-                .node
+                .source()
                 .and_then(|id| styles.get(&id))
                 .is_some_and(|style| {
                     style.position != Position::Static
@@ -386,7 +383,7 @@ fn lift_foreground(
             blocks.push(child);
         }
     }
-    parent.children = blocks;
+    parent.children = blocks.into();
 }
 
 impl Collapsed {
@@ -403,7 +400,7 @@ impl Collapsed {
         }
         let mut foreground = Vec::new();
         for cell in output.iter_mut().filter(|f| {
-            f.node
+            f.source()
                 .and_then(|id| styles.get(&id))
                 .is_some_and(|s| s.display == Display::TableCell && s.position == Position::Static)
         }) {
@@ -469,6 +466,7 @@ impl Collapsed {
             };
             output.push(Fragment {
                 node: None,
+                generated: None,
                 rect,
                 cursor: style.cursor,
                 pointer_events: false,
@@ -479,7 +477,7 @@ impl Collapsed {
                     style.color,
                     false,
                 )),
-                children: Vec::new(),
+                children: super::super::Fragments::new(),
             });
         }
         output.extend(foreground);

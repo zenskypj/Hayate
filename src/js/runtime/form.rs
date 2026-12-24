@@ -839,6 +839,7 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         let id = self.object(ObjectKind::Ordinary)?;
+        self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().validity_prototype);
         for (field, (name, _)) in crate::html::forms::Validity::default()
             .flags()
             .into_iter()

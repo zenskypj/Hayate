@@ -558,7 +558,7 @@ mod tests {
                 modules: Some(Arc::new(BackgroundModules {
                     page_html: None,
                     entries: vec![("main.js".into(), main.clone())],
-                    files: Arc::new(std::collections::HashMap::from([
+                    files: Arc::new(std::collections::HashMap::from_iter([
                         ("main.js".into(), main),
                         ("dep.js".into(), Arc::from("export const answer = 42;")),
                     ])),

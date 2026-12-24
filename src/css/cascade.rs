@@ -1,6 +1,6 @@
+use crate::hash::{HashMap, HashSet};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     rc::Rc,
     sync::Arc,
 };
@@ -33,6 +33,7 @@ impl Default for Viewport {
 pub(crate) const USER_AGENT_CSS: &str = include_str!("../layout/default.css");
 
 thread_local! {
+    static NEXT_SHEET: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     /// Diagnostic accumulators for `KAZE_TRACE` (single-threaded layout).
     pub(crate) static ORDERED_NANOS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     pub(crate) static ORDERED_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -48,6 +49,7 @@ pub struct Cascade {
     subjects: HashMap<Option<super::PseudoElement>, Subjects>,
     ancestor_classes: HashMap<NodeId, u64>,
     building_queries: Vec<super::ContainerQueries>,
+    building_scope: Option<Arc<super::selectors::Scoping>>,
     pub(crate) has_container_queries: bool,
     pub(super) has_container_rules: bool,
     /// Style queries can target any ancestor, including display: contents.
@@ -60,25 +62,105 @@ pub struct Cascade {
     pub(crate) has_generated_rules: bool,
     pub(crate) has_placeholder_rules: bool,
     pub(crate) has_marker_rules: bool,
+    /// Whether the page itself styles the button of file inputs.
+    pub(crate) has_file_button_rules: bool,
     pub(super) registrations: HashMap<String, super::Registration>,
     pub(super) keyframes: HashMap<String, Vec<(f64, Declaration)>>,
     pub(crate) animation_time: Option<f64>,
     pub(crate) transitions: Option<Rc<RefCell<super::TransitionState>>>,
     pub(crate) pending_animation: Cell<bool>,
     /// Custom-property maps shared between siblings that declare the same
-    /// values on top of the same parent style.
-    pub(super) custom_cache:
-        RefCell<HashMap<(usize, String), Rc<super::computed::CustomProperties>>>,
-    /// Computed styles shared between elements with identical style inputs.
-    pub(super) style_cache: RefCell<HashMap<(usize, u64, u64), Rc<crate::css::ComputedStyle>>>,
+    /// values on top of the same parent style. The second map is the parent,
+    /// whose address in the key must not be reused.
+    pub(super) custom_cache: RefCell<HashMap<(usize, String), [Rc<super::computed::CustomProperties>; 2]>>,
+    /// Computed styles shared between elements with identical style inputs,
+    /// and with the following layout of the same document.
+    pub(super) style_cache: RefCell<HashMap<StyleKey, SharedStyle>>,
+    pub(super) style_pass: Cell<u64>,
+    /// The style being computed depends on its position among siblings.
+    pub(super) unshared: Cell<bool>,
+    /// Set once any style used `sibling-index()` or `sibling-count()`.
+    pub(crate) positional: Cell<bool>,
+    pub(crate) initial: Rc<crate::css::ComputedStyle>,
+    dependencies: super::invalidation::Dependencies,
+    kept: RefCell<Kept>,
+    /// Identifies a shadow tree's sheet in shared host styles.
+    pub(super) serial: u64,
+    shadow_sheets: RefCell<Vec<(SheetInputs, Rc<Cascade>)>>,
+    /// Boxes for the next layout of the same page.
+    pub(crate) boxes: RefCell<crate::layout::Boxes>,
     /// Diagnostic switch that disables style sharing for comparisons.
     pub(super) share_styles: bool,
     /// Read once while building the cascade, never in the selector hot path.
     trace: bool,
 }
 
+/// The style of one element in the previous layout.
+#[derive(Debug)]
+pub(crate) struct StyleRecord {
+    pub(crate) parent: Rc<crate::css::ComputedStyle>,
+    /// Before transitions.
+    pub(crate) target: Rc<crate::css::ComputedStyle>,
+    /// The style used for layout. Missing while a transition ran.
+    pub(crate) settled: Option<Rc<crate::css::ComputedStyle>>,
+    pub(crate) pseudos: Option<Box<PseudoStyles>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PseudoStyles {
+    /// Also the button of a file input, which has no placeholder.
+    pub(crate) placeholder: Option<Rc<crate::css::ComputedStyle>>,
+    pub(crate) backdrop: Option<Rc<crate::css::ComputedStyle>>,
+    pub(crate) marker: Option<Rc<crate::css::ComputedStyle>>,
+    pub(crate) before: Option<Rc<crate::css::ComputedStyle>>,
+    pub(crate) after: Option<Rc<crate::css::ComputedStyle>>,
+}
+
+/// Styles by element, with the document they were computed for.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    snapshot: super::invalidation::Snapshot,
+    pub(crate) records: Vec<Option<StyleRecord>>,
+    pub(crate) root_size: f64,
+    /// Number of nodes that had a style.
+    pub(crate) styled: usize,
+}
+
+impl Kept {
+    pub(crate) fn update<'a>(
+        &'a mut self,
+        cascade: &Cascade,
+        document: &'a Document,
+        forms: &FormState,
+    ) -> super::invalidation::Changes<'a> {
+        self.snapshot.update(&cascade.dependencies, document, forms)
+    }
+}
+
+pub(crate) struct KeptStyles {
+    elements: Kept,
+    styles: HashMap<StyleKey, SharedStyle>,
+    shadow_sheets: Vec<(SheetInputs, Rc<Cascade>)>,
+}
+
+const HOST_RULE: usize = 1 << (usize::BITS - 1);
+
+/// Parent style, root font size, and the matched declarations.
+pub(super) type StyleKey = (usize, u64, u64, u64);
+
+#[derive(Debug)]
+pub(super) struct SharedStyle {
+    pub(super) style: Rc<crate::css::ComputedStyle>,
+    /// The key holds this address, so it must not be reused.
+    pub(super) _parent: Rc<crate::css::ComputedStyle>,
+    pub(super) pass: u64,
+    /// Sampled at one animation time.
+    pub(super) moving: bool,
+}
+
 // These inputs retain the active sheets in cascade order. A freshly
 // parsed sheet is always a miss, even if a previous Arc reused its address.
+#[derive(Debug)]
 enum Source {
     Parsed(std::sync::Arc<Stylesheet>),
     Text(String),
@@ -94,7 +176,7 @@ impl PartialEq for Source {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct SheetInputs {
     quirks: bool,
     viewport: Viewport,
@@ -167,11 +249,16 @@ impl SheetInputs {
                 _ => {}
             }
         }
-        for &node in document
-            .adopted_style_sheets
-            .iter()
-            .filter(|_| root == Document::ROOT)
-        {
+        let adopted = if root == Document::ROOT {
+            document.adopted_style_sheets.as_slice()
+        } else {
+            document
+                .node(root)
+                .platform
+                .as_ref()
+                .map_or(&[][..], |s| s.sheets.as_slice())
+        };
+        for &node in adopted {
             let (media, disabled) = &document.constructed_stylesheets[&node];
             if !disabled
                 && media.as_deref().is_none_or(|media| {
@@ -235,10 +322,12 @@ impl ShadowStyles {
         document: &Document,
         viewport: Viewport,
         resources: &crate::resources::Resources,
+        outer: &Cascade,
     ) -> Option<Self> {
         let (flat, scopes) = document.flat_tree()?;
-        let mut sheets = HashMap::new();
-        let mut compiled: Vec<(SheetInputs, Rc<Cascade>)> = Vec::new();
+        let mut sheets = HashMap::default();
+        let mut compiled = outer.shadow_sheets.borrow_mut();
+        let mut used = HashSet::default();
         for (node, _) in flat.walk(Document::ROOT) {
             let Some(root) = document.shadow_root(node) else {
                 continue;
@@ -250,14 +339,20 @@ impl ShadowStyles {
                 } else {
                     let mut sheet = inputs.build();
                     sheet.add_user_agent_css(USER_AGENT_CSS);
+                    sheet.serial = NEXT_SHEET.with(|next| next.replace(next.get() + 1));
                     let sheet = Rc::new(sheet);
-                    if compiled.len() < 64 {
+                    if compiled.len() < 128 {
                         compiled.push((inputs, Rc::clone(&sheet)));
                     }
                     sheet
                 };
+            if used.insert(Rc::as_ptr(&sheet)) {
+                sheet.next_style_pass();
+            }
             sheets.insert(root, sheet);
         }
+        compiled.retain(|(_, sheet)| used.contains(&Rc::as_ptr(sheet)));
+        drop(compiled);
         Some(Self {
             document: flat,
             scopes,
@@ -269,16 +364,31 @@ impl ShadowStyles {
         self.sheets.get(self.scopes.get(&node)?).map(Rc::as_ref)
     }
 
-    pub fn host(&self, document: &Document, node: NodeId) -> Option<&Cascade> {
-        self.sheets
-            .get(&document.shadow_root(node)?)
-            .map(Rc::as_ref)
+    pub fn host<'a>(
+        &'a self,
+        document: &Document,
+        node: NodeId,
+        outer: &'a Cascade,
+    ) -> Option<&'a Cascade> {
+        if let Some(root) = document.shadow_root(node) {
+            return self.sheets.get(&root).map(Rc::as_ref);
+        }
+        if document.node(node).attribute("part").is_some()
+            && let Some(host) = document.containing_shadow_host(node)
+        {
+            return Some(self.scope(host).unwrap_or(outer));
+        }
+        // A distributed child also receives ::slotted rules from its slot's scope.
+        let slot = self.document.node(node).parent?;
+        if document.node(node).parent == Some(slot) {
+            return None;
+        }
+        self.scope(slot)
     }
 }
 
-/// Reuse compiled rule indices across synchronous layout queries. Node
-/// matches, custom properties and computed styles never survive the layout
-/// pass. Previous container sizes seed the next fixed-point iteration when
+/// Reuse compiled rule indices across synchronous layout queries. Styles
+/// used by one layout stay available to the next one. Previous container sizes seed the next fixed-point iteration when
 /// the viewport and stylesheets match. Layout remeasures every container.
 #[derive(Default)]
 pub(crate) struct LayoutCascade(Option<(SheetInputs, Cascade)>);
@@ -301,10 +411,22 @@ impl LayoutCascade {
             self.0 = Some((next, cascade));
         }
         let cascade = &mut self.0.as_mut().unwrap().1;
-        cascade.style_cache.get_mut().clear();
-        cascade.custom_cache.get_mut().clear();
-        cascade.query_styles.get_mut().clear();
+        // Registered properties belong to the document, not to its sheets.
+        if !document.registered_properties.is_empty() {
+            cascade.style_cache.get_mut().clear();
+        }
+        cascade.next_style_pass();
         cascade
+    }
+
+    /// Forgets the styles kept for the next layout.
+    pub(crate) fn release_styles(&mut self) {
+        if let Some((_, cascade)) = &mut self.0 {
+            cascade.style_cache.get_mut().clear();
+            cascade.kept.take();
+            cascade.shadow_sheets.get_mut().clear();
+            cascade.boxes.take();
+        }
     }
 }
 
@@ -329,6 +451,63 @@ impl Cascade {
             }
             self.ancestor_classes.insert(id, bits);
         }
+    }
+
+    /// Styles by element cannot carry over when they depend on measured
+    /// containers or on slot distribution.
+    pub(crate) fn keeps_styles(&self, distributed: bool) -> bool {
+        self.share_styles
+            && !distributed
+            && !self.has_container_queries
+            && !self.has_container_rules
+    }
+
+    pub(crate) fn take_kept(&self) -> Kept {
+        self.kept.take()
+    }
+
+    pub(crate) fn keep(&self, kept: Kept) {
+        self.kept.replace(kept);
+    }
+
+    /// Whether a style must be computed again although its inputs match.
+    pub(crate) fn volatile(&self, style: &crate::css::ComputedStyle) -> bool {
+        style.animated_by(&self.keyframes)
+    }
+
+    /// Hides everything earlier layouts left, for `KAZE_LAYOUT_VERIFY`.
+    pub(crate) fn set_aside_styles(&self) -> KeptStyles {
+        self.custom_cache.borrow_mut().clear();
+        KeptStyles {
+            elements: self.kept.take(),
+            styles: self.style_cache.take(),
+            shadow_sheets: self.shadow_sheets.take(),
+        }
+    }
+
+    pub(crate) fn restore_styles(&self, kept: KeptStyles) {
+        self.custom_cache.borrow_mut().clear();
+        self.kept.replace(kept.elements);
+        self.style_cache.replace(kept.styles);
+        self.shadow_sheets.replace(kept.shadow_sheets);
+    }
+
+    fn next_style_pass(&self) {
+        let pass = self.style_pass.get();
+        self.style_cache
+            .borrow_mut()
+            .retain(|_, entry| entry.pass == pass && !entry.moving);
+        self.style_pass.set(pass + 1);
+        self.custom_cache.borrow_mut().clear();
+        self.query_styles.borrow_mut().clear();
+    }
+
+    /// The paint tree owns all values it needs. Retain rule indices, shared
+    /// styles and container sizes, but release other per-pass values before
+    /// scripts resume.
+    pub(crate) fn finish_paint(&mut self) {
+        self.custom_cache.get_mut().clear();
+        self.query_styles.get_mut().clear();
     }
 
     pub(crate) fn clear_ancestors(&mut self) {
@@ -506,7 +685,7 @@ enum Origin {
 }
 
 fn is_group(name: &str) -> bool {
-    ["layer", "media", "supports", "container"]
+    ["layer", "media", "supports", "container", "scope"]
         .iter()
         .any(|group| name.eq_ignore_ascii_case(group))
 }
@@ -528,6 +707,8 @@ struct Priority<'a> {
     inline: bool,
     layer: &'a [u32],
     specificity: Specificity,
+    /// The closest `@scope` root wins a tie.
+    near: std::cmp::Reverse<u32>,
 }
 
 impl<'a> Priority<'a> {
@@ -546,6 +727,7 @@ impl<'a> Priority<'a> {
             inline,
             layer,
             specificity,
+            near: std::cmp::Reverse(u32::MAX),
         }
     }
 }
@@ -664,7 +846,11 @@ impl Cascade {
                     }
                 }
                 Rule::Qualified { prelude, block } => {
-                    if let Some(selectors) = parse_selector_list(prelude) {
+                    let selectors = match &self.building_scope {
+                        Some(scope) => scope.selectors(prelude),
+                        None => parse_selector_list(prelude),
+                    };
+                    if let Some(selectors) = selectors {
                         self.collect_style_block(block, origin, parent, &selectors.into(), 0);
                     }
                 }
@@ -757,6 +943,7 @@ impl Cascade {
                         "media",
                         "supports",
                         "container",
+                        "scope",
                         "layer",
                         "keyframes",
                         "font-face",
@@ -798,11 +985,16 @@ impl Cascade {
                             self.rules.len(),
                             ordinal,
                         );
+                        selector.dependencies(&mut self.dependencies);
                         match selector.pseudo {
                             Some(super::PseudoElement::Placeholder) => {
                                 self.has_placeholder_rules = true
                             }
                             Some(super::PseudoElement::Marker) => self.has_marker_rules = true,
+                            Some(super::PseudoElement::Backdrop) => {}
+                            Some(super::PseudoElement::FileSelectorButton) => {
+                                self.has_file_button_rules |= matches!(origin, Origin::Author);
+                            }
                             Some(_) => self.has_generated_rules = true,
                             None => {}
                         }
@@ -868,6 +1060,15 @@ impl Cascade {
             {
                 collect(self, layer);
             }
+        } else if name.eq_ignore_ascii_case("scope") {
+            let parent_rule = style.map(|(selectors, _)| selectors);
+            if let Some(scope) =
+                super::selectors::Scoping::parse(prelude, self.building_scope.as_ref(), parent_rule)
+            {
+                let outer = self.building_scope.replace(scope);
+                self.collect(&rules_from_components(block.to_vec()), origin, parent);
+                self.building_scope = outer;
+            }
         } else if name.eq_ignore_ascii_case("container") {
             if let Some(queries) = super::ContainerQueries::parse(prelude) {
                 self.has_container_rules = true;
@@ -914,7 +1115,26 @@ impl Cascade {
         forms: Option<&FormState>,
     ) -> Vec<Entry<'a>> {
         let mut entries = self.ordered(document, node, forms);
-        let mut shadow = host.ordered_in_scope(document, node, forms, None, true);
+        let pseudo = if document.shadow_root(node).is_some() {
+            None
+        } else if document.node(node).attribute("part").is_some()
+            && document.containing_shadow_host(node).is_some()
+        {
+            Some(super::PseudoElement::Part)
+        } else {
+            Some(super::PseudoElement::Slotted)
+        };
+        let mut shadow = host.ordered_in_scope(document, node, forms, pseudo, true);
+        // Both sheets number their rules from zero. Shared styles need to
+        // tell them apart.
+        for entry in &mut shadow {
+            entry.rule = entry.rule.map(|rule| rule | HOST_RULE);
+        }
+        if pseudo == Some(super::PseudoElement::Part) {
+            let split = entries.partition_point(|entry| !entry.declaration.important);
+            entries.splice(split..split, shadow);
+            return entries;
+        }
         // Encapsulation order reverses for important declarations.
         let normal = shadow.partition_point(|entry| !entry.declaration.important);
         let after_ua = entries.partition_point(|entry| {
@@ -1021,30 +1241,36 @@ impl Cascade {
             let selectors = subjects
                 .iter()
                 .map(|subject| &rule.selectors[subject.selector]);
-            if let Some(specificity) = selectors
+            if let Some((specificity, near)) = selectors
                 .filter(|selector| {
                     if self.trace {
                         SELECTORS.with(|value| value.set(value.get() + 1));
                     }
-                    if host {
+                    if host && pseudo.is_none() {
                         selector.matches_shadow_host(document, node, forms)
                     } else {
                         selector.matches_target(document, node, forms, pseudo)
                     }
                 })
-                .map(|selector| selector.specificity)
+                .map(|selector| {
+                    let near = selector.scope_distance(document, node, forms);
+                    (selector.specificity, std::cmp::Reverse(near))
+                })
                 .max()
             {
                 candidates.extend(rule.declarations.iter().map(|declaration| {
                     (
-                        Priority::new(
-                            declaration,
-                            rule.origin,
-                            false,
-                            self.layers[rule.origin as usize]
-                                .priority(rule.layer, declaration.important),
-                            specificity,
-                        ),
+                        Priority {
+                            near,
+                            ..Priority::new(
+                                declaration,
+                                rule.origin,
+                                false,
+                                self.layers[rule.origin as usize]
+                                    .priority(rule.layer, declaration.important),
+                                specificity,
+                            )
+                        },
                         Entry {
                             declaration: std::borrow::Cow::Borrowed(declaration),
                             origin: rule.origin,

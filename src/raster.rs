@@ -2,6 +2,10 @@
 
 mod background;
 mod border;
+mod effects;
+mod gradient;
+mod shadow;
+mod metrics;
 
 use std::{
     ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void},
@@ -10,13 +14,18 @@ use std::{
     ops::Range,
     path::Path,
     ptr::NonNull,
+    rc::Rc,
     sync::Arc,
 };
 
 use crate::layout::borders::corner_radii;
 use crate::{
     css::{Color, Font},
-    layout::{BoxPaint, Fragment, FragmentKind, LayoutPage, Rect, TextMeasurer, TextMetrics},
+    layout::{
+        BoxPaint, Extents, Fragment, FragmentKind, LayoutPage, Rect, TextMeasurer, TextMetrics,
+        filtered_area, plane_area,
+        space::{Mat4, depth_order, placed},
+    },
 };
 
 const ARGB32: c_int = 0;
@@ -34,9 +43,39 @@ struct CairoContext {
 struct PangoLayout {
     _opaque: [u8; 0],
 }
+// The public leading fields of pango-layout.h and pango-item.h.
 #[repr(C)]
 struct PangoLayoutLine {
-    _opaque: [u8; 0],
+    _layout: *mut PangoLayout,
+    _start_index: c_int,
+    _length: c_int,
+    runs: *mut GSList,
+}
+#[repr(C)]
+struct GSList {
+    data: *mut c_void,
+    next: *mut GSList,
+}
+#[repr(C)]
+struct PangoGlyphItem {
+    item: *mut PangoItem,
+}
+#[repr(C)]
+struct PangoItem {
+    _offset: c_int,
+    _length: c_int,
+    _num_chars: c_int,
+    _shape_engine: *mut c_void,
+    _lang_engine: *mut c_void,
+    font: *mut c_void,
+}
+#[repr(C)]
+#[derive(Default)]
+struct HbFontExtents {
+    ascender: i32,
+    descender: i32,
+    line_gap: i32,
+    _reserved: [i32; 9],
 }
 #[repr(C)]
 struct PangoFontDescription {
@@ -125,6 +164,8 @@ unsafe extern "C" {
     fn cairo_set_fill_rule(context: *mut CairoContext, fill_rule: c_int);
     fn cairo_move_to(context: *mut CairoContext, x: c_double, y: c_double);
     fn cairo_new_path(context: *mut CairoContext);
+    fn cairo_copy_path(context: *mut CairoContext) -> *mut CairoPath;
+    fn cairo_path_destroy(path: *mut CairoPath);
     fn cairo_line_to(context: *mut CairoContext, x: c_double, y: c_double);
     fn cairo_curve_to(
         context: *mut CairoContext,
@@ -177,6 +218,28 @@ unsafe extern "C" {
     fn cairo_set_source(context: *mut CairoContext, pattern: *mut c_void);
     fn cairo_pattern_create_for_surface(surface: *mut CairoSurface) -> *mut c_void;
     fn cairo_pattern_set_matrix(pattern: *mut c_void, matrix: *const Matrix);
+    fn cairo_pattern_create_radial(
+        cx0: c_double,
+        cy0: c_double,
+        radius0: c_double,
+        cx1: c_double,
+        cy1: c_double,
+        radius1: c_double,
+    ) -> *mut c_void;
+    fn cairo_pattern_create_rgba(
+        red: c_double,
+        green: c_double,
+        blue: c_double,
+        alpha: c_double,
+    ) -> *mut c_void;
+    fn cairo_get_matrix(context: *mut CairoContext, matrix: *mut Matrix);
+    fn cairo_identity_matrix(context: *mut CairoContext);
+    fn cairo_surface_get_type(surface: *mut CairoSurface) -> c_int;
+    fn cairo_surface_get_device_offset(
+        surface: *mut CairoSurface,
+        x: *mut c_double,
+        y: *mut c_double,
+    );
     fn cairo_pattern_create_linear(
         x0: c_double,
         y0: c_double,
@@ -324,6 +387,11 @@ unsafe extern "C" {
         attrs: *mut c_uint,
         attrs_len: c_int,
     );
+    fn pango_font_get_hb_font(font: *mut c_void) -> *mut c_void;
+    fn pango_context_load_font(
+        context: *mut c_void,
+        description: *const PangoFontDescription,
+    ) -> *mut c_void;
     fn pango_layout_get_line_readonly(
         layout: *mut PangoLayout,
         line: c_int,
@@ -353,6 +421,38 @@ unsafe extern "C" {
 #[cfg_attr(windows, link(name = "libglib-2.0-0", kind = "raw-dylib"))]
 unsafe extern "C" {
     fn g_free(memory: *mut c_void);
+}
+
+#[cfg_attr(
+    not(windows),
+    link(name = "libharfbuzz.so.0", kind = "dylib", modifiers = "+verbatim")
+)]
+#[cfg_attr(windows, link(name = "libharfbuzz-0", kind = "raw-dylib"))]
+unsafe extern "C" {
+    fn hb_font_get_h_extents(font: *mut c_void, extents: *mut HbFontExtents) -> c_int;
+}
+
+/// Ascent and descent as browsers use them for `line-height: normal`. Each is
+/// rounded on its own; Pango's hinted metrics round both of them up. The
+/// recommended line gap is shared between the two sides.
+unsafe fn font_line_extents(font: *mut c_void) -> Option<[f64; 2]> {
+    if font.is_null() {
+        return None;
+    }
+    let mut extents = HbFontExtents::default();
+    unsafe {
+        let font = pango_font_get_hb_font(font);
+        if font.is_null() || hb_font_get_h_extents(font, &mut extents) == 0 {
+            return None;
+        }
+    }
+    let pixels = |value: i32| (f64::from(value) / Shaper::SCALE).round();
+    let gap = pixels(extents.line_gap).max(0.0);
+    let above = (gap / 2.0).floor();
+    Some([
+        pixels(extents.ascender) + above,
+        pixels(-extents.descender) + gap - above,
+    ])
 }
 
 #[derive(Debug)]
@@ -424,13 +524,17 @@ impl Drop for Surface {
     }
 }
 
-struct Context(NonNull<CairoContext>, Option<std::time::Instant>);
+struct Context(
+    NonNull<CairoContext>,
+    Option<std::time::Instant>,
+    Option<Rc<Extents>>,
+);
 
 impl Context {
     fn new(surface: &Surface) -> Result<Self, RasterError> {
         // cairo_create owns a reference to its target surface.
         let context = unsafe { cairo_create(surface.0.as_ptr()) };
-        let context = Self(NonNull::new(context).ok_or_else(allocation)?, None);
+        let context = Self(NonNull::new(context).ok_or_else(allocation)?, None, None);
         cairo_result(unsafe { cairo_status(context.0.as_ptr()) })?;
         Ok(context)
     }
@@ -995,11 +1099,49 @@ impl Shaper {
             pango_layout_get_size(self.layout.as_ptr(), &mut advance, &mut height);
             pango_layout_get_baseline(self.layout.as_ptr())
         };
+        let [ascent, descent] = self.line_extents().unwrap_or([
+            f64::from(baseline) / Self::SCALE,
+            f64::from(height - baseline) / Self::SCALE,
+        ]);
         TextMetrics {
             advance: f64::from(advance) / Self::SCALE,
-            ascent: f64::from(baseline) / Self::SCALE,
-            descent: f64::from(height - baseline) / Self::SCALE,
+            ascent,
+            descent,
         }
+    }
+
+    /// The extents of every font used by the first line, or of the primary
+    /// font when the text has no glyphs.
+    fn line_extents(&self) -> Option<[f64; 2]> {
+        let layout = self.layout.as_ptr();
+        let mut result: Option<[f64; 2]> = None;
+        unsafe {
+            let line = pango_layout_get_line_readonly(layout, 0);
+            let mut run = if line.is_null() {
+                std::ptr::null_mut()
+            } else {
+                (*line).runs
+            };
+            while !run.is_null() {
+                let item = (*(*run).data.cast::<PangoGlyphItem>()).item;
+                let [ascent, descent] = font_line_extents((*item).font)?;
+                result = Some(result.map_or([ascent, descent], |[a, d]| {
+                    [a.max(ascent), d.max(descent)]
+                }));
+                run = (*run).next;
+            }
+            if result.is_none() {
+                let font = pango_context_load_font(
+                    pango_layout_get_context(layout),
+                    pango_layout_get_font_description(layout),
+                );
+                if !font.is_null() {
+                    result = font_line_extents(font);
+                    g_object_unref(font);
+                }
+            }
+        }
+        result
     }
 }
 
@@ -1081,88 +1223,53 @@ impl Drop for Shaper {
     }
 }
 
-// Bound the retained text as well as the number of distinct measurements.
-const METRICS_CACHE_BYTES: usize = 2 * 1024 * 1024;
-const METRICS_CACHE_ENTRIES: usize = 16_384;
-
-#[derive(Hash, PartialEq, Eq)]
-struct MetricsKey<F, T> {
-    family: F,
-    size: u64,
-    weight: i32,
-    italic: bool,
-    language: Option<F>,
-    features: F,
-    web_context: Option<u64>,
-    text: T,
+#[repr(C)]
+struct CairoPath {
+    status: c_int,
+    data: *const CairoPathData,
+    count: c_int,
 }
 
-type OwnedMetricsKey = MetricsKey<Box<str>, Box<str>>;
-
-impl<'a> MetricsKey<&'a str, &'a str> {
-    fn new(font: &'a Font, text: &'a str) -> Self {
-        Self {
-            family: &font.family,
-            size: font.size.to_bits(),
-            weight: font.weight,
-            italic: font.italic,
-            language: font.language.as_deref(),
-            features: &font.features,
-            web_context: font.web_context,
-            text,
-        }
-    }
-
-    fn owned(&self) -> OwnedMetricsKey {
-        OwnedMetricsKey {
-            family: self.family.into(),
-            size: self.size,
-            weight: self.weight,
-            italic: self.italic,
-            language: self.language.map(Into::into),
-            features: self.features.into(),
-            web_context: self.web_context,
-            text: self.text.into(),
-        }
-    }
-
-    fn cost(&self) -> usize {
-        std::mem::size_of::<OwnedMetricsKey>()
-            + std::mem::size_of::<TextMetrics>()
-            + self.family.len()
-            + self.language.map_or(0, str::len)
-            + self.features.len()
-            + self.text.len()
-    }
-}
-
-impl indexmap::Equivalent<OwnedMetricsKey> for MetricsKey<&str, &str> {
-    fn equivalent(&self, key: &OwnedMetricsKey) -> bool {
-        self == &MetricsKey {
-            family: key.family.as_ref(),
-            size: key.size,
-            weight: key.weight,
-            italic: key.italic,
-            language: key.language.as_deref(),
-            features: key.features.as_ref(),
-            web_context: key.web_context,
-            text: key.text.as_ref(),
-        }
-    }
+#[repr(C)]
+union CairoPathData {
+    /// Kind of the element and its length, including this header.
+    header: [c_int; 2],
+    point: [c_double; 2],
 }
 
 pub struct RasterMeasurer {
     shaper: Shaper,
     _context: Context,
-    metrics_cache: indexmap::IndexMap<Arc<OwnedMetricsKey>, (TextMetrics, usize, bool)>,
-    metrics_order: std::collections::VecDeque<Arc<OwnedMetricsKey>>,
-    metrics_bytes: usize,
+    metrics: metrics::Lease,
     font_generation: usize,
+    outlines: Outlines,
 }
 
-impl indexmap::Equivalent<Arc<OwnedMetricsKey>> for MetricsKey<&str, &str> {
-    fn equivalent(&self, key: &Arc<OwnedMetricsKey>) -> bool {
-        indexmap::Equivalent::equivalent(self, key.as_ref())
+/// Glyph outlines of the text in SVG artwork. A drawing is written again
+/// whenever something in it changes, mostly with the same labels.
+#[derive(Default)]
+struct Outlines {
+    entries: crate::hash::HashMap<String, Vec<(Font, Rc<str>)>>,
+    bytes: usize,
+}
+
+impl Outlines {
+    const LIMIT: usize = 4 * 1024 * 1024;
+
+    fn get(&self, font: &Font, text: &str) -> Option<Rc<str>> {
+        let fonts = self.entries.get(text)?;
+        let (_, path) = fonts.iter().find(|(known, _)| known == font)?;
+        Some(path.clone())
+    }
+
+    fn insert(&mut self, font: &Font, text: &str, path: Rc<str>) {
+        let size = path.len() + text.len() + size_of::<Font>();
+        if self.bytes + size > Self::LIMIT {
+            *self = Self::default();
+        }
+        self.bytes += size;
+        let fonts = self.entries.entry(text.to_owned()).or_default();
+        fonts.push((font.clone(), path));
     }
 }
 
@@ -1174,11 +1281,22 @@ impl RasterMeasurer {
         Ok(Self {
             shaper,
             _context: context,
-            metrics_cache: indexmap::IndexMap::new(),
-            metrics_order: std::collections::VecDeque::new(),
-            metrics_bytes: 0,
+            metrics: metrics::Lease::default(),
             font_generation: FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire),
+            outlines: Outlines::default(),
         })
+    }
+
+    /// Start again with the fonts that are installed now.
+    fn refresh_fonts(&mut self) {
+        let generation = FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire);
+        if generation != self.font_generation
+            && let Ok(shaper) = Shaper::new(&self._context)
+        {
+            self.shaper = shaper;
+            self.font_generation = generation;
+            self.outlines = Outlines::default();
+        }
     }
 }
 
@@ -1404,23 +1522,188 @@ fn spacing_width(text: &str, letter_spacing: f64, word_spacing: f64) -> f64 {
     letters + words
 }
 
+/// Prime the thread's system font map while CSS is in flight. Language
+/// selectors in multilingual menus often need a distinct Fontconfig sort
+/// for every item. Never insert speculative measurements into the layout
+/// cache: the cascade, Web fonts and shaping still determine every advance.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn prepare_language_fonts(document: &crate::html::Document, done: impl Fn() -> bool) {
+    use crate::html::{Document, NodeKind};
+    use std::time::{Duration, Instant};
+    if document.node_count() < 256 || done() {
+        return;
+    }
+    let mut samples = Vec::new();
+    for (_, node) in document.walk(Document::ROOT).take(8192) {
+        let Some(tag) = node.attribute("lang").map(str::trim) else {
+            continue;
+        };
+        if !(2..=8).contains(&tag.len())
+            || !tag.bytes().all(|b| b.is_ascii_alphabetic())
+            || samples
+                .iter()
+                .any(|&(lang, _): &(&str, &str)| lang.eq_ignore_ascii_case(tag))
+            || node.attribute("hidden").is_some()
+        {
+            continue;
+        }
+        let [child] = node.children.as_slice() else {
+            continue;
+        };
+        let NodeKind::Text(text) = &document.node(*child).kind else {
+            continue;
+        };
+        if text.len() <= 96 && !text.trim().is_empty() {
+            samples.push((tag, text.as_str()));
+            if samples.len() == 24 {
+                break;
+            }
+        }
+    }
+    if samples.len() < 4 || done() {
+        return;
+    }
+    let started = Instant::now();
+    let Ok(mut probe) = RasterMeasurer::new() else {
+        return;
+    };
+    let mut font = crate::css::ComputedStyle::default().font;
+    font.family = "sans-serif".into();
+    let mut count = 0;
+    // If CSS is still pending, prime common body, caption and bold
+    // faces in the document language too. Keep one shared time budget.
+    let root_language = document
+        .document_element(Document::ROOT)
+        .and_then(|id| document.node(id).attribute("lang"))
+        .map(str::trim)
+        .filter(|tag| (2..=8).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_alphabetic()));
+    let body = root_language.into_iter().flat_map(|tag| {
+        [(16., 400), (16., 700), (14., 400), (14., 700), (12., 400)]
+            .into_iter()
+            .map(move |(size, weight)| (tag, "0", size, weight))
+    });
+    for (tag, text, size, weight) in samples
+        .into_iter()
+        .map(|(tag, text)| (tag, text, 16., 400))
+        .chain(body)
+    {
+        if done() || started.elapsed() >= Duration::from_millis(350) {
+            break;
+        }
+        font.language = Some(tag.to_ascii_lowercase().into());
+        font.size = size;
+        font.weight = weight;
+        probe.shaper.configure_base(&font, text);
+        probe.shaper.metrics();
+        count += 1;
+    }
+    if std::env::var_os("KAZE_LAYOUT_PROFILE").is_some() {
+        eprintln!(
+            "KAZE_FONT_PREP samples={count} ms={:.2}",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
+thread_local! {
+    static MEASURE_STATS: std::cell::Cell<Option<(usize,usize,f64)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn begin_measure_profile() {
+    MEASURE_STATS.set(
+        std::env::var_os("KAZE_LAYOUT_PROFILE")
+            .is_some()
+            .then_some((0, 0, 0.0)),
+    );
+}
+
+pub(crate) fn end_measure_profile() {
+    if let Some((misses, switches, config_ms)) = MEASURE_STATS.take() {
+        let metrics_ms = MEASURE_NANOS.get() - config_ms;
+        eprintln!(
+            "KAZE_MEASURE misses={misses} switches={switches} config_ms={config_ms:.3} metrics_ms={metrics_ms:.3}"
+        );
+    }
+}
+
 impl TextMeasurer for RasterMeasurer {
+    fn revision(&self) -> u64 {
+        FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire) as u64
+    }
+
+    fn outline(&mut self, font: &Font, text: &str) -> Option<Rc<str>> {
+        use std::fmt::Write;
+        // Outline at a large size so that hinting for a small one does not
+        // distort glyphs that the drawing scales up again.
+        const SIZE: f64 = 256.0;
+        if font.size <= 0.0 || text.is_empty() {
+            return Some("".into());
+        }
+        self.refresh_fonts();
+        if let Some(path) = self.outlines.get(font, text) {
+            return Some(path);
+        }
+        let scale = font.size / SIZE;
+        let large = Font {
+            size: SIZE,
+            letter_spacing: font.letter_spacing / scale,
+            word_spacing: font.word_spacing / scale,
+            ..font.clone()
+        };
+        self.shaper.configure(&large, text);
+        let cairo = self._context.0.as_ptr();
+        let mut data = String::new();
+        unsafe {
+            let layout = self.shaper.layout.as_ptr();
+            let baseline = f64::from(pango_layout_get_baseline(layout)) / Shaper::SCALE;
+            cairo_new_path(cairo);
+            cairo_move_to(cairo, 0.0, -baseline);
+            pango_cairo_layout_path(cairo, layout);
+            let path = cairo_copy_path(cairo);
+            cairo_new_path(cairo);
+            if path.is_null() {
+                return None;
+            }
+            if (*path).status == 0 && !(*path).data.is_null() {
+                // Each element is a header followed by its points.
+                let items = std::slice::from_raw_parts((*path).data, (*path).count.max(0) as usize);
+                let mut index = 0;
+                while let Some(header) = items.get(index) {
+                    let [kind, length] = header.header;
+                    let length = length.max(1) as usize;
+                    let Some(points) = items.get(index + 1..index + length) else {
+                        break;
+                    };
+                    data.push(match kind {
+                        0 => 'M',
+                        1 => 'L',
+                        2 => 'C',
+                        _ => 'Z',
+                    });
+                    for (at, point) in points.iter().enumerate() {
+                        let [x, y] = point.point.map(|value| {
+                            // Enough digits for a glyph drawn ten times larger.
+                            (value * scale * 1000.0).round() / 1000.0
+                        });
+                        let space = if at == 0 { "" } else { " " };
+                        let _ = write!(data, "{space}{x} {y}");
+                    }
+                    index += length;
+                }
+            }
+            cairo_path_destroy(path);
+        }
+        let path: Rc<str> = data.into();
+        self.outlines.insert(font, text, path.clone());
+        Some(path)
+    }
+
     fn measure(&mut self, font: &Font, text: &str) -> TextMetrics {
         if font.size == 0.0 {
             return TextMetrics::default();
         }
         MEASURE_CALLS.with(|calls| calls.set(calls.get() + 1));
-        let generation = FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire);
-        if generation != self.font_generation {
-            let shaper = Shaper::new(&self._context);
-            if let Ok(shaper) = shaper {
-                self.shaper = shaper;
-                self.metrics_cache.clear();
-                self.metrics_order.clear();
-                self.metrics_bytes = 0;
-                self.font_generation = generation;
-            }
-        }
+        self.refresh_fonts();
         // Cache the unspaced advances. CSS spacing applies through the end
         // of the final grapheme, including for a one-space inline fragment.
         let spaced = |mut metrics: TextMetrics| {
@@ -1429,36 +1712,24 @@ impl TextMeasurer for RasterMeasurer {
             .max(0.0);
             metrics
         };
-        let key = MetricsKey::new(font, text);
-        if let Some((metrics, _, recently_used)) = self.metrics_cache.get_mut(&key) {
-            *recently_used = true;
-            return spaced(*metrics);
+        if let Some(metrics) = self.metrics.get(self.font_generation, font, text) {
+            return spaced(metrics);
         }
         let started = std::time::Instant::now();
+        let stats = MEASURE_STATS.get().map(|(n, s, t)| {
+            (
+                n + 1,
+                s + usize::from(self.shaper.font.as_ref() != Some(font)),
+                t,
+            )
+        });
         self.shaper.configure_base(font, text);
+        if let Some((n, s, t)) = stats {
+            MEASURE_STATS.set(Some((n, s, t + started.elapsed().as_secs_f64() * 1e3)));
+        }
         let metrics = self.shaper.metrics();
         MEASURE_NANOS.with(|nanos| nanos.set(nanos.get() + started.elapsed().as_secs_f64() * 1e3));
-        let cost = key.cost();
-        if cost <= METRICS_CACHE_BYTES {
-            while self.metrics_bytes + cost > METRICS_CACHE_BYTES
-                || self.metrics_cache.len() >= METRICS_CACHE_ENTRIES
-            {
-                let oldest = self.metrics_order.pop_front().expect("cache has entries");
-                if let Some((_, _, recently_used)) = self.metrics_cache.get_mut(&oldest)
-                    && *recently_used
-                {
-                    *recently_used = false;
-                    self.metrics_order.push_back(oldest);
-                } else if let Some((_, cost, _)) = self.metrics_cache.swap_remove(&oldest) {
-                    self.metrics_bytes -= cost;
-                }
-            }
-            let key = Arc::new(key.owned());
-            self.metrics_cache
-                .insert(Arc::clone(&key), (metrics, cost, false));
-            self.metrics_order.push_back(key);
-            self.metrics_bytes += cost;
-        }
+        self.metrics.insert(font, text, metrics);
         spaced(metrics)
     }
 }
@@ -1728,7 +1999,37 @@ pub(crate) struct Frame {
     time: std::time::Instant,
 }
 
+/// Identifies what a tile shows, without keeping its layout alive.
+pub(crate) struct Painted {
+    layout: std::sync::Weak<LayoutPage>,
+    time: std::time::Instant,
+    extents: Option<Rc<Extents>>,
+}
+
+impl Painted {
+    // A weak reference also stops a new layout from reusing the address.
+    fn shows(&self, layout: &Arc<LayoutPage>) -> bool {
+        std::ptr::eq(self.layout.as_ptr(), Arc::as_ptr(layout))
+    }
+}
+
 impl Frame {
+    /// Describe this frame, given the one that was painted before it. The
+    /// second paint of a layout measures it, so that scrolling and
+    /// animations skip whatever is out of view.
+    pub(crate) fn painted(&self, last: Option<&Painted>) -> Painted {
+        let extents = last.filter(|last| last.shows(&self.layout)).map(|last| {
+            last.extents
+                .clone()
+                .unwrap_or_else(|| Rc::new(Extents::new(&self.layout)))
+        });
+        Painted {
+            layout: Arc::downgrade(&self.layout),
+            time: self.time,
+            extents,
+        }
+    }
+
     pub(crate) fn new(layout: Arc<LayoutPage>) -> Self {
         Self {
             layout,
@@ -1755,11 +2056,12 @@ impl Frame {
         viewport: Rect,
         scale: f64,
         scroll: [f64; 2],
+        extents: Option<Rc<Extents>>,
     ) {
         let Some(context) = NonNull::new(unsafe { cairo_reference(cairo.cast()) }) else {
             return;
         };
-        let context = Context(context, Some(self.time));
+        let context = Context(context, Some(self.time), extents);
         let cairo = context.0.as_ptr();
         unsafe { cairo_save(cairo) };
         context.rectangle(viewport);
@@ -1801,8 +2103,20 @@ impl Frame {
         width: i32,
         height: i32,
         scale: f64,
+        scroll: [f64; 2],
+        pixels: Vec<u8>,
+    ) -> Result<Tile, RasterError> {
+        self.tile_from([width, height], scale, scroll, pixels, &self.painted(None))
+    }
+
+    /// `painted` must describe this layout.
+    pub(crate) fn tile_from(
+        &self,
+        [width, height]: [i32; 2],
+        scale: f64,
         [left, top]: [f64; 2],
         mut pixels: Vec<u8>,
+        painted: &Painted,
     ) -> Result<Tile, RasterError> {
         if width <= 0
             || height <= 0
@@ -1823,6 +2137,101 @@ impl Frame {
         if pixels.len() != size {
             pixels = vec![0; size];
         }
+        let area = Rect {
+            width: f64::from(width),
+            height: f64::from(height),
+            ..Rect::default()
+        };
+        let extents = painted
+            .extents
+            .clone()
+            .filter(|_| painted.shows(&self.layout));
+        self.paint_pixels(
+            &mut pixels,
+            [width, height],
+            scale,
+            [left, top],
+            area,
+            extents,
+        )?;
+        Ok(Tile {
+            width,
+            height,
+            top,
+            pixels,
+        })
+    }
+
+    /// Repaint only the animations that changed since `old`, which has the
+    /// same scale and left edge. `None` if a complete tile is needed.
+    pub(crate) fn repaint_tile(
+        &self,
+        painted: &Painted,
+        current: &Painted,
+        old: &Tile,
+        scale: f64,
+        left: f64,
+        pixels: &mut Vec<u8>,
+    ) -> Option<Result<Tile, RasterError>> {
+        if !painted.shows(&self.layout) {
+            return None;
+        }
+        // A filtered backdrop needs everything that is behind it again.
+        if self.layout.has_backdrop(current.extents.as_deref()) {
+            return None;
+        }
+        let [width, height] = [old.width, old.height].map(f64::from);
+        let view = Rect {
+            x: left / scale,
+            y: old.top / scale,
+            width: width / scale,
+            height: height / scale,
+        };
+        let mut pixels = std::mem::take(pixels);
+        pixels.clear();
+        let Some(area) =
+            self.layout
+                .motion_area(view, [painted.time, self.time], current.extents.as_deref())
+        else {
+            pixels.extend_from_slice(&old.pixels);
+            return Some(Ok(Tile { pixels, ..*old }));
+        };
+        // Whole pixels, with room for antialiased and filtered edges.
+        let x = ((area.x * scale - left).floor() - 2.0).max(0.0);
+        let y = ((area.y * scale - old.top).floor() - 2.0).max(0.0);
+        let area = Rect {
+            x,
+            y,
+            width: ((area.right() * scale - left).ceil() + 2.0).min(width) - x,
+            height: ((area.bottom() * scale - old.top).ceil() + 2.0).min(height) - y,
+        };
+        if area.width * area.height > width * height / 2.0 {
+            return None;
+        }
+        pixels.extend_from_slice(&old.pixels);
+        if let Err(error) = self.paint_pixels(
+            &mut pixels,
+            [old.width, old.height],
+            scale,
+            [left, old.top],
+            area,
+            current.extents.clone(),
+        ) {
+            return Some(Err(error));
+        }
+        Some(Ok(Tile { pixels, ..*old }))
+    }
+
+    /// Paint the pixels inside `area`, which has whole-pixel edges.
+    fn paint_pixels(
+        &self,
+        pixels: &mut [u8],
+        [width, height]: [i32; 2],
+        scale: f64,
+        scroll: [f64; 2],
+        area: Rect,
+        extents: Option<Rc<Extents>>,
+    ) -> Result<(), RasterError> {
         let raw = unsafe {
             cairo_image_surface_create_for_data(
                 pixels.as_mut_ptr(),
@@ -1835,26 +2244,14 @@ impl Frame {
         let surface = Surface(NonNull::new(raw).ok_or_else(allocation)?);
         cairo_result(unsafe { cairo_surface_status(surface.0.as_ptr()) })?;
         let context = Context::new(&surface)?;
-        let rect = Rect {
-            width: f64::from(width),
-            height: f64::from(height),
-            ..Rect::default()
-        };
         if self.layout.background.3 != 255 {
-            context.color(Color(255, 255, 255, 255));
-            unsafe { cairo_paint(context.0.as_ptr()) };
+            context.fill(area, Color(255, 255, 255, 255));
         }
-        unsafe { self.draw(context.0.as_ptr().cast(), rect, scale, [left, top]) };
+        unsafe { self.draw(context.0.as_ptr().cast(), area, scale, scroll, extents) };
         cairo_result(unsafe { cairo_status(context.0.as_ptr()) })?;
         drop(context);
         unsafe { cairo_surface_flush(surface.0.as_ptr()) };
-        drop(surface);
-        Ok(Tile {
-            width,
-            height,
-            top,
-            pixels,
-        })
+        Ok(())
     }
 }
 
@@ -2006,7 +2403,7 @@ pub(crate) unsafe fn draw_canvas_background(cairo: *mut c_void, viewport: Rect, 
     let Some(context) = NonNull::new(unsafe { cairo_reference(cairo.cast()) }) else {
         return;
     };
-    let context = Context(context, None);
+    let context = Context(context, None, None);
     let cairo = context.0.as_ptr();
     unsafe { cairo_save(cairo) };
     context.rectangle(viewport);
@@ -2087,176 +2484,287 @@ fn filter_group(cairo: *mut CairoContext, filters: &[crate::css::ColorFilter]) {
     if width <= 0 || height <= 0 || stride / 4 < width || data.is_null() {
         return;
     }
-    let matrices = filters
-        .iter()
-        .map(|filter| filter.matrix())
-        .collect::<Vec<_>>();
     for row in 0..height as usize {
         let start = unsafe { data.add(row * stride as usize) };
         let pixels = unsafe { std::slice::from_raw_parts_mut(start.cast::<u32>(), width as usize) };
-        for pixel in pixels {
-            let alpha = f64::from(*pixel >> 24);
-            if alpha == 0.0 {
-                continue;
-            }
-            let mut rgb = [
-                f64::from((*pixel >> 16) & 255),
-                f64::from((*pixel >> 8) & 255),
-                f64::from(*pixel & 255),
-            ];
-            for matrix in &matrices {
-                rgb = matrix.map(|m| {
-                    (m[0] * rgb[0] + m[1] * rgb[1] + m[2] * rgb[2] + m[3] * alpha).clamp(0.0, alpha)
-                });
-            }
-            *pixel = (*pixel & 0xff000000)
-                | ((rgb[0].round() as u32) << 16)
-                | ((rgb[1].round() as u32) << 8)
-                | rgb[2].round() as u32;
-        }
+        effects::recolor(pixels, filters);
     }
     unsafe { cairo_surface_mark_dirty(surface) };
 }
 
 fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Shaper) {
-    let rect = fragment.rect.offset(x, y);
+    paint_in(fragment, x, y, None, context, shaper);
+}
+
+/// Paints a box and its contents. `outer` is the matrix of a container that
+/// keeps the depth of its children, and replaces the current transform.
+fn paint_boxed(
+    fragment: &Fragment,
+    style: &BoxPaint,
+    rect: Rect,
+    outer: Option<Mat4>,
+    context: &Context,
+    shaper: &mut Shaper,
+) {
+    if style.opacity == 0.0
+        || style
+            .clip_rect
+            .is_some_and(|clip| clip.width <= 0.0 || clip.height <= 0.0)
+        || style
+            .mask_image
+            .as_ref()
+            .is_some_and(|mask| mask.bitmap.is_none() && mask.gradient.is_none())
+    {
+        return;
+    }
     let cairo = context.0.as_ptr();
+    let transformed = |matrix: crate::layout::Affine, shaper: &mut Shaper| {
+        let determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+        if determinant == 0.0 || !determinant.is_finite() {
+            return;
+        }
+        let matrix = Matrix {
+            xx: matrix.a,
+            yx: matrix.b,
+            xy: matrix.c,
+            yy: matrix.d,
+            x0: matrix.e,
+            y0: matrix.f,
+        };
+        unsafe {
+            cairo_save(cairo);
+            cairo_transform(cairo, &matrix);
+        }
+        paint_plane(fragment, style, rect, context, shaper);
+        unsafe { cairo_restore(cairo) };
+    };
+    let Some(space) = placed(rect, style, outer) else {
+        if style.transform.is_empty() {
+            paint_plane(fragment, style, rect, context, shaper);
+        } else {
+            transformed(crate::layout::box_matrix(rect, style), shaper);
+        }
+        return;
+    };
+    let plane = |shaper: &mut Shaper| {
+        if style.hides_back && space.shows_back() {
+            return;
+        }
+        if let Some(matrix) = space.flatten().affine() {
+            transformed(matrix, shaper);
+        } else if let Some(area) =
+            filtered_area(style, rect, plane_area(fragment, style, rect, context.1))
+        {
+            effects::project(context, space, area, |inner| {
+                paint_plane(fragment, style, rect, inner, shaper);
+            });
+        }
+    };
+    if !style.preserve_3d {
+        plane(shaper);
+        return;
+    }
+    for item in depth_order(rect, &fragment.children, [rect.x, rect.y], space) {
+        match item {
+            Some(index) => paint_in(
+                &fragment.children[index],
+                rect.x,
+                rect.y,
+                Some(space),
+                context,
+                shaper,
+            ),
+            None => plane(shaper),
+        }
+    }
+}
+
+/// Paints a box after its transform is in place.
+fn paint_plane(
+    fragment: &Fragment,
+    style: &BoxPaint,
+    rect: Rect,
+    context: &Context,
+    shaper: &mut Shaper,
+) {
+    let cairo = context.0.as_ptr();
+    let filtered = !style.filters.is_empty();
+    let spreading = style.filters.iter().any(|filter| filter.reach() > 0.0);
+    let grouped = style.opacity < 1.0 || style.mask_image.is_some() || filtered;
+    if let Some(clip) = style.clip_rect {
+        unsafe { cairo_save(cairo) };
+        context.rectangle(clip.offset(rect.x, rect.y));
+        unsafe { cairo_clip(cairo) };
+        if let Some(shape) = &style.clip_shape {
+            effects::clip_shape(cairo, rect, shape);
+        }
+    }
+    // Replaced elements have no painted overflow apart from their shadows.
+    // Bound the filter surface to the box instead of the full page tile.
+    let tight_filter = filtered
+        && !spreading
+        && style.shadows.is_empty()
+        && !fragment.children.is_empty()
+        && fragment.children.iter().all(|child| {
+            matches!(&child.kind, FragmentKind::Image(_))
+                && child.rect.x >= 0.0
+                && child.rect.y >= 0.0
+                && child.rect.right() <= rect.width
+                && child.rect.bottom() <= rect.height
+        });
+    if tight_filter {
+        unsafe { cairo_save(cairo) };
+        context.rectangle(rect);
+        unsafe { cairo_clip(cairo) };
+    }
+    let backdrop = if style.backdrop.is_empty() {
+        None
+    } else {
+        effects::backdrop(context, rect, &style.backdrop)
+    };
+    let mut contents = |context: &Context| {
+        if let Some(backdrop) = &backdrop {
+            let cairo = context.0.as_ptr();
+            unsafe { cairo_save(cairo) };
+            rounded_path(cairo, rect, corner_radii(rect, style.radius));
+            backdrop.set_source(cairo);
+            unsafe {
+                cairo_fill(cairo);
+                cairo_restore(cairo);
+            }
+        }
+        paint_contents(fragment, style, rect, context, shaper);
+    };
+    if !grouped {
+        contents(context);
+    } else {
+        let visible = if spreading {
+            plane_area(fragment, style, rect, context.1)
+                .and_then(|area| effects::filtered(context, area, &style.filters, contents))
+                .is_some()
+        } else {
+            unsafe { cairo_push_group(cairo) };
+            contents(context);
+            filter_group(cairo, &style.filters);
+            unsafe { cairo_pop_group_to_source(cairo) };
+            true
+        };
+        if !visible {
+            // The source is not this box.
+        } else if let Some(mask) = &style.mask_image {
+            if style.opacity < 1.0 {
+                unsafe { cairo_push_group(cairo) };
+            }
+            unsafe {
+                cairo_save(cairo);
+                context.rectangle(rect);
+                cairo_clip(cairo);
+                background::mask(cairo, rect, mask, context);
+                cairo_restore(cairo);
+            }
+            if style.opacity < 1.0 {
+                unsafe {
+                    cairo_pop_group_to_source(cairo);
+                    cairo_paint_with_alpha(cairo, style.opacity);
+                }
+            }
+        } else {
+            unsafe { cairo_paint_with_alpha(cairo, style.opacity) };
+        }
+    }
+    if tight_filter {
+        unsafe { cairo_restore(cairo) };
+    }
+    if style.clip_rect.is_some() {
+        unsafe { cairo_restore(cairo) };
+    }
+}
+
+fn paint_contents(
+    fragment: &Fragment,
+    style: &BoxPaint,
+    rect: Rect,
+    context: &Context,
+    shaper: &mut Shaper,
+) {
+    let cairo = context.0.as_ptr();
+    paint_box(rect, style, context);
+    if style.clip {
+        let inner = style.overflow_clip(rect);
+        unsafe { cairo_save(cairo) };
+        if style.has_rounded_corners() {
+            let radii = style.clip_radii(rect, inner);
+            rounded_path(cairo, inner, radii);
+            unsafe { cairo_clip(cairo) };
+        } else {
+            context.rectangle(inner);
+            unsafe { cairo_clip(cairo) };
+        }
+    }
+    if style.preserve_3d {
+        // The boxes have their own depth. See `paint_boxed`.
+        for child in &fragment.children {
+            if !matches!(child.kind, FragmentKind::Box(_)) {
+                paint_fragments(std::slice::from_ref(child), rect.x, rect.y, context, shaper);
+            }
+        }
+    } else {
+        paint_fragments(&fragment.children, rect.x, rect.y, context, shaper);
+    }
+    if style.clip {
+        unsafe { cairo_restore(cairo) };
+    }
+    if let Some(outline) = &style.outline {
+        shadow::outline(rect, style.radius, outline, context);
+    }
+    if let Some((track, thumb)) = style.horizontal_bar(rect) {
+        context.color(if style.dark_scrollbar {
+            Color(44, 44, 44, 255)
+        } else {
+            Color(238, 238, 238, 255)
+        });
+        context.rectangle(track);
+        unsafe { cairo_fill(cairo) };
+        let thumb = Rect {
+            y: thumb.y + 2.0,
+            height: (thumb.height - 4.0).max(0.0),
+            ..thumb
+        };
+        context.color(if style.dark_scrollbar {
+            Color(110, 110, 110, 255)
+        } else {
+            Color(133, 133, 133, 255)
+        });
+        context.rectangle(thumb);
+        unsafe { cairo_fill(cairo) };
+    }
+}
+
+fn paint_in(
+    fragment: &Fragment,
+    x: f64,
+    y: f64,
+    outer: Option<Mat4>,
+    context: &Context,
+    shaper: &mut Shaper,
+) {
+    let cairo = context.0.as_ptr();
+    // Measured areas do not follow a container that moves in space.
+    if outer.is_none()
+        && let Some(area) = context
+            .2
+            .as_ref()
+            .and_then(|extents| extents.area(fragment))
+        && area.is_none_or(|area| outside_clip(cairo, area))
+    {
+        return;
+    }
+    let rect = fragment.rect.offset(x, y);
     match &fragment.kind {
         FragmentKind::Box(style) => {
             let sampled = context.1.and_then(|time| style.sampled(time));
             let style = sampled.as_ref().unwrap_or(style);
-            if style.opacity == 0.0
-                || style
-                    .clip_rect
-                    .is_some_and(|clip| clip.width <= 0.0 || clip.height <= 0.0)
-            {
-                return;
-            }
-            if style
-                .mask_image
-                .as_ref()
-                .is_some_and(|mask| mask.bitmap.is_none())
-            {
-                return;
-            }
-            let filtered = !style.filters.is_empty();
-            let grouped = style.opacity < 1.0 || style.mask_image.is_some() || filtered;
-            let transformed = !style.transform.is_empty();
-            if transformed {
-                let matrix = crate::layout::box_matrix(rect, style);
-                let determinant = matrix.a * matrix.d - matrix.b * matrix.c;
-                if determinant == 0.0 || !determinant.is_finite() {
-                    return;
-                }
-                let matrix = Matrix {
-                    xx: matrix.a,
-                    yx: matrix.b,
-                    xy: matrix.c,
-                    yy: matrix.d,
-                    x0: matrix.e,
-                    y0: matrix.f,
-                };
-                unsafe {
-                    cairo_save(cairo);
-                    cairo_transform(cairo, &matrix);
-                }
-            }
-            if let Some(clip) = style.clip_rect {
-                unsafe { cairo_save(cairo) };
-                context.rectangle(clip.offset(rect.x, rect.y));
-                unsafe { cairo_clip(cairo) };
-            }
-            // Replaced elements have no painted overflow apart from their shadows.
-            // Bound the filter surface to the box instead of the full page tile.
-            let tight_filter = filtered
-                && style.shadows.is_empty()
-                && !fragment.children.is_empty()
-                && fragment.children.iter().all(|child| {
-                    matches!(&child.kind, FragmentKind::Image(_))
-                        && child.rect.x >= 0.0
-                        && child.rect.y >= 0.0
-                        && child.rect.right() <= rect.width
-                        && child.rect.bottom() <= rect.height
-                });
-            if tight_filter {
-                unsafe { cairo_save(cairo) };
-                context.rectangle(rect);
-                unsafe { cairo_clip(cairo) };
-            }
-            if grouped {
-                unsafe { cairo_push_group(cairo) };
-            }
-            paint_box(rect, style, context);
-            if style.clip {
-                let inner = style.overflow_clip(rect);
-                unsafe { cairo_save(cairo) };
-                if style.has_rounded_corners() {
-                    let radii = style.clip_radii(rect, inner);
-                    rounded_path(cairo, inner, radii);
-                    unsafe { cairo_clip(cairo) };
-                } else {
-                    context.rectangle(inner);
-                    unsafe { cairo_clip(cairo) };
-                }
-            }
-            paint_fragments(&fragment.children, rect.x, rect.y, context, shaper);
-            if style.clip {
-                unsafe { cairo_restore(cairo) };
-            }
-            if let Some((track, thumb)) = style.horizontal_bar(rect) {
-                context.color(if style.dark_scrollbar {
-                    Color(44, 44, 44, 255)
-                } else {
-                    Color(238, 238, 238, 255)
-                });
-                context.rectangle(track);
-                unsafe { cairo_fill(cairo) };
-                let thumb = Rect {
-                    y: thumb.y + 2.0,
-                    height: (thumb.height - 4.0).max(0.0),
-                    ..thumb
-                };
-                context.color(if style.dark_scrollbar {
-                    Color(110, 110, 110, 255)
-                } else {
-                    Color(133, 133, 133, 255)
-                });
-                context.rectangle(thumb);
-                unsafe { cairo_fill(cairo) };
-            }
-            if grouped {
-                filter_group(cairo, &style.filters);
-                unsafe { cairo_pop_group_to_source(cairo) };
-                if let Some(mask) = &style.mask_image {
-                    if style.opacity < 1.0 {
-                        unsafe { cairo_push_group(cairo) };
-                    }
-                    unsafe {
-                        cairo_save(cairo);
-                        context.rectangle(rect);
-                        cairo_clip(cairo);
-                        background::mask(cairo, rect, mask, context);
-                        cairo_restore(cairo);
-                    }
-                    if style.opacity < 1.0 {
-                        unsafe {
-                            cairo_pop_group_to_source(cairo);
-                            cairo_paint_with_alpha(cairo, style.opacity);
-                        }
-                    }
-                } else {
-                    unsafe { cairo_paint_with_alpha(cairo, style.opacity) };
-                }
-            }
-            if tight_filter {
-                unsafe { cairo_restore(cairo) };
-            }
-            if style.clip_rect.is_some() {
-                unsafe { cairo_restore(cairo) };
-            }
-            if transformed {
-                unsafe { cairo_restore(cairo) };
-            }
+            paint_boxed(fragment, style, rect, outer, context, shaper);
         }
         FragmentKind::Image(paint) => {
             if paint.visible && rect.width > 0.0 && rect.height > 0.0 && !outside_clip(cairo, rect)
@@ -2363,11 +2871,16 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
             }
         }
         FragmentKind::Text(text) if text.font.size > 0.0 => {
-            if text.color.3 == 0 && text.gradient.is_none() {
+            if text.color.3 == 0 && text.gradient.is_none() && text.shadows.is_none() {
                 return;
             }
             // Ink can extend outside the advance and the line box.
             let margin = text.font.size * 2.0;
+            let shadows = text.shadows.iter().flat_map(|list| list.iter());
+            let margin = shadows.fold(margin, |margin, shadow| {
+                let [x, y] = shadow.offset.map(f64::abs);
+                margin.max(margin + x.max(y) + shadow.blur * 1.5 + 2.0)
+            });
             if outside_clip(
                 cairo,
                 Rect {
@@ -2400,48 +2913,93 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
 
             let ascent = f64::from(unsafe { pango_layout_get_baseline(shaper.layout.as_ptr()) })
                 / Shaper::SCALE;
-            if let Some(gradient) = &text.gradient {
-                gradient_source(cairo, rect, gradient);
-            } else {
-                context.color(text.color);
-            }
-            unsafe {
-                cairo_move_to(cairo, rect.x, rect.y + text.baseline - ascent);
-                pango_cairo_show_layout(cairo, shaper.layout.as_ptr());
-            }
-            let decor = text.decoration;
-            for (enabled, offset) in [
-                (
-                    text.underline,
-                    decor
-                        .offset
-                        .unwrap_or_else(|| (text.font.size * 0.09).max(1.0)),
-                ),
-                (text.line_through, -text.font.size * 0.3),
-                (decor.overline, -ascent),
-            ] {
-                if !enabled {
+            for shadow in text.shadows.iter().flat_map(|list| list.iter()).rev() {
+                if shadow.color.3 == 0 {
                     continue;
                 }
-                let thickness = decor
-                    .thickness
-                    .unwrap_or(text.font.size * 0.06)
-                    .clamp(1., 4096.);
-                let y = rect.y + text.baseline + offset;
-                paint_decoration(
-                    context,
-                    Rect {
-                        x: rect.x,
-                        y,
-                        width: rect.width,
-                        height: thickness,
-                    },
-                    decor.color.unwrap_or(text.color),
-                    decor.style,
-                );
+                let area = effects::grow(rect, text.font.size * 2.0);
+                // A plain copy is enough without a blur, unless the glyphs
+                // can have colors of their own.
+                if shadow.blur == 0.0 && !text.text.chars().any(may_be_colored) {
+                    let [x, y] = shadow.offset;
+                    paint_glyphs(
+                        text,
+                        rect.offset(x, y),
+                        ascent,
+                        Some(shadow.color),
+                        context,
+                        shaper,
+                    );
+                } else {
+                    effects::shadow(context, area, *shadow, |inner| {
+                        paint_glyphs(text, rect, ascent, Some(Color(0, 0, 0, 255)), inner, shaper);
+                    });
+                }
             }
+            paint_glyphs(text, rect, ascent, None, context, shaper);
         }
         FragmentKind::Text(_) => {}
+    }
+}
+
+fn may_be_colored(letter: char) -> bool {
+    matches!(letter, '\u{a9}' | '\u{ae}' | '\u{203c}'..='\u{2fff}' | '\u{3030}'
+        | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{fe0f}' | '\u{1f000}'..='\u{1ffff}')
+}
+
+/// Paints the shaped text and its lines, or their shape in one color.
+fn paint_glyphs(
+    text: &crate::layout::TextPaint,
+    rect: Rect,
+    ascent: f64,
+    ink: Option<Color>,
+    context: &Context,
+    shaper: &Shaper,
+) {
+    let cairo = context.0.as_ptr();
+    let color = ink.unwrap_or(text.color);
+    if color.3 != 0 || ink.is_none() && text.gradient.is_some() {
+        match &text.gradient {
+            Some(gradient) if ink.is_none() => {
+                gradient_source(cairo, rect, gradient);
+            }
+            _ => context.color(color),
+        }
+        unsafe {
+            cairo_move_to(cairo, rect.x, rect.y + text.baseline - ascent);
+            pango_cairo_show_layout(cairo, shaper.layout.as_ptr());
+        }
+    }
+    let decor = text.decoration;
+    for (enabled, offset) in [
+        (
+            text.underline,
+            decor
+                .offset
+                .unwrap_or_else(|| (text.font.size * 0.09).max(1.0)),
+        ),
+        (text.line_through, -text.font.size * 0.3),
+        (decor.overline, -ascent),
+    ] {
+        if !enabled {
+            continue;
+        }
+        let thickness = decor
+            .thickness
+            .unwrap_or(text.font.size * 0.06)
+            .clamp(1., 4096.);
+        let y = rect.y + text.baseline + offset;
+        paint_decoration(
+            context,
+            Rect {
+                x: rect.x,
+                y,
+                width: rect.width,
+                height: thickness,
+            },
+            ink.or(decor.color).unwrap_or(text.color),
+            decor.style,
+        );
     }
 }
 
@@ -2575,88 +3133,52 @@ unsafe fn blit_source(
     }
 }
 
-fn paint_box(rect: Rect, style: &BoxPaint, context: &Context) {
+fn paint_box(mut rect: Rect, style: &BoxPaint, context: &Context) {
     let cairo = context.0.as_ptr();
+    let frame = rect;
+    if let Some(legend) = style.legend {
+        let drop = ((legend.height - style.border_width[0]) / 2.0).max(0.0).round();
+        rect.y += drop;
+        rect.height = (rect.height - drop).max(0.0);
+    }
     let radii = corner_radii(rect, style.radius);
-    for shadow in style.shadows.iter().rev() {
-        paint_shadow(cairo, rect, style.radius, shadow);
+    for shadow in style.shadows.iter().rev().filter(|shadow| !shadow.inset) {
+        shadow::outside(cairo, rect, style.radius, shadow);
     }
     background::paint(rect, radii, style, context);
-    border::paint(rect, radii, style, context);
-}
-
-fn paint_shadow(
-    cairo: *mut CairoContext,
-    rect: Rect,
-    radius: [[crate::css::Length; 2]; 4],
-    shadow: &crate::css::BoxShadow,
-) {
-    let offset_x = shadow.offset[0].resolve(rect.width);
-    let offset_y = shadow.offset[1].resolve(rect.height);
-    let base = Rect {
-        x: rect.x + offset_x - shadow.spread,
-        y: rect.y + offset_y - shadow.spread,
-        width: rect.width + shadow.spread * 2.0,
-        height: rect.height + shadow.spread * 2.0,
-    };
-    if base.width <= 0.0 || base.height <= 0.0 || shadow.color.3 == 0 {
-        return;
+    for shadow in style.shadows.iter().rev().filter(|shadow| shadow.inset) {
+        shadow::inside(cairo, rect, radii, style.border_width, shadow);
     }
-    let steps = if shadow.blur <= 0.0 {
-        1
-    } else {
-        ((shadow.blur / 2.0).ceil() as i32).clamp(1, 16)
+    let Some(legend) = style.legend else {
+        border::paint(rect, radii, style, context);
+        return;
     };
-    let alpha = f64::from(shadow.color.3) / 255.0;
     unsafe {
         cairo_save(cairo);
-        if rect.width > 0.0 && rect.height > 0.0 {
-            // Bound the inverse rounded clip to the largest shadow layer.
-            // Otherwise Cairo builds a viewport-sized mask for every button.
-            let extent = shadow.blur.max(0.0) * 0.5 + 2.0;
-            let bounds = Rect {
-                x: base.x - extent,
-                y: base.y - extent,
-                width: base.width + 2.0 * extent,
-                height: base.height + 2.0 * extent,
-            };
-            if outside_clip(cairo, bounds) {
-                cairo_restore(cairo);
-                return;
-            }
-            cairo_rectangle(cairo, bounds.x, bounds.y, bounds.width, bounds.height);
-            cairo_clip(cairo);
-            rounded_path(cairo, rect, corner_radii(rect, radius));
-            cairo_rectangle(cairo, bounds.x, bounds.y, bounds.width, bounds.height);
-            cairo_set_fill_rule(cairo, 1); // CAIRO_FILL_RULE_EVEN_ODD
-            cairo_clip(cairo);
-            cairo_set_fill_rule(cairo, 0); // CAIRO_FILL_RULE_WINDING
-        }
-        for step in (0..steps).rev() {
-            let grow = if steps == 1 {
-                0.0
-            } else {
-                shadow.blur * 0.5 * f64::from(step) / f64::from(steps)
-            };
-            let layer = Rect {
-                x: base.x - grow,
-                y: base.y - grow,
-                width: base.width + grow * 2.0,
-                height: base.height + grow * 2.0,
-            };
-            let layer_radii = corner_radii(layer, radius);
-            cairo_set_source_rgba(
-                cairo,
-                f64::from(shadow.color.0) / 255.0,
-                f64::from(shadow.color.1) / 255.0,
-                f64::from(shadow.color.2) / 255.0,
-                alpha / f64::from(steps),
-            );
-            rounded_path(cairo, layer, layer_radii);
-            cairo_fill(cairo);
-        }
-        cairo_restore(cairo);
+        cairo_new_path(cairo);
+        // Everything but the part of the top border behind the legend.
+        let left = frame.x + legend.x;
+        let bottom = rect.y + style.border_width[0];
+        cairo_rectangle(cairo, rect.x, rect.y, (left - rect.x).max(0.0), rect.height);
+        let right = left + legend.width;
+        cairo_rectangle(
+            cairo,
+            right,
+            rect.y,
+            (rect.right() - right).max(0.0),
+            rect.height,
+        );
+        cairo_rectangle(
+            cairo,
+            left,
+            bottom,
+            legend.width,
+            (rect.bottom() - bottom).max(0.0),
+        );
+        cairo_clip(cairo);
     }
+    border::paint(rect, radii, style, context);
+    unsafe { cairo_restore(cairo) };
 }
 
 fn rounded_path(cairo: *mut CairoContext, rect: Rect, radii: [(f64, f64); 4]) {
@@ -2745,59 +3267,10 @@ fn gradient_source(
     rect: Rect,
     gradient: &crate::css::LinearGradient,
 ) -> bool {
-    let angle = gradient.angle.to_radians();
-    let (sine, cosine) = angle.sin_cos();
-    let (dx, dy) = (sine, -cosine);
-    let center_x = rect.x + rect.width / 2.0;
-    let center_y = rect.y + rect.height / 2.0;
-    let length = rect.width * dx.abs() + rect.height * dy.abs();
-    unsafe {
-        let pattern = cairo_pattern_create_linear(
-            center_x - dx * length / 2.0,
-            center_y - dy * length / 2.0,
-            center_x + dx * length / 2.0,
-            center_y + dy * length / 2.0,
-        );
-        if pattern.is_null() {
-            return false;
-        }
-        let add_stop = |offset, rgb: [f64; 3], alpha| {
-            cairo_pattern_add_color_stop_rgba(pattern, offset, rgb[0], rgb[1], rgb[2], alpha);
-        };
-        let channels = |color: Color| [color.0, color.1, color.2].map(|v| f64::from(v) / 255.0);
-        for pair in gradient.stops.windows(2) {
-            let [(left, first), (right, last)] = [pair[0], pair[1]];
-            let (first_alpha, last_alpha) = (f64::from(first.3) / 255.0, f64::from(last.3) / 255.0);
-            let (first_rgb, last_rgb) = (channels(first), channels(last));
-            if left == right || first_alpha == last_alpha || first_rgb == last_rgb {
-                add_stop(left, first_rgb, first_alpha);
-                add_stop(right, last_rgb, last_alpha);
-            } else if first_alpha == 0.0 || last_alpha == 0.0 {
-                // The RGB of a transparent endpoint must not tint the fade.
-                let rgb = if first_alpha == 0.0 {
-                    last_rgb
-                } else {
-                    first_rgb
-                };
-                add_stop(left, rgb, first_alpha);
-                add_stop(right, rgb, last_alpha);
-            } else {
-                // Cairo interpolates straight RGBA. Provide premultiplied
-                // samples when both the color and opacity vary.
-                for step in 0..=16 {
-                    let at = f64::from(step) / 16.0;
-                    let alpha = first_alpha * (1.0 - at) + last_alpha * at;
-                    let rgb = std::array::from_fn(|i| {
-                        (first_rgb[i] * first_alpha * (1.0 - at) + last_rgb[i] * last_alpha * at)
-                            / alpha
-                    });
-                    add_stop(left + (right - left) * at, rgb, alpha);
-                }
-            }
-        }
-        cairo_set_source(cairo, pattern);
-        cairo_pattern_destroy(pattern);
-    }
+    let Some(pattern) = gradient::pattern(cairo, rect, gradient) else {
+        return false;
+    };
+    unsafe { cairo_set_source(cairo, pattern.get()) };
     true
 }
 
@@ -2903,7 +3376,7 @@ mod viewport_tests {
     #[test]
     fn text_decoration_uses_its_own_color_and_line_style() {
         let mut measure = RasterMeasurer::new().unwrap();
-        let mut patterns = std::collections::HashSet::new();
+        let mut patterns = crate::hash::HashSet::default();
         for style in ["solid", "double", "dotted", "dashed", "wavy"] {
             let document = crate::html::parse(&format!(
                 "<style>body {{color:black;background:white;text-decoration:underline red 2px {style};text-underline-offset:3px}}</style><body>Decoration</body>"
@@ -2951,6 +3424,178 @@ mod viewport_tests {
         assert_eq!(pixel(28, 8), 0xff0000ff);
         assert_eq!(pixel(17, 17), 0xffffffff);
         assert_eq!(pixel(3, 18), 0xffffffff);
+    }
+
+    #[test]
+    fn partial_repaints_match_complete_tiles_while_animations_move() {
+        use crate::css::Color;
+        let viewport = crate::css::Viewport {
+            width: 200.0,
+            height: 150.0,
+        };
+        let mut measure = RasterMeasurer::new().unwrap();
+        let source = r#"<!doctype html><style>
+                head { display: none } body { margin: 0; font: 14px sans-serif }
+                @keyframes pulse { from { opacity: 0 } to { opacity: 1 } }
+                @keyframes move { from { transform: translateX(-30px) TURN } to { transform: translateX(40px) TURNED } }
+                i { position: absolute; width: 12px; height: 12px }
+                i::before { content: 'INK'; display: block; width: 12px; height: 12px; background: #36c; border-radius: 6px; box-shadow: 2px 3px 4px #000 }
+                #a { left: 60px; top: 20px } #a::before { animation: pulse 1s infinite }
+                #b { left: 70px; top: 60px } #b::before { animation: move 700ms infinite linear }
+                #c { left: 50px; top: 90px; overflow: hidden; opacity: .6; transform: scale(1.5) }
+                #c::before { animation: move 900ms infinite }
+            </style><p>TEXT</p><i id=a></i><i id=b></i><i id=c></i>"#;
+        for (alpha, scale, scroll, rough) in [
+            (255, 1.0, [0.0, 0.0], false),
+            (128, 1.25, [7.0, 3.5], false),
+            (0, 1.75, [0.0, 40.25], false),
+            (255, 1.0, [0.0, 0.0], true),
+        ] {
+            let turn = |end| {
+                if rough {
+                    format!("rotate({end}deg)")
+                } else {
+                    String::new()
+                }
+            };
+            let [text, ink] = if rough {
+                ["Text under the moving parts, which must stay sharp", "fg"]
+            } else {
+                ["", ""]
+            };
+            let document = crate::html::parse(
+                &source
+                    .replace("TURNED", &turn(300))
+                    .replace("TURN", &turn(0))
+                    .replace("TEXT", text)
+                    .replace("INK", ink),
+            );
+            let resources = crate::resources::Resources::default();
+            let mut cascade =
+                crate::css::Cascade::for_viewport_with_styles(&document, viewport, &resources);
+            cascade.animation_time = Some(0.0);
+            let mut page = crate::layout::layout_with_cascade(
+                &document,
+                &resources,
+                &crate::html::forms::FormState::default(),
+                viewport,
+                &mut measure,
+                &mut cascade,
+                false,
+                false,
+            );
+            page.background = Color(230, 240, 250, alpha);
+            let first = Frame::new(Arc::new(page));
+            let [width, height] = [300, 260];
+            let mut old = first
+                .tile_into(width, height, scale, scroll, Vec::new())
+                .unwrap();
+            let mut painted = first.painted(None);
+            let mut changed = false;
+            for step in 1..=12 {
+                let next = Frame {
+                    layout: Arc::clone(&first.layout),
+                    time: first.time + std::time::Duration::from_millis(step * 83),
+                };
+                let full = next
+                    .tile_into(width, height, scale, scroll, Vec::new())
+                    .unwrap();
+                let mut spare = vec![0xaa; 16];
+                let partial = next
+                    .repaint_tile(
+                        &painted,
+                        &next.painted(Some(&painted)),
+                        &old,
+                        scale,
+                        scroll[0],
+                        &mut spare,
+                    )
+                    .expect("only small parts move")
+                    .unwrap();
+                let wrong: Vec<_> = partial
+                    .pixels
+                    .iter()
+                    .zip(&full.pixels)
+                    .enumerate()
+                    .filter(|(_, (a, b))| a != b)
+                    .map(|(i, (a, b))| (i / 4 % 300, i / 1200, a.abs_diff(*b)))
+                    .collect();
+                // Cairo may drop the faint LCD fringe of a glyph whose text
+                // crosses the painted area. Everything else is exact.
+                let allowed = if rough { 100 } else { 0 };
+                assert!(
+                    wrong.len() <= allowed && wrong.iter().all(|(_, _, by)| *by <= 128),
+                    "step {step} at {scale}: {} bytes, {:?}",
+                    wrong.len(),
+                    &wrong[..wrong.len().min(12)]
+                );
+                changed |= partial.pixels != old.pixels;
+                painted = next.painted(Some(&painted));
+                old = partial;
+            }
+            assert!(changed);
+            let other = Frame::new(Arc::new(LayoutPage::clone(&first.layout)));
+            assert!(
+                other
+                    .repaint_tile(
+                        &painted,
+                        &other.painted(Some(&painted)),
+                        &old,
+                        scale,
+                        scroll[0],
+                        &mut Vec::new(),
+                    )
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn skipping_measured_subtrees_does_not_change_any_pixel() {
+        let row = "<p>A line of text <b>with</b> <i>several</i> runs <a href=x>and links</a></p>";
+        let rows = row.repeat(12);
+        let source = format!(
+            r#"<!doctype html><style>
+                head {{ display: none }} body {{ margin: 0; font: 14px sans-serif }}
+                p {{ margin: 6px }} a {{ text-decoration: underline }}
+                .shadow {{ box-shadow: 0 60px 20px 10px #a00; margin-bottom: 90px }}
+                .out {{ position: relative; height: 20px }}
+                .out > div {{ position: absolute; top: 220px; left: 30px; background: #dde }}
+                .turn {{ transform: translateY(-120px) rotate(8deg) scale(.7); background: #efe }}
+                .clip {{ overflow: hidden; height: 70px; border: 3px solid #06c; border-radius: 12px }}
+                .dim {{ opacity: .5; filter: grayscale(1) }}
+                .gone {{ opacity: 0 }}
+                .pin {{ position: fixed; right: 0; top: 10px; width: 90px; background: #ffd }}
+            </style>
+            <div>{rows}</div><div class=shadow>{rows}</div><div class=out><div>{rows}</div></div>
+            <div class=turn>{rows}</div><div class=clip>{rows}</div><div class=dim>{rows}</div>
+            <div class=gone>{rows}</div><div class=pin>{rows}</div><div>{rows}</div>"#
+        );
+        let document = crate::html::parse(&source);
+        let viewport = crate::css::Viewport {
+            width: 320.0,
+            height: 240.0,
+        };
+        let mut measure = RasterMeasurer::new().unwrap();
+        let page = Arc::new(crate::layout::layout(&document, viewport, &mut measure));
+        let height = page.container.height;
+        let frame = Frame::new(page);
+        let measured = frame.painted(Some(&frame.painted(None)));
+        assert!(measured.extents.is_some());
+        let mut top = 0.0;
+        while top < height {
+            for scale in [1.0, 1.5] {
+                let scroll = [0.0, top * scale];
+                let plain = frame
+                    .tile_into(320, 240, scale, scroll, Vec::new())
+                    .unwrap();
+                let culled = frame
+                    .tile_from([320, 240], scale, scroll, Vec::new(), &measured)
+                    .unwrap();
+                assert!(plain.pixels == culled.pixels, "at {top} x{scale}");
+            }
+            top += 37.0;
+        }
     }
 
     #[test]
@@ -3031,6 +3676,34 @@ mod viewport_tests {
         assert_eq!(document.pages().len(), 2);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn language_preparation_stops_with_css_and_preserves_mixed_text_metrics() {
+        let doc = crate::html::parse(&format!(
+            "{}<span lang=de>Deutsch</span><span lang=en>English</span>\
+             <span lang=fr>français</span><span lang=ja>日本語</span>",
+            "<br>".repeat(256)
+        ));
+        let measure = || {
+            let mut font = crate::css::ComputedStyle::default().font;
+            font.family = "sans-serif".into();
+            font.language = Some("ja".into());
+            let m = RasterMeasurer::new()
+                .unwrap()
+                .measure(&font, "日本語とLatin、（混植）。");
+            (m.advance, m.ascent, m.descent)
+        };
+        let before = measure();
+        let checks = std::cell::Cell::new(0);
+        prepare_language_fonts(&doc, || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 3
+        });
+        assert_eq!(checks.get(), 3);
+        prepare_language_fonts(&doc, || false);
+        assert_eq!(before, measure());
+    }
+
     #[test]
     fn document_font_aliases_shape_and_do_not_reuse_system_metric_cache_entries() {
         crate::fonts::initialize();
@@ -3068,7 +3741,7 @@ mod viewport_tests {
         );
         font.web_context = None;
         assert_eq!(fallback, measure.measure(&font, "iiiiWWWW 日本語").advance);
-        assert_eq!(measure.metrics_cache.len(), 3);
+        assert_eq!(measure.metrics.len(), 3);
         // The same context switch also preserves the fractional canvas path.
         font.web_context = Some(fonts.id);
         let width = canvas_text_metrics(&font, "iii", false, 0.0, 0.0)
@@ -3114,7 +3787,7 @@ mod viewport_tests {
         let surface = Surface::image(100, 100).unwrap();
         let context = Context::new(&surface).unwrap();
         let mut shaper = Shaper::new(&context).unwrap();
-        let mut languages = std::collections::HashSet::new();
+        let mut languages = crate::hash::HashSet::default();
         for (_, fragment) in page.fragments() {
             if let FragmentKind::Text(text) = &fragment.kind {
                 let language = text.font.language.as_deref().unwrap();
@@ -3130,7 +3803,7 @@ mod viewport_tests {
         }
         assert_eq!(
             languages,
-            std::collections::HashSet::from(["zh-cn", "zh-hant-hk"])
+            crate::hash::HashSet::from_iter(["zh-cn", "zh-hant-hk"])
         );
     }
 
@@ -3204,6 +3877,7 @@ mod viewport_tests {
                 },
                 1.0,
                 [0., 60_050.0],
+                None,
             );
         }
         let scratch = tempfile::tempdir().unwrap();

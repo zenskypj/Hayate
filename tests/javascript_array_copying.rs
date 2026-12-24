@@ -210,3 +210,77 @@ fn copying_methods_ignore_species_and_keep_the_required_function_lengths() {
     "#,
     );
 }
+
+#[test]
+fn packed_copies_keep_default_attributes_and_recheck_after_coercion() {
+    check(
+        r#"
+        const a = [1,2,3];
+        const b = a.toSpliced(1,1,4,5);
+        const c = b.toReversed();
+        const d = Object.getOwnPropertyDescriptor(c, '0');
+        const changed = a.toSpliced({valueOf() {
+            Object.defineProperty(a, '2', {get(){return 9;}});
+            return 1;
+        }},1);
+        d.enumerable && d.writable && d.configurable && d.value === 3 &&
+        b.join() === '1,4,5,3' && c.join() === '3,5,4,1' && changed.join() === '1,9'
+    "#,
+    );
+}
+
+#[test]
+fn projected_copies_preserve_observable_reads_and_argument_order() {
+    check(
+        r#"
+        function rev(a,k) { return a.toReversed()[k]; }
+        function edit(a,k,start,del) { return a.toSpliced(start,del,7,8)[k]; }
+        const a = [1,2,3,4];
+        if (rev(a,1)!==3 || edit(a,0,-3,2)!==1 || edit(a,1,-3,2)!==7 ||
+            edit(a,2,-3,2)!==8 || edit(a,3,-3,2)!==4) throw 'position';
+        let calls = 0;
+        const change = { valueOf(){ calls++; a[3]=9; return 1; } };
+        if (edit(a,3,change,2)!==9 || calls!==1) throw 'coercion';
+        Object.defineProperty(a,'1',{get(){calls++;return 99;}});
+        if (rev(a,0)!==9 || calls!==2) throw 'getter';
+        const b = [1,2];
+        b.toReversed = function(){return [this.length+7];};
+        if (rev(b,0)!==9) throw 'override';
+        Object.defineProperty(Array.prototype,'6',{get(){return this.length;}});
+        rev([3,4],6)===2
+    "#,
+    );
+}
+
+#[test]
+fn large_dense_arrays_enumerate_copy_and_preserve_hole_semantics() {
+    check(
+        r#"
+        const a = [];
+        for (let i = 0; i < 4100; i++) a.push(i);
+        a[4096] = { x: 12 };
+        const keys = Object.keys(a);
+        const b = a.toReversed();
+        const c = a.toSpliced(4097, 1, 42);
+        const d = [...a];
+        delete a[4097];
+        Array.prototype[4097] = 75;
+        keys.length === 4100 && keys[4096] === '4096' && keys[4099] === '4099' &&
+        b[3].x === 12 && b[4099] === 0 && c[4097] === 42 && d[4097] === 4097 &&
+        !Object.hasOwn(a, '4097') && a[4097] === 75 && a.toReversed()[2] === 75
+    "#,
+    );
+}
+
+#[test]
+fn gc_traces_objects_beyond_cached_indices() {
+    let mut realm = Realm::default();
+    realm
+        .evaluate("var a = []; for (var i = 0; i < 4096; i++) a.push(i); a.push({x: 42});")
+        .unwrap();
+    realm.collect_garbage();
+    assert_eq!(
+        realm.evaluate("a[4096].x + a['4096'].x").unwrap(),
+        Value::Number(84.0)
+    );
+}

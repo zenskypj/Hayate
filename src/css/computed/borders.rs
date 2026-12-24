@@ -160,7 +160,7 @@ fn repeat(v: &Component) -> bool {
 
 fn source(v: &Component) -> bool {
     super::paint_image::source(v).is_some()
-        || super::values::linear_gradient(v, super::Color::BLACK).is_some()
+        || super::gradient::parse(v, super::Color::BLACK, super::validation_units()).is_some()
 }
 
 fn image_parts(values: &[&Component]) -> Option<Vec<Vec<Component>>> {

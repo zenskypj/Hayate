@@ -27,11 +27,16 @@ impl Builtin {
 }
 
 pub(super) static ARRAY_FROM_ASYNC: Builtin = Builtin::new(include_str!("array_from_async.js"));
+pub(super) static PLATFORM: Builtin = Builtin::new(include_str!("platform.js"));
+pub(super) static CACHE_STORAGE: Builtin = Builtin::new(include_str!("cache_storage.js"));
 pub(super) static INDEXED_DB: Builtin = Builtin::new(include_str!("indexed_db.js"));
 pub(super) static FONT_LOADING: Builtin = Builtin::new(include_str!("font_loading.js"));
 pub(super) static TYPED_OM: Builtin = Builtin::new(include_str!("css_typed_om.js"));
 pub(super) static GEOMETRY: Builtin = Builtin::new(include_str!("geometry.js"));
+pub(super) static SVG: Builtin = Builtin::new(include_str!("dom/svg.js"));
+pub(super) static HTML_APIS: Builtin = Builtin::new(include_str!("dom/html_apis.js"));
 pub(super) static STREAM_TEE: Builtin = Builtin::new(include_str!("streams_tee.js"));
+pub(super) static STREAM_STANDARD: Builtin = Builtin::new(include_str!("streams/standard.js"));
 pub(super) static STREAMS: Builtin = Builtin::new(include_str!("streams_extras.js"));
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) static CLEAR_KEY: Builtin = Builtin::new(include_str!("clear_key.js"));
@@ -45,6 +50,7 @@ pub(super) static XHR: Builtin = Builtin::new(concat!(
     include_str!("xhr_decode.js"),
     "\n",
     include_str!("xml_http_request.js"),
+    include_str!("event_source.js"),
     "\n})();"
 ));
 pub(super) static WORKER_XHR: Builtin = Builtin::new(concat!(
@@ -78,7 +84,7 @@ impl PreparedScript {
         let statements = parser::parse(source)?;
         // Compile only declarations called directly at the top level. The
         // actual lookup and call still happen at run time (including rebinding).
-        let called: std::collections::HashSet<_> = statements
+        let called: crate::hash::HashSet<_> = statements
             .iter()
             .filter_map(|stmt| {
                 let Stmt::Expression(Expr::Call(target, ..)) = stmt else {
@@ -242,5 +248,5 @@ fn prepare_only_directly_called_top_level_declarations() {
             .unwrap();
     assert_eq!(script.plans.len(), 1);
     assert_eq!(script.plans[0].0.name.as_deref(), Some("hot"));
-    assert!(script.plans[0].1.program.is_some());
+    assert!(script.plans[0].1.slot_program().is_some());
 }

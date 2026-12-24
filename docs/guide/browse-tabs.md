@@ -31,3 +31,11 @@ A suggestion can come from your bookmarks or history. It isn't proof that a site
 - **Ctrl+F** finds text on this page, not the web. Press **Enter** or **F3** for the next match and **Shift+F3** for the previous one. An opened PDF is a separate viewer; see [Forms and files](forms-files.md) if search finds nothing there.
 - **Ctrl++** and **Ctrl+-** change page zoom (50%–300%). **Ctrl+0** restores the default, which need not be 100%. The site can remember its zoom, so compare settings before deciding that text is broken.
 - Choose **Tab bar position** (タブバーの位置) under **Tabs and bookmarks** (タブとブックマーク) to put tabs above the page or on either side. Theme and standard/classic style are separate settings; they don't change website compatibility.
+
+## Play Hayate Flight offline
+
+On desktop, choose **Settings → Games → Play** or enter `hayate:flight` in the address bar. If the game appears after a connection failure, choose **Retry** when you're back online to open the original page.
+
+Hold Space or press and hold the sky to climb. Release to descend. Avoid storm clouds and the top and bottom edges. Each golden ring earns 50 extra points. Press **P** or switch tabs to pause. Press Space or click the sky to resume or to try again after a flight ends.
+
+Hayate saves your best score locally. In a private window, the score lasts only while the game page stays open.

@@ -1,3 +1,5 @@
+mod asymmetric;
+mod jwk;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use super::{Error, ErrorKind, Fault, Native, ObjectKind, Realm, RuntimeResult, Value};
@@ -25,6 +27,7 @@ pub(super) struct CryptoKey {
     pub bytes: Vec<u8>,
     pub extractable: bool,
     pub usages: Vec<String>,
+    private: Option<bool>,
 }
 
 impl Realm {
@@ -197,6 +200,32 @@ impl Realm {
             value.clone()
         };
         let name = self.as_string(name)?.to_string_lossy().to_ascii_uppercase();
+        if matches!(
+            name.as_str(),
+            "ECDH" | "ECDSA" | "RSA-OAEP" | "RSA-PSS" | "RSASSA-PKCS1-V1_5"
+        ) {
+            let supported = match operation {
+                Method::ImportKey | Method::GenerateKey => true,
+                Method::Encrypt | Method::Decrypt => name == "RSA-OAEP",
+                Method::Sign | Method::Verify => {
+                    matches!(name.as_str(), "RSA-PSS" | "RSASSA-PKCS1-V1_5" | "ECDSA")
+                }
+                Method::DeriveBits | Method::DeriveKey => name == "ECDH",
+                _ => false,
+            };
+            if !supported {
+                return self.crypto_failure("NotSupportedError", "Invalid asymmetric operation");
+            }
+            let name = if name == "RSASSA-PKCS1-V1_5" {
+                "RSASSA-PKCS1-v1_5".to_owned()
+            } else {
+                name
+            };
+            return Ok(SubtleAlgorithm {
+                name,
+                ..Default::default()
+            });
+        }
         let supported = match operation {
             Method::ImportKey => matches!(
                 name.as_str(),
@@ -465,6 +494,15 @@ impl Realm {
         {
             return self.crypto_failure("DataError", "JWK use does not match the imported key");
         }
+        self.validate_jwk_permissions(jwk, extractable, usages)
+    }
+
+    fn validate_jwk_permissions(
+        &mut self,
+        jwk: &Value,
+        extractable: bool,
+        usages: &[String],
+    ) -> RuntimeResult<()> {
         let operations = self.read_property(jwk, &"key_ops".into())?;
         if operations != Value::Undefined {
             if !matches!(operations, Value::Object(_)) {
@@ -516,6 +554,7 @@ impl Realm {
             bytes,
             extractable,
             usages: usages.clone(),
+            private: None,
         })))?;
         self.set_property(id, "type".into(), Value::String("secret".into()))?;
         self.set_property(id, "extractable".into(), Value::Boolean(extractable))?;
@@ -549,6 +588,9 @@ impl Realm {
             Method::ImportKey => {
                 let format = self.as_string(argument(0))?.to_string_lossy();
                 let algorithm = self.subtle_algorithm(&argument(2), Method::ImportKey)?;
+                if algorithm.name.starts_with("EC") || algorithm.name.starts_with("RSA") {
+                    return self.key_pair_operation(method, &algorithm.name, &arguments);
+                }
                 let extractable = argument(3).truthy();
                 let usages = self.crypto_usages(argument(4))?;
                 self.validate_crypto_usages(&algorithm.name, &usages)?;
@@ -635,6 +677,9 @@ impl Realm {
                     )?));
                 }
                 let format = self.as_string(argument(0))?.to_string_lossy();
+                if key.private.is_some() {
+                    return self.export_asymmetric(key, &format);
+                }
                 match format.as_str() {
                     "raw" => self.array_buffer(key.bytes).map(Value::Object),
                     "jwk" => {
@@ -671,6 +716,9 @@ impl Realm {
             }
             Method::GenerateKey => {
                 let algorithm = self.subtle_algorithm(&argument(0), method)?;
+                if algorithm.name.starts_with("EC") || algorithm.name.starts_with("RSA") {
+                    return self.key_pair_operation(method, &algorithm.name, &arguments);
+                }
                 let extractable = argument(1).truthy();
                 let usages = self.crypto_usages(argument(2))?;
                 self.validate_crypto_usages(&algorithm.name, &usages)?;
@@ -698,6 +746,9 @@ impl Realm {
                     "decrypt"
                 };
                 let key = self.crypto_operation_key(&argument(1), &algorithm.name, usage)?;
+                if key.private.is_some() {
+                    return self.asymmetric_op(method, key, &arguments);
+                }
                 let Value::Object(data) = argument(2) else {
                     return Err(
                         Error::new(ErrorKind::Type, "encrypt requires a BufferSource").into(),
@@ -790,6 +841,9 @@ impl Realm {
                     "verify"
                 };
                 let key = self.crypto_operation_key(&argument(1), &algorithm.name, usage)?;
+                if key.private.is_some() {
+                    return self.asymmetric_op(method, key, &arguments);
+                }
                 let data_index = if matches!(method, Method::Sign) { 2 } else { 3 };
                 let Value::Object(data) = argument(data_index) else {
                     return Err(Error::new(ErrorKind::Type, "sign requires a BufferSource").into());
@@ -835,6 +889,9 @@ impl Realm {
                     "deriveBits"
                 };
                 let base = self.crypto_operation_key(&argument(1), &algorithm.name, usage)?;
+                if base.private.is_some() {
+                    return self.asymmetric_op(method, base, &arguments);
+                }
                 let Some(salt) = algorithm.salt else {
                     return Err(Fault::Throw(self.dom_exception(
                         "OperationError".into(),

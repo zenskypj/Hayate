@@ -80,3 +80,33 @@ fn keeps_for_in_bindings_and_classic_for_headers_distinct() {
         ErrorKind::Syntax
     );
 }
+
+#[test]
+fn deleted_names_reappear_on_ancestor_through_empty_prototype() {
+    let mut realm = Realm::default();
+    let result = realm
+        .evaluate(
+            r#"
+        const base = {removed: 1, kept: 1, hidden: 1};
+        const obj = Object.create(Object.create(base));
+        obj.first = 2;
+        obj.removed = 2;
+        obj.kept = 2;
+        obj.hidden = 2;
+        const seen = [];
+        for (const name in obj) {
+            if (name === 'first') {
+                delete obj.removed;
+                Object.defineProperty(obj, 'hidden', {enumerable: false});
+            }
+            seen.push(name);
+        }
+        seen.join(',') + ':' + Object.hasOwn(obj, 'removed') + ':' + obj.hasOwnProperty('hidden');
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        Value::String("first,kept,removed:false:true".into())
+    );
+}

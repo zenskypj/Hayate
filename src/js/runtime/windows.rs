@@ -1,8 +1,9 @@
 mod blank;
 mod same_origin;
 
+use crate::hash::HashMap;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     sync::{Arc, Mutex, Weak},
 };
 
@@ -402,7 +403,7 @@ impl Realm {
         let element = doc.node(node);
         let child = &self.windows.children[&node];
         if self.dom.as_ref().unwrap().tree_root(node, true) != Document::ROOT
-            || element.attribute("sandbox").is_some()
+            || crate::browser::frame_sandbox::Restrictions::of(element).inert
             || element
                 .attribute("srcdoc")
                 .is_some_and(|markup| !markup.is_empty())

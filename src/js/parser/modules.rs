@@ -1,4 +1,5 @@
-use std::{collections::HashSet, sync::Arc};
+use crate::hash::HashSet;
+use std::sync::Arc;
 
 use super::{
     BindingKind, Context, Declarator, Error, Expr, FunctionKind, ImportPhase, Kind,
@@ -88,7 +89,7 @@ fn check_declarations(
 ) -> Result<(), Error> {
     let mut variables = Vec::new();
     collect_var_names_without_functions(body, &mut variables);
-    let mut lexical = HashSet::new();
+    let mut lexical = HashSet::default();
     let imports = module
         .imports
         .iter()
@@ -109,7 +110,7 @@ fn check_declarations(
             return Err(parser.error(format!("duplicate module declaration of {name}")));
         }
     }
-    let mut exported = HashSet::new();
+    let mut exported = HashSet::default();
     for export in &module.exports {
         let name = match export {
             Export::Local { name, local } => {
@@ -153,7 +154,7 @@ impl Parser<'_> {
         let mut attributes = Vec::new();
         if self.eat("with") {
             self.expect("{")?;
-            let mut keys = HashSet::new();
+            let mut keys = HashSet::default();
             while !self.eat("}") {
                 let key = match self.bump() {
                     Kind::String(value) => value,

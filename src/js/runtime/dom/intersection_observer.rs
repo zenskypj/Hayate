@@ -1,4 +1,4 @@
-use indexmap::{IndexMap, IndexSet};
+use crate::hash::{IndexMap, IndexSet};
 
 use crate::{
     html::{Document, NodeId, NodeKind},
@@ -162,8 +162,8 @@ impl Realm {
         }
         Interfaces {
             entry,
-            active: IndexSet::new(),
-            pending: IndexSet::new(),
+            active: IndexSet::default(),
+            pending: IndexSet::default(),
             next_sample: None,
         }
     }
@@ -264,7 +264,7 @@ impl Realm {
             threshold_array,
             delay,
             track_visibility,
-            targets: IndexMap::new(),
+            targets: IndexMap::default(),
             records: Vec::new(),
         })))?;
         self.objects[id.0].prototype = Some(prototype);

@@ -10,6 +10,8 @@ pub(crate) mod download;
 mod embed_policy;
 mod encoding;
 pub(crate) mod fetch;
+mod flight;
+pub(crate) mod frame_sandbox;
 mod frames;
 pub(crate) mod hesearch;
 mod https;
@@ -80,8 +82,8 @@ pub fn start_probe_media(directory: &tempfile::TempDir) -> std::io::Result<()> {
 pub(crate) use frames::FrameNavigation;
 pub use submission::Submission;
 
+use crate::hash::{HashMap, HashSet};
 use std::{
-    collections::{HashMap, HashSet},
     error::Error,
     fmt,
     io::Read,
@@ -341,6 +343,7 @@ fn is_extensions(url: &Url) -> bool {
 
 fn validate(url: Url) -> Result<Url, LoadError> {
     if url.as_str() == HOME
+        || url.as_str() == flight::URL
         || is_preferences_page(&url)
         || is_licenses(&url)
         || is_extensions(&url)
@@ -431,6 +434,7 @@ pub struct Page {
     ))]
     media_sources: embed_policy::SourceLists,
     inert_frame: bool,
+    frame_restrictions: frame_sandbox::Restrictions,
     image_referrer: referrer::Policy,
     preferences: Arc<Settings>,
     social_posts: HashSet<(NodeId, Url)>,
@@ -706,8 +710,8 @@ impl Page {
             encoding: UTF_8,
             html_source: None,
             viewport: crate::css::Viewport::default(),
-            asset_sources: HashMap::new(),
-            lazy_image_bounds: HashMap::new(),
+            asset_sources: HashMap::default(),
+            lazy_image_bounds: HashMap::default(),
             lazy_images_stopped: false,
             pending_images: None,
             pending_fonts: None,
@@ -725,9 +729,10 @@ impl Page {
             ))]
             media_sources: Default::default(),
             inert_frame: false,
+            frame_restrictions: Default::default(),
             image_referrer: Default::default(),
             preferences: Arc::default(),
-            social_posts: HashSet::new(),
+            social_posts: HashSet::default(),
         }
     }
 
@@ -767,7 +772,7 @@ impl Page {
     pub(crate) fn scroll_target(
         &self,
         layout: &crate::layout::LayoutPage,
-        regions: &std::collections::HashMap<NodeId, [f64; 2]>,
+        regions: &crate::hash::HashMap<NodeId, [f64; 2]>,
         x: f64,
         y: f64,
         delta: [f64; 2],
@@ -973,20 +978,6 @@ impl Page {
     /// Start the animation clock used by interactive rendering and live page probes.
     pub fn enable_css_animations(&mut self) {
         self.document.enable_css_animations();
-    }
-
-    pub(crate) fn next_image_frame(&self, painted: Instant) -> Option<Instant> {
-        self.resources
-            .images
-            .values()
-            .chain(self.resources.backgrounds.values())
-            .filter_map(|image| image.next_frame_after(painted))
-            .chain(
-                self.paint_resources
-                    .as_ref()
-                    .and_then(|resources| resources.next_frame(painted)),
-            )
-            .min()
     }
 
     pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
@@ -1482,7 +1473,26 @@ impl Network {
         seed: Option<crate::js::history::Seed>,
         cancel: &AtomicBool,
     ) -> Result<BrowseResult, LoadError> {
-        self.load_document(navigation, true, seed, cancel)
+        let retry = match &navigation {
+            Browse::Address(url) | Browse::Link(url, _, None)
+                if matches!(url.scheme(), "http" | "https") =>
+            {
+                Some(url.clone())
+            }
+            _ => None,
+        };
+        match self.load_document(navigation, true, seed, cancel) {
+            Err(LoadError::Network(error))
+                if retry.is_some()
+                    && flight::connection_failure(&error)
+                    && !cancel.load(Ordering::Relaxed) =>
+            {
+                let mut page = flight::page(self.preferences(), retry.as_ref());
+                page.set_viewport(self.viewport);
+                Ok(BrowseResult::Page(page))
+            }
+            result => result,
+        }
     }
 
     fn load_frame(
@@ -1511,7 +1521,7 @@ impl Network {
                     secure,
                     deadline,
                     budget: None,
-                    inert: false,
+                    restrictions: Default::default(),
                     window: None,
                 },
             ),
@@ -1561,8 +1571,8 @@ impl Network {
             encoding: UTF_8,
             html_source: None,
             viewport: self.viewport,
-            asset_sources: HashMap::new(),
-            lazy_image_bounds: HashMap::new(),
+            asset_sources: HashMap::default(),
+            lazy_image_bounds: HashMap::default(),
             lazy_images_stopped: false,
             pending_images: None,
             pending_fonts: None,
@@ -1580,9 +1590,10 @@ impl Network {
             ))]
             media_sources: parent.media_sources.clone(),
             inert_frame: true,
+            frame_restrictions: frame_sandbox::Restrictions::INERT,
             image_referrer: referrer::Policy::None,
             preferences: self.preferences(),
-            social_posts: HashSet::new(),
+            social_posts: HashSet::default(),
         };
         self.refresh_assets(&mut page, cancel);
         page
@@ -1652,6 +1663,9 @@ impl Network {
         };
         if url.as_str() == HOME {
             return Ok(internal(Page::home(self.preferences())));
+        }
+        if url.as_str() == flight::URL {
+            return Ok(internal(flight::page(self.preferences(), None)));
         }
         if is_module_store(&url) || (is_settings(&url) && url.query() == Some("section=modules")) {
             // Older bookmarks retain their detail fragment. Never interpret
@@ -1860,10 +1874,10 @@ impl Network {
         let mut resources = Resources::default();
         resources.svg_uses.policy = embed_policy::SourceLists::images(&response.headers);
         resources.extension_styles = loading.rules.content_styles(&url);
-        let mut asset_sources = HashMap::new();
+        let mut asset_sources = HashMap::default();
         let mut pending_images = None;
         let mut pending_fonts = None;
-        let mut social_posts = HashSet::new();
+        let mut social_posts = HashSet::default();
         let scripted_html = response.media.mime == "text/html" || response.media.mime.is_empty();
         let xml = matches!(
             response.media.mime.as_str(),
@@ -1872,7 +1886,10 @@ impl Network {
         let scripted_document = scripted_html || xml;
         resources.defer_images =
             frame.is_none() && scripted_html && matches!(url.scheme(), "http" | "https");
-        let inert_frame = frame.as_ref().is_some_and(|frame| frame.inert);
+        let frame_restrictions = frame
+            .as_ref()
+            .map_or_else(Default::default, |frame| frame.restrictions);
+        let inert_frame = frame_restrictions.inert;
         let frame_preview = (inert_frame && response.status == 200)
             .then(|| social_embeds::frame_preview(&mut loading, &url))
             .flatten();
@@ -2070,7 +2087,7 @@ impl Network {
             html_source: (scripted_html && frame.is_none()).then(|| response.data.into()),
             viewport: self.viewport,
             asset_sources,
-            lazy_image_bounds: HashMap::new(),
+            lazy_image_bounds: HashMap::default(),
             lazy_images_stopped: false,
             pending_images,
             pending_fonts,
@@ -2090,6 +2107,7 @@ impl Network {
             ))]
             media_sources,
             inert_frame,
+            frame_restrictions,
             image_referrer: loading.image_referrer,
             preferences: self.preferences(),
             social_posts,
@@ -2198,7 +2216,7 @@ pub(crate) struct FrameLoad<'a> {
     secure: bool,
     deadline: Instant,
     budget: Option<&'a std::cell::Cell<usize>>,
-    inert: bool,
+    restrictions: frame_sandbox::Restrictions,
     window: Option<crate::js::windows::FrameWindow>,
 }
 
@@ -2537,6 +2555,23 @@ impl ParserResources for PageResources<'_, '_> {
     }
 
     fn styles(&mut self, document: &Document) -> Resources {
+        // A parser-blocking script can flush linked CSS after the body has
+        // already supplied images. Start the first progressive batch during
+        // that wait. The final document pass reconciles any changed sources.
+        if self.timing.is_some()
+            && self.loading.network.interactive
+            && self.loading.network.progressive_images
+            && self.frame.is_none()
+            && self.loading.frame.is_none()
+            && self.pending_images.is_none()
+            && !is_settings(self.url)
+            && self.can_prefetch_modules()
+            && document
+                .walk(Document::ROOT)
+                .any(|(_, node)| node.name() == Some("img"))
+        {
+            return self.document_styles(document);
+        }
         self.loading.assets(
             document,
             self.url,
@@ -3640,7 +3675,7 @@ impl<'a> Load<'a> {
                 secure,
             );
         }
-        let mut sheets = HashMap::<Url, Option<StylesheetResource>>::new();
+        let mut sheets = HashMap::<Url, Option<StylesheetResource>>::default();
         for (&id, source) in &current {
             if let AssetSource::Stylesheet(url) = source
                 && let Some(sheet) = assets.styles.get(&id)
@@ -3648,7 +3683,7 @@ impl<'a> Load<'a> {
                 sheets.insert(url.clone(), Some(sheet.clone()));
             }
         }
-        self.parallel_stylesheets(&pending, &mut sheets, encoding, secure);
+        self.parallel_stylesheets(document, &pending, &mut sheets, encoding, secure);
         for (id, source) in &pending {
             if self.cancel.load(Ordering::Relaxed) || self.deadline <= Instant::now() {
                 break;
@@ -3738,7 +3773,7 @@ impl<'a> Load<'a> {
         }
         let known = existing_images.into_iter().collect::<HashMap<_, _>>();
         let mut jobs = Vec::new();
-        let mut by_urls = HashMap::new();
+        let mut by_urls = HashMap::default();
         for (source, id, background) in destinations {
             if let Some((image, choice)) = known.get(&source) {
                 if let Some(request) = assets.image_requests.get_mut(&id) {
@@ -4158,6 +4193,83 @@ mod loading_tests {
     }
 
     #[test]
+    fn dynamic_async_scripts_overlap_and_do_not_block_refresh() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::mpsc,
+        };
+        let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let (release, wait) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut slow = None;
+            let mut fast = false;
+            listener.set_nonblocking(true).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while slow.is_none() || !fast {
+                assert!(Instant::now() < deadline);
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                let (mime, body) = match line.split_whitespace().nth(1).unwrap() {
+                    "/" => (
+                        "text/html",
+                        r#"<title>start</title><script>
+                        window.addEventListener("load", () => document.title += "L");
+                        for (const name of ["slow","fast"]) {
+                            const s = document.createElement("script");
+                            s.async = true;
+                            s.src = "/" + name;
+                            document.head.appendChild(s);
+                        }
+                    </script>"#,
+                    ),
+                    "/slow" => {
+                        slow = Some(socket);
+                        continue;
+                    }
+                    "/fast" => {
+                        fast = true;
+                        ("text/javascript", "document.title += 'F'")
+                    }
+                    _ => ("text/plain", ""),
+                };
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let body = "document.title += 'S'";
+            write!(slow.unwrap(), "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        let network = Network::default().with_interactive_loading();
+        let cancel = AtomicBool::new(false);
+        let mut page = network.load(url, &cancel).unwrap();
+        for expected in ["startF", "startFSL"] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while page.title() != expected {
+                assert!(Instant::now() < deadline, "{}", page.title());
+                if page.scripts().needs_script_resources() {
+                    network.refresh_assets(&mut page, &cancel);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if expected == "startF" {
+                assert!(page.has_pending_fetch());
+                release.send(()).unwrap();
+            }
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn deferred_scripts_overlap_downloads_and_execute_in_document_order() {
         let _guard = SCRIPT_DOWNLOAD_TEST.lock().unwrap();
         use std::{
@@ -4265,14 +4377,18 @@ mod loading_tests {
         let mut page = network.load(url, &cancel).unwrap();
         assert!(page.document().element_by_id("article").is_some());
         requested.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(page.scripts().needs_script_resources());
+        assert!(page.has_pending_fetch());
         assert_eq!(
             page.scripts()
                 .evaluate("document.readyState + ':' + order.join(',')")
                 .unwrap(),
             crate::js::Value::String("interactive:ready".into()),
         );
-        network.refresh_assets(&mut page, &cancel);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !page.scripts().needs_script_resources() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         network.refresh_assets(&mut page, &cancel);
         assert_eq!(
             page.scripts()

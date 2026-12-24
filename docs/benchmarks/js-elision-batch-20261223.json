@@ -1,0 +1,776 @@
+{
+  "binary_sha256": {
+    "before": "0922c5029815904953540b29f66623fd539bb6e630ecee41cc24a2a5a6ba7011",
+    "after": "06c9b8936e0cad05caf9a8c66b569ed3d4d50992638ccb20f1149a2d1163f444"
+  },
+  "results": [
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 997.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.009128666666666665,
+        "p95_ms_per_run": 0.009546666666666667,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.009436333333333333,
+          0.009064666666666667,
+          0.008965333333333334,
+          0.00861,
+          0.009235333333333333,
+          0.009507,
+          0.008938333333333333,
+          0.009546666666666667,
+          0.009128666666666665
+        ],
+        "scenario": "assignments",
+        "setup_source_bytes": 126,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 997.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001014128,
+        "p95_ms_per_run": 0.001169304,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001014356,
+          0.001014128,
+          0.001022775,
+          0.001169304,
+          0.001005317,
+          0.000997494,
+          0.001035677,
+          0.001010767,
+          0.001002796
+        ],
+        "scenario": "assignments",
+        "setup_source_bytes": 126,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 997.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.009330333333333333,
+        "p95_ms_per_run": 0.011369666666666667,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.009845333333333333,
+          0.009198,
+          0.009016333333333333,
+          0.009330333333333333,
+          0.009333333333333334,
+          0.009112,
+          0.009627666666666668,
+          0.011369666666666667,
+          0.009191
+        ],
+        "scenario": "let-assignments",
+        "setup_source_bytes": 126,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 997.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001019485,
+        "p95_ms_per_run": 0.001276629,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001073032,
+          0.001003275,
+          0.001000152,
+          0.001276629,
+          0.001021238,
+          0.001019485,
+          0.00101708,
+          0.001024415,
+          0.001010365
+        ],
+        "scenario": "let-assignments",
+        "setup_source_bytes": 126,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 54789.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.015184999999999999,
+        "p95_ms_per_run": 0.015612,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.015612,
+          0.015184999999999999,
+          0.015232,
+          0.015315666666666667,
+          0.015200666666666668,
+          0.015157333333333333,
+          0.015133666666666669,
+          0.015173666666666667,
+          0.015173333333333332
+        ],
+        "scenario": "recurrence",
+        "setup_source_bytes": 104,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 54789.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001105741,
+        "p95_ms_per_run": 0.001144766,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001105741,
+          0.001107967,
+          0.001108637,
+          0.001096484,
+          0.001096425,
+          0.00110416,
+          0.001113068,
+          0.001094822,
+          0.001144766
+        ],
+        "scenario": "recurrence",
+        "setup_source_bytes": 104,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 497503.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.010064,
+        "p95_ms_per_run": 0.022205,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.010786666666666667,
+          0.022205,
+          0.009355333333333332,
+          0.010064,
+          0.009514,
+          0.009574666666666667,
+          0.013238333333333333,
+          0.009572666666666665,
+          0.010142
+        ],
+        "scenario": "calls",
+        "setup_source_bytes": 139,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 997,
+        "expected_result": 497503.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.00247117,
+        "p95_ms_per_run": 0.002610141,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.002610141,
+          0.00251498,
+          0.002461807,
+          0.002509518,
+          0.00247117,
+          0.002385802,
+          0.002545584,
+          0.002358536,
+          0.002373078
+        ],
+        "scenario": "calls",
+        "setup_source_bytes": 139,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 123457.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.19100666666666669,
+        "p95_ms_per_run": 0.19773133333333334,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.19232833333333332,
+          0.19073666666666667,
+          0.19125266666666665,
+          0.18914799999999998,
+          0.19047433333333333,
+          0.19047466666666665,
+          0.19100666666666669,
+          0.19694466666666668,
+          0.19773133333333334
+        ],
+        "scenario": "assignments",
+        "setup_source_bytes": 129,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 123457.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001657646,
+        "p95_ms_per_run": 0.001762926,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001760145,
+          0.001657646,
+          0.001762926,
+          0.001729235,
+          0.00174949,
+          0.001325044,
+          0.001041078,
+          0.001032102,
+          0.001086024
+        ],
+        "scenario": "assignments",
+        "setup_source_bytes": 129,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 123457.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.189867,
+        "p95_ms_per_run": 0.223714,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.189867,
+          0.223714,
+          0.18788300000000002,
+          0.21502866666666667,
+          0.217592,
+          0.199663,
+          0.18938666666666668,
+          0.18948633333333334,
+          0.188797
+        ],
+        "scenario": "let-assignments",
+        "setup_source_bytes": 129,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 123457.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.000989244,
+        "p95_ms_per_run": 0.001016265,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.000987217,
+          0.000981181,
+          0.000985121,
+          0.000990973,
+          0.000989244,
+          0.001016265,
+          0.000989041,
+          0.000991508,
+          0.000998323
+        ],
+        "scenario": "let-assignments",
+        "setup_source_bytes": 129,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 8895.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 1.75887,
+        "p95_ms_per_run": 2.0017773333333335,
+        "samples": 9,
+        "samples_ms_per_run": [
+          1.754065,
+          1.7475876666666668,
+          1.7482643333333334,
+          1.7719106666666666,
+          1.756865333333333,
+          1.815966666666667,
+          2.0017773333333335,
+          1.75887,
+          1.7597953333333332
+        ],
+        "scenario": "recurrence",
+        "setup_source_bytes": 107,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 8895.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001194285,
+        "p95_ms_per_run": 0.001250231,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001207042,
+          0.001189001,
+          0.001201056,
+          0.001250231,
+          0.001207305,
+          0.001192171,
+          0.001180202,
+          0.001181747,
+          0.001194285
+        ],
+        "scenario": "recurrence",
+        "setup_source_bytes": 107,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 7620877153.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.12840466666666667,
+        "p95_ms_per_run": 0.13475666666666666,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.12888999999999998,
+          0.12800266666666665,
+          0.12902966666666668,
+          0.12795066666666668,
+          0.130027,
+          0.128112,
+          0.128362,
+          0.12840466666666667,
+          0.13475666666666666
+        ],
+        "scenario": "calls",
+        "setup_source_bytes": 142,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 123457,
+        "expected_result": 7620877153.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.00140098,
+        "p95_ms_per_run": 0.001430932,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001388223,
+          0.001399314,
+          0.001378618,
+          0.001422335,
+          0.001414927,
+          0.001388228,
+          0.00140098,
+          0.001430932,
+          0.00140136
+        ],
+        "scenario": "calls",
+        "setup_source_bytes": 142,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 1000000.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 1.507815,
+        "p95_ms_per_run": 1.5917149999999998,
+        "samples": 9,
+        "samples_ms_per_run": [
+          1.4774690000000001,
+          1.507815,
+          1.5536306666666666,
+          1.5917149999999998,
+          1.5335506666666667,
+          1.5782040000000002,
+          1.4823186666666668,
+          1.480522,
+          1.5044916666666668
+        ],
+        "scenario": "assignments",
+        "setup_source_bytes": 130,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 1000000.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001021898,
+        "p95_ms_per_run": 0.001030716,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001019961,
+          0.001025462,
+          0.001025355,
+          0.001017669,
+          0.001022351,
+          0.001006231,
+          0.001030716,
+          0.00101434,
+          0.001021898
+        ],
+        "scenario": "assignments",
+        "setup_source_bytes": 130,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 1000000.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 1.4814283333333333,
+        "p95_ms_per_run": 1.5226636666666666,
+        "samples": 9,
+        "samples_ms_per_run": [
+          1.4853086666666666,
+          1.4814283333333333,
+          1.4768510000000001,
+          1.4776846666666665,
+          1.4798006666666668,
+          1.477199,
+          1.4935656666666663,
+          1.493165,
+          1.5226636666666666
+        ],
+        "scenario": "let-assignments",
+        "setup_source_bytes": 130,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 1000000.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.00148588,
+        "p95_ms_per_run": 0.001768133,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001307904,
+          0.00148588,
+          0.001335488,
+          0.001536934,
+          0.0014848599999999997,
+          0.001527205,
+          0.001626678,
+          0.001392062,
+          0.001768133
+        ],
+        "scenario": "let-assignments",
+        "setup_source_bytes": 130,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 58772.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 14.298474333333333,
+        "p95_ms_per_run": 14.715288000000001,
+        "samples": 9,
+        "samples_ms_per_run": [
+          14.631106333333333,
+          14.251034666666667,
+          14.117912333333335,
+          14.297937333333335,
+          14.410593666666665,
+          14.405568666666667,
+          14.298474333333333,
+          14.715288000000001,
+          14.167006
+        ],
+        "scenario": "recurrence",
+        "setup_source_bytes": 108,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 58772.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.001248221,
+        "p95_ms_per_run": 0.001277053,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001247415,
+          0.001249369,
+          0.001256447,
+          0.001277053,
+          0.001248221,
+          0.001243,
+          0.001242478,
+          0.001240774,
+          0.001257639
+        ],
+        "scenario": "recurrence",
+        "setup_source_bytes": 108,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    },
+    {
+      "before": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 500000500000.0,
+        "iterations_per_sample": 3,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.9927306666666667,
+        "p95_ms_per_run": 1.004813,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.9999669999999999,
+          0.991014,
+          1.004813,
+          0.9914169999999999,
+          0.995858,
+          0.9934063333333333,
+          0.9909703333333333,
+          0.9927306666666667,
+          0.991121
+        ],
+        "scenario": "calls",
+        "setup_source_bytes": 143,
+        "size": 128,
+        "warmup_runs": 1
+      },
+      "after": {
+        "benchmark": "javascript-execution",
+        "calls_per_run": 1000000,
+        "expected_result": 500000500000.0,
+        "iterations_per_sample": 1000,
+        "limits": {
+          "allocations": 8000000,
+          "call_depth": 8192,
+          "source_bytes": 2097152,
+          "steps": 500000000,
+          "wall_clock": null
+        },
+        "median_ms_per_run": 0.00139352,
+        "p95_ms_per_run": 0.001427232,
+        "samples": 9,
+        "samples_ms_per_run": [
+          0.001383988,
+          0.001404631,
+          0.00141363,
+          0.00139352,
+          0.001391127,
+          0.001410692,
+          0.001427232,
+          0.001378572,
+          0.0013826
+        ],
+        "scenario": "calls",
+        "setup_source_bytes": 143,
+        "size": 128,
+        "warmup_runs": 1
+      }
+    }
+  ]
+}

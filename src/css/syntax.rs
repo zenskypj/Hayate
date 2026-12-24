@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{LayerName, Token, Tokenizer, layers::layer_block};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Component {
     Token(Token),
     Function {

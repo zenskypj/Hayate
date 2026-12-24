@@ -260,6 +260,58 @@ pub(in crate::css::computed) fn resolve(
     Some((paint, keep.then(|| Rc::new(result))))
 }
 
+/// Computed serialization that keeps the authored color space.
+pub(in crate::css::computed) fn precise_css(color: &FloatColor) -> String {
+    color.css()
+}
+
+/// Samples for gradients that do not interpolate in sRGB, and the
+/// interpolation method to serialize. Unspecified methods use Oklab once a
+/// color without a legacy syntax takes part.
+pub(in crate::css::computed) fn gradient_ramps(
+    colors: &[&Component],
+    current: Color,
+    precise: Option<&FloatColor>,
+    units: Units,
+    method: &[&Component],
+) -> Option<(Vec<Vec<Color>>, String)> {
+    let current = precise
+        .copied()
+        .unwrap_or_else(|| FloatColor::rgba(current));
+    let values = colors
+        .iter()
+        .map(|value| parse_float(&contextual(value, units), current, 0))
+        .collect::<Option<Vec<_>>>()?;
+    let legacy = values.iter().all(|color| color.legacy);
+    let default = if legacy { Space::Srgb } else { Space::Oklab };
+    let (space, hue) = if method.is_empty() {
+        (default, "shorter")
+    } else {
+        interpolation::parse_method(method)?
+    };
+    let text = if space == default {
+        String::new()
+    } else if hue == "shorter" {
+        format!("in {}", space.name())
+    } else {
+        format!("in {} {hue} hue", space.name())
+    };
+    if space == Space::Srgb {
+        return Some((Vec::new(), text));
+    }
+    const SAMPLES: usize = 16;
+    let ramps = values
+        .windows(2)
+        .map(|pair| {
+            let [a, b] = [pair[0].converted(space), pair[1].converted(space)];
+            (0..=SAMPLES)
+                .map(|i| a.interpolate(b, i as f64 / SAMPLES as f64, hue).paint())
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((ramps, text))
+}
+
 pub(in crate::css::computed) fn palette(value: &Component, units: Option<Units>) -> Option<String> {
     match units {
         Some(units) => serialization::palette(&contextual(value, units), 0, true),

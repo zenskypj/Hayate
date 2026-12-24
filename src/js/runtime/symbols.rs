@@ -1,6 +1,6 @@
+use crate::hash::HashMap;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
 };

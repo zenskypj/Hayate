@@ -151,23 +151,49 @@ pub(crate) struct FetchResponse {
     pub budget: FetchBudgetGuard,
 }
 
+impl FetchResponse {
+    pub(crate) fn opaque() -> Self {
+        Self {
+            url: String::new(),
+            status: 0,
+            status_text: "",
+            redirected: false,
+            cors: false,
+            headers: HeaderMap::new(),
+            body: None,
+            budget: FetchBudgetGuard::empty(),
+        }
+    }
+}
+
 pub(crate) type FetchResult = Result<FetchResponse, &'static str>;
+
+pub(crate) enum FetchEvent {
+    Headers(FetchResponse),
+    Chunk(Vec<u8>, FetchBudgetGuard),
+    Complete(FetchResult),
+}
 
 // Dropping a request stops further transport work independently of the page lifetime.
 pub(crate) struct FetchTask {
     pub receiver: mpsc::Receiver<FetchResult>,
+    active: Arc<std::sync::Mutex<Option<ureq::Agent>>>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Drop for FetchTask {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Release);
+        if let Some(agent) = self.active.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            agent.shutdown();
+        }
     }
 }
 
 struct Cancellation {
     page: Arc<AtomicBool>,
     request: Arc<AtomicBool>,
+    active: Arc<std::sync::Mutex<Option<ureq::Agent>>>,
 }
 
 impl Cancellation {
@@ -264,12 +290,34 @@ impl FetchContext {
     }
 
     pub fn start(&self, url: Url, request: FetchRequest) -> Result<FetchTask, &'static str> {
+        self.launch(url, request, false, None)
+    }
+
+    pub fn stream(
+        &self,
+        url: Url,
+        request: FetchRequest,
+        opaque: bool,
+    ) -> Result<(FetchTask, mpsc::Receiver<FetchEvent>), &'static str> {
+        let (tx, rx) = mpsc::sync_channel(8);
+        Ok((self.launch(url, request, opaque, Some(tx))?, rx))
+    }
+
+    fn launch(
+        &self,
+        url: Url,
+        request: FetchRequest,
+        opaque: bool,
+        events: Option<mpsc::SyncSender<FetchEvent>>,
+    ) -> Result<FetchTask, &'static str> {
         let network = self.network.clone();
         let source = self.source.clone();
         let user_agent = self.user_agent;
         let preflight_cache = Arc::clone(&self.preflight_cache);
         let request_cancel = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(std::sync::Mutex::new(None));
         let cancel = Cancellation {
+            active: Arc::clone(&active),
             page: Arc::clone(&self.cancel),
             request: Arc::clone(&request_cancel),
         };
@@ -298,6 +346,8 @@ impl FetchContext {
                     user_agent,
                     &cancel,
                     &preflight_cache,
+                    opaque,
+                    events.as_ref(),
                 );
                 crate::console_log::event(
                     "fetch result",
@@ -317,12 +367,17 @@ impl FetchContext {
                 if result.is_err() {
                     preflight_cache.clear();
                 }
-                let _ = sender.send(result);
+                if let Some(events) = events {
+                    let _ = events.send(FetchEvent::Complete(result));
+                } else {
+                    let _ = sender.send(result);
+                }
             })
             .map_err(|_| "Cannot start the request")?;
         Ok(FetchTask {
             receiver,
             cancel: request_cancel,
+            active,
         })
     }
 }
@@ -426,6 +481,8 @@ fn exchange(
     user_agent: &str,
     cancel: &Cancellation,
     preflight_cache: &cors::PreflightCache,
+    opaque: bool,
+    events: Option<&mpsc::SyncSender<FetchEvent>>,
 ) -> FetchResult {
     let deadline = Instant::now() + Duration::from_secs(35);
     let source_origin = source.origin();
@@ -457,7 +514,18 @@ fn exchange(
         same_site &= site.matches(&url);
         let credentials = include || (!cors && request.credentials == Credentials::SameOrigin);
         let agent = network.agent(&url);
-        if cors {
+        // shutdown() affects the entire pool. Keep streamed fetches isolated
+        // so cancelling one blocked read cannot interrupt another request.
+        let agent = if events.is_some() {
+            let isolated = ureq::Agent::new_with_config(agent.config().clone());
+            let mut active = cancel.active.lock().unwrap_or_else(|e| e.into_inner());
+            cancel.check()?;
+            *active = Some(isolated.clone());
+            isolated
+        } else {
+            agent
+        };
+        if cors && !opaque {
             cors::preflight(
                 &agent,
                 &url,
@@ -499,7 +567,15 @@ fn exchange(
         if !headers.contains_key("sec-fetch-mode") {
             headers.insert(
                 "sec-fetch-mode",
-                if cors { "cors" } else { "no-cors" }.parse().unwrap(),
+                if opaque {
+                    "no-cors"
+                } else if request.same_origin_only {
+                    "same-origin"
+                } else {
+                    "cors"
+                }
+                .parse()
+                .unwrap(),
             );
         }
         if !headers.contains_key("sec-fetch-dest") {
@@ -512,7 +588,7 @@ fn exchange(
                 }
             }
         }
-        if cors || (request.method != Method::GET && request.method != Method::HEAD) {
+        if (cors && !opaque) || (request.method != Method::GET && request.method != Method::HEAD) {
             builder = builder.header("origin", origin.as_str());
         }
         if credentials {
@@ -529,7 +605,15 @@ fn exchange(
             request.method.as_str(),
             builder.headers_ref().cloned().unwrap_or_default(),
         );
-        let cached = network.cache.lookup(&cache_request);
+        let event_stream = request
+            .headers
+            .get("accept")
+            .is_some_and(|h| h == "text/event-stream");
+        let cached = if event_stream {
+            super::cache::Lookup::Miss
+        } else {
+            network.cache.lookup(&cache_request)
+        };
         let mut from_cache = matches!(cached, super::cache::Lookup::Fresh(_));
         if let super::cache::Lookup::Stale(value) = &cached {
             for (name, value) in value.validators() {
@@ -540,8 +624,8 @@ fn exchange(
             value.response()
         } else {
             match request.body.clone() {
-                Some(body) => send(&agent, builder.body(body), timeout),
-                None => send(&agent, builder.body(()), timeout),
+                Some(body) => send(&agent, builder.body(body), timeout, events.is_some()),
+                None => send(&agent, builder.body(()), timeout, events.is_some()),
             }
             .map_err(|_| NETWORK_ERROR)?
         };
@@ -573,7 +657,7 @@ fn exchange(
                 false,
             );
         }
-        if cors && !cors::allows(response.headers(), &origin, include) {
+        if cors && !opaque && !cors::allows(response.headers(), &origin, include) {
             return Err("CORS response denied");
         }
         let status = response.status();
@@ -642,6 +726,9 @@ fn exchange(
             url = target;
             continue;
         }
+        if opaque {
+            return Ok(FetchResponse::opaque());
+        }
         let response_headers = response.headers().clone();
         let mut headers = response_headers.clone();
         headers.remove("set-cookie");
@@ -658,20 +745,63 @@ fn exchange(
         {
             None
         } else {
+            if let Some(events) = events {
+                events
+                    .send(FetchEvent::Headers(FetchResponse {
+                        url: url[..url::Position::AfterQuery].to_owned(),
+                        status: status.as_u16(),
+                        status_text: status.canonical_reason().unwrap_or(""),
+                        redirected: redirects != 0,
+                        cors,
+                        headers: headers.clone(),
+                        body: None,
+                        budget: FetchBudgetGuard::empty(),
+                    }))
+                    .map_err(|_| "Fetch was cancelled")?;
+            }
+            let mut total = 0;
+            let mut cache_copy = !from_cache && !event_stream;
             let mut reader = response.body_mut().as_reader();
             let mut bytes = Vec::new();
             let mut chunk = [0; 8192];
             loop {
                 cancel.check()?;
-                time_left(deadline)?;
+                if events.is_none() {
+                    time_left(deadline)?;
+                }
                 let count = reader.read(&mut chunk).map_err(|_| NETWORK_ERROR)?;
                 if count == 0 {
                     break;
                 }
-                budget.grow(count)?;
+                cancel.check()?;
+                total += count;
+                if total > FETCH_BODY_LIMIT {
+                    return Err("Fetch body limit exceeded");
+                }
+                if let Some(events) = events {
+                    let lease = network
+                        .fetch_budget
+                        .reserve(count)
+                        .ok_or("Fetch memory limit exceeded")?;
+                    events
+                        .send(FetchEvent::Chunk(chunk[..count].to_vec(), lease))
+                        .map_err(|_| "Fetch was cancelled")?;
+                    // A cache candidate is optional. Never let a second copy
+                    // of a large response crowd out its consumer.
+                    if cache_copy && (total > 2 * 1024 * 1024 || budget.grow(count).is_err()) {
+                        cache_copy = false;
+                        bytes = Vec::new();
+                        budget = FetchBudgetGuard::empty();
+                    }
+                    if !cache_copy {
+                        continue;
+                    }
+                } else {
+                    budget.grow(count)?;
+                }
                 append_body(&mut bytes, &chunk[..count], FETCH_BODY_LIMIT)?;
             }
-            Some(bytes)
+            (events.is_none() || cache_copy).then_some(bytes)
         };
         cancel.check()?;
         if !from_cache && let Some(bytes) = &body {
@@ -704,13 +834,22 @@ fn send(
     agent: &ureq::Agent,
     request: Result<Request<impl AsSendBody>, ureq::http::Error>,
     timeout: Duration,
+    streaming: bool,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-    agent.run(
-        agent
-            .configure_request(request?)
-            .timeout_global(Some(timeout))
-            .build(),
-    )
+    let options = agent.configure_request(request?);
+    // A live response can outlast the initial header deadline. Bound each
+    // idle read instead, keeping the worker count and byte caps unchanged.
+    let options = if streaming {
+        options
+            .timeout_resolve(Some(timeout))
+            .timeout_send_request(Some(timeout))
+            .timeout_send_body(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_per_read(Some(Duration::from_secs(60)))
+    } else {
+        options.timeout_global(Some(timeout))
+    };
+    agent.run(options.build())
 }
 
 #[cfg(test)]

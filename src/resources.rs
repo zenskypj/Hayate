@@ -1,6 +1,6 @@
+use crate::hash::HashMap;
 use std::{
     borrow::Cow,
-    collections::HashMap,
     io::{self, Cursor, Read, Write},
     sync::Arc,
     time::Instant,
@@ -30,7 +30,7 @@ fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
 /// The worker receives only image bytes and returns native-endian Cairo ARGB pixels.
 pub fn run_image_worker(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
     let bytes = read_worker_input(&mut input, IMAGE_INPUT_LIMIT)?;
-    let image = RasterImage::decode(&bytes).ok_or_else(|| io::Error::other("invalid image"))?;
+    let image = RasterImage::decode_artwork(&bytes).ok_or_else(|| io::Error::other("invalid image"))?;
     output.write_all(&image.width.to_le_bytes())?;
     output.write_all(&image.height.to_le_bytes())?;
     output.write_all(&image.pixel_width.to_le_bytes())?;
@@ -142,6 +142,22 @@ impl RasterImage {
     }
 
     pub fn decode(input: &[u8]) -> Option<Self> {
+        Self::decode_with_text(input, false).or_else(|| Self::decode_artwork(input))
+    }
+
+    /// SVG images with text need fonts, which the image worker cannot read.
+    /// This process turns the text into outlines, as it does for inline
+    /// artwork, and then rasterizes the result like any other image.
+    fn decode_with_text(input: &[u8], isolate: bool) -> Option<Self> {
+        if input.len() > 4 * 1024 * 1024 || !input.windows(5).any(|part| part == b"<text") {
+            return None;
+        }
+        let source = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+        crate::layout::svg::rasterize_document(std::str::from_utf8(source).ok()?, isolate)
+    }
+
+    /// Decode without fonts. SVG text that is still there is left out.
+    pub(crate) fn decode_artwork(input: &[u8]) -> Option<Self> {
         fn reader(input: &[u8]) -> Option<image::ImageReader<Cursor<&[u8]>>> {
             let mut reader = image::ImageReader::new(Cursor::new(input))
                 .with_guessed_format()
@@ -314,6 +330,10 @@ impl RasterImage {
     }
 
     pub(crate) fn decode_isolated(input: &[u8]) -> Option<Self> {
+        Self::decode_with_text(input, true).or_else(|| Self::decode_isolated_artwork(input))
+    }
+
+    pub(crate) fn decode_isolated_artwork(input: &[u8]) -> Option<Self> {
         let mut frame = crate::sandbox::capture(
             &["--decode-image".into(), "-".into()],
             input,
@@ -446,7 +466,7 @@ impl Resources {
 pub struct Resources {
     pub(crate) web_fonts: Option<Arc<crate::fonts::WebFonts>>,
     pub(crate) font_files: HashMap<String, Arc<crate::fonts::FontFile>>,
-    pub(crate) attempted_fonts: std::collections::HashSet<String>,
+    pub(crate) attempted_fonts: crate::hash::HashSet<String>,
     pub(crate) styles: HashMap<NodeId, StylesheetResource>,
     pub(crate) hidden_selectors: Vec<String>,
     pub(crate) extension_styles: Vec<Arc<Stylesheet>>,

@@ -1,4 +1,5 @@
-use std::collections::{BTreeSet, HashMap};
+use crate::hash::HashMap;
+use std::collections::BTreeSet;
 
 use super::{Component, ComputedStyle, Rollback, Token, Units, ident, non_space};
 
@@ -116,7 +117,7 @@ pub(super) fn apply(
         }
     }
 
-    let mut snapshots = HashMap::new();
+    let mut snapshots = HashMap::default();
     let mut checkpoints = checkpoints.into_iter().peekable();
     let mut non_inline = inline_cutoff.map(|_| result.clone());
     let mut inline_snapshot = None;

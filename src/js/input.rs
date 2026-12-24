@@ -89,6 +89,23 @@ pub(super) fn interrupt(now: std::time::Instant) -> bool {
     })
 }
 
+/// A job the person was told about, and can stop, may outlive its time budget.
+/// The ceiling still ends a runaway script nobody is watching.
+const REPORTED_JOB_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub(super) fn stoppable(now: std::time::Instant) -> bool {
+    let recent = FIRST_CHECK
+        .get()
+        .is_some_and(|start| now.duration_since(start) < REPORTED_JOB_LIMIT);
+    recent
+        && PENDING.with(|slot| {
+            slot.get().is_some_and(|input| {
+                input.notify.get().is_some()
+                    && !matches!(input.slow.load(Ordering::Relaxed), 0 | STOP)
+            })
+        })
+}
+
 pub(crate) fn end_job() {
     if FIRST_CHECK.take().is_some() {
         PENDING.with(|slot| {
@@ -130,6 +147,30 @@ fn slow_script_stop_only_applies_to_the_reported_job() {
         }
         input.navigation.store(1, Ordering::Relaxed);
         assert!(interrupt(std::time::Instant::now()));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn reported_jobs_outlive_the_time_budget_until_stopped_or_too_old() {
+    std::thread::spawn(|| {
+        let input = Arc::new(PendingInput::default());
+        install(input.clone());
+        let start = std::time::Instant::now();
+        let after = |seconds| start + std::time::Duration::from_secs(seconds);
+        assert!(!interrupt(start));
+        assert!(!stoppable(after(10)), "nobody can stop this job");
+        assert!(input.notify.set(Box::new(|_| {})).is_ok());
+        assert!(!interrupt(start));
+        assert!(!stoppable(after(1)), "not reported yet");
+        assert!(!interrupt(after(2)));
+        assert!(stoppable(after(10)));
+        assert!(!stoppable(after(60)));
+        input.stop_script(1);
+        assert!(!stoppable(after(10)));
+        end_job();
+        assert!(!stoppable(after(10)));
     })
     .join()
     .unwrap();

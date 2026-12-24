@@ -13,6 +13,8 @@ pub(crate) enum PaintSize {
 #[derive(Clone, Debug)]
 pub(crate) struct PaintImage {
     pub source: Option<Arc<str>>,
+    /// Only used for masks.
+    pub gradient: Option<Arc<super::LinearGradient>>,
     pub size: PaintSize,
     pub position: [Length; 2],
     pub repeat: [Repeat; 2],
@@ -22,6 +24,7 @@ impl Default for PaintImage {
     fn default() -> Self {
         Self {
             source: None,
+            gradient: None,
             size: PaintSize::Dimensions([Size::Auto; 2]),
             position: [Length::ZERO; 2],
             repeat: [Repeat::Repeat; 2],
@@ -36,9 +39,31 @@ pub(super) fn source(value: &Component) -> Option<Option<Arc<str>>> {
             let (url, _) = crate::css::stylesheet_url(std::slice::from_ref(value))?;
             Some(Some(Arc::from(url)))
         }
+        Component::Function { name, .. } if name.to_ascii_lowercase().ends_with("image-set") => {
+            source(&super::gradient::image_set(value)?)?.map(Some)
+        }
         _ if ident(value).is_some_and(|word| word.eq_ignore_ascii_case("none")) => Some(None),
         _ => None,
     }
+}
+
+pub(super) type MaskSource = (Option<Arc<str>>, Option<Arc<super::LinearGradient>>);
+
+pub(super) fn mask_source(
+    value: &Component,
+    current: super::Color,
+    units: Units,
+) -> Option<MaskSource> {
+    if let Some(url) = source(value) {
+        return Some((url, None));
+    }
+    let gradient = match value {
+        Component::Function { name, .. } if name.to_ascii_lowercase().ends_with("image-set") => {
+            super::gradient::parse(&super::gradient::image_set(value)?, current, units)
+        }
+        _ => super::gradient::parse(value, current, units),
+    }?;
+    Some((None, Some(Arc::new(gradient))))
 }
 
 pub(super) fn dimensions(values: &[&Component], units: Units) -> Option<PaintSize> {
@@ -174,7 +199,11 @@ pub(super) fn repeat(parts: &[&Component]) -> Option<[Repeat; 2]> {
 
 // Single-layer icon masks. The slash separates position from size. Both
 // the image and repeat keywords may precede or follow that pair.
-pub(super) fn mask(parts: &[&Component], units: Units) -> Option<PaintImage> {
+pub(super) fn mask(
+    parts: &[&Component],
+    current: super::Color,
+    units: Units,
+) -> Option<PaintImage> {
     let mut image = PaintImage::default();
     let mut seen = false;
     let mut after_slash = false;
@@ -182,12 +211,12 @@ pub(super) fn mask(parts: &[&Component], units: Units) -> Option<PaintImage> {
     let mut sizes = Vec::new();
     let mut repeats = Vec::new();
     for &part in parts {
-        if let Some(url) = source(part) {
+        if let Some(source) = mask_source(part, current, units) {
             if seen {
                 return None;
             }
             seen = true;
-            image.source = url;
+            (image.source, image.gradient) = source;
         } else if matches!(part, Component::Token(Token::Delim('/'))) {
             if after_slash || offsets.is_empty() {
                 return None;

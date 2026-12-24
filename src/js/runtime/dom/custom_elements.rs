@@ -1,7 +1,5 @@
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    rc::Rc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::{collections::VecDeque, rc::Rc};
 
 use crate::html::{CustomElementMutation, Document, Namespace, NodeId, NodeKind};
 
@@ -20,6 +18,8 @@ pub(in crate::js::runtime) enum Method {
 }
 
 struct Definition {
+    extends: Option<String>,
+    form_associated: bool,
     constructor: ObjectId,
     connected: Value,
     disconnected: Value,
@@ -131,12 +131,12 @@ impl Realm {
         self.define_global("customElements", object);
         Registry {
             object,
-            definitions: HashMap::new(),
-            constructors: HashMap::new(),
-            waiting: HashMap::new(),
-            elements: HashMap::new(),
+            definitions: HashMap::default(),
+            constructors: HashMap::default(),
+            waiting: HashMap::default(),
+            elements: HashMap::default(),
             constructing: Vec::new(),
-            reactions: HashMap::new(),
+            reactions: HashMap::default(),
             defining: false,
         }
     }
@@ -179,19 +179,30 @@ impl Realm {
             Method::Define => {
                 let name = self.as_string(first)?.to_string_lossy();
                 let constructor = arguments.get(1).cloned().unwrap_or(Value::Undefined);
+                let mut base = None;
                 if !matches!(
                     arguments.get(2),
                     None | Some(Value::Undefined | Value::Null)
                 ) {
                     let extends = self.read_property(&arguments[2], &"extends".into())?;
                     if extends != Value::Undefined {
-                        return self.custom_element_error(
-                            "NotSupportedError",
-                            "Customized built-in elements are unavailable",
-                        );
+                        let tag = self.as_string(extends)?.to_string_lossy();
+                        if !self
+                            .dom
+                            .as_ref()
+                            .unwrap()
+                            .element_prototypes
+                            .contains_key(tag.as_str())
+                        {
+                            return self.custom_element_error(
+                                "NotSupportedError",
+                                "Unknown built-in element",
+                            );
+                        }
+                        base = Some(tag);
                     }
                 }
-                self.define_custom_element(name, constructor)
+                self.define_custom_element(name, constructor, base)
             }
             Method::Get => {
                 let name = self.as_string(first)?.to_string_lossy();
@@ -243,7 +254,12 @@ impl Realm {
         }
     }
 
-    fn define_custom_element(&mut self, name: String, value: Value) -> RuntimeResult<Value> {
+    fn define_custom_element(
+        &mut self,
+        name: String,
+        value: Value,
+        extends: Option<String>,
+    ) -> RuntimeResult<Value> {
         let Value::Object(constructor) = value else {
             return Err(Error::new(
                 ErrorKind::Type,
@@ -275,7 +291,9 @@ impl Realm {
         let definition = self.read_custom_element_definition(constructor);
         let registry = self.custom_registry();
         registry.defining = false;
-        let definition = Rc::new(definition?);
+        let mut definition = definition?;
+        definition.extends = extends;
+        let definition = Rc::new(definition);
         registry.constructors.insert(constructor, name.clone());
         registry.definitions.insert(name.clone(), definition);
         let waiting = registry.waiting.remove(&name);
@@ -309,7 +327,7 @@ impl Realm {
         let moved = self.custom_element_callback(&prototype, "connectedMoveCallback")?;
         let attribute_changed =
             self.custom_element_callback(&prototype, "attributeChangedCallback")?;
-        let mut observed = HashSet::new();
+        let mut observed = HashSet::default();
         if attribute_changed != Value::Undefined {
             let attributes =
                 self.read_property(&constructor_value, &"observedAttributes".into())?;
@@ -321,6 +339,10 @@ impl Realm {
             }
         }
         Ok(Definition {
+            extends: None,
+            form_associated: self
+                .read_property(&constructor_value, &"formAssociated".into())?
+                .truthy(),
             constructor,
             connected,
             disconnected,
@@ -348,16 +370,18 @@ impl Realm {
             .as_ref()
             .and_then(|dom| dom.methods.get("HTMLElement"))
             .is_some_and(|entry| entry.1 == base);
-        let Some(name) = self
-            .custom_registry()
-            .constructors
-            .get(&target)
-            .cloned()
-            .filter(|_| html_element)
-        else {
+        let Some(name) = self.custom_registry().constructors.get(&target).cloned() else {
             return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
         };
         let definition = self.custom_registry().definitions[&name].clone();
+        if let Some(tag) = &definition.extends {
+            let proto = self.dom.as_ref().unwrap().element_prototypes[tag.as_str()];
+            if self.property(&Value::Object(proto), &"constructor".into()) != Value::Object(base) {
+                return Err(Error::new(ErrorKind::Type, "Wrong built-in constructor").into());
+            }
+        } else if !html_element {
+            return Err(Error::new(ErrorKind::Type, "Illegal constructor").into());
+        }
         let prototype = match self.read_property(&Value::Object(target), &"prototype".into())? {
             Value::Object(id) => id,
             _ => self.dom.as_ref().unwrap().html_element_prototype,
@@ -381,11 +405,14 @@ impl Realm {
             let node = self.create_dom_node(
                 NodeKind::Element {
                     namespace: Namespace::Html,
-                    name,
+                    name: definition.extends.clone().unwrap_or_else(|| name.clone()),
                     attributes: Vec::new(),
                 },
                 Document::ROOT,
             )?;
+            if definition.extends.is_some() {
+                self.set_dom_attribute(node, "is".into(), Some(name));
+            }
             self.mark_custom_element(node, definition);
             node
         };
@@ -395,6 +422,13 @@ impl Realm {
     }
 
     fn mark_custom_element(&mut self, node: NodeId, definition: Rc<Definition>) {
+        if definition.form_associated {
+            self.dom
+                .as_mut()
+                .unwrap()
+                .document
+                .update_element_state(node, |s| s.form_associated = true);
+        }
         self.dom
             .as_mut()
             .unwrap()
@@ -439,7 +473,12 @@ impl Realm {
         let nodes = dom
             .document
             .custom_element_subtree(root)
-            .filter(|&node| name.is_none_or(|name| dom.document.node(node).name() == Some(name)))
+            .filter(|&node| {
+                name.is_none_or(|name| {
+                    dom.document.node(node).name() == Some(name)
+                        || dom.document.node(node).attribute("is") == Some(name)
+                })
+            })
             .collect::<Vec<_>>();
         for node in nodes {
             self.upgrade_custom_element(node, false)?;
@@ -515,7 +554,18 @@ impl Realm {
         else {
             return Ok(());
         };
-        let Some(definition) = dom.custom_elements.definitions.get(name).cloned() else {
+        let key = if name.contains('-') {
+            name.as_str()
+        } else {
+            dom.document.node(node).attribute("is").unwrap_or("")
+        };
+        let Some(definition) = dom
+            .custom_elements
+            .definitions
+            .get(key)
+            .filter(|d| d.extends.as_deref().unwrap_or(key) == name)
+            .cloned()
+        else {
             return Ok(());
         };
         let observed = attributes
@@ -547,7 +597,7 @@ impl Realm {
                 let dom = self.dom.as_ref().unwrap();
                 let entry = dom.document.node(node);
                 if entry.parent.is_some() || !entry.children.is_empty()
-                    || matches!(&entry.kind, NodeKind::Element { attributes, .. } if !attributes.is_empty())
+                    || matches!(&entry.kind, NodeKind::Element { attributes, .. } if attributes.iter().any(|a|a.local_name()!="is"))
                 {
                     return self.custom_element_error("NotSupportedError", "A custom element constructor must not add attributes or children");
                 }

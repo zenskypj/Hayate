@@ -3,6 +3,11 @@ pub(crate) mod input;
 mod lexer;
 mod parser;
 mod runtime;
+
+/// Flattens SVG path data for CSS shapes.
+pub(crate) fn path_polygons(text: &str) -> Option<Vec<Vec<[f64; 2]>>> {
+    runtime::path_polygons(text)
+}
 pub(crate) use runtime::dom::{ExtensionRequestFilter, RequestDecision};
 mod value;
 
@@ -41,7 +46,8 @@ fn with_js_stack<T>(run: impl FnOnce() -> T) -> T {
     if crate::android::on_thread_stack() {
         return run();
     }
-    stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, run)
+    // Native calls between two checks can compile a nested regular expression.
+    stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, run)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

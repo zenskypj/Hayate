@@ -3,18 +3,19 @@
 //! Plans retain no live JavaScript objects or environment IDs. A weak
 //! AST identity prevents the cache from keeping discarded functions alive.
 
+use crate::hash::HashSet;
 use std::{
-    collections::HashSet,
+    cell::{Cell, OnceCell},
     mem::size_of,
     rc::Rc,
     sync::{Arc, Weak},
 };
 
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use super::{
     BindingKind, Closure, Error, ErrorKind, Function, ParameterPattern, Realm, RuntimeResult,
-    ScopeId, Stmt, Value, parser,
+    ScopeId, Stmt, Value, bytecode::Program, parser,
 };
 
 const MAX_CACHED_FUNCTIONS: usize = 2048;
@@ -33,7 +34,11 @@ struct CachedPlan {
 }
 
 pub(super) struct FunctionPlan {
-    pub(super) program: Option<super::bytecode::Program>,
+    program: Option<Program>,
+    /// Functions that also need an environment are compiled on the second
+    /// call. Most of them are module or component setup and run once.
+    scoped: OnceCell<Option<Box<Program>>>,
+    called: Cell<bool>,
     pub(super) parameter_names: Box<[String]>,
     pub(super) defaults: bool,
     pub(super) arguments_object: bool,
@@ -72,8 +77,16 @@ impl FunctionPlans {
         function: &Arc<Function>,
         plan: FunctionPlan,
     ) -> Rc<FunctionPlan> {
+        self.retain(function, Rc::new(plan))
+    }
+
+    /// Count a plan's current size against the cache, replacing its entry.
+    pub(super) fn retain(
+        &mut self,
+        function: &Arc<Function>,
+        plan: Rc<FunctionPlan>,
+    ) -> Rc<FunctionPlan> {
         let key = Arc::as_ptr(function) as usize;
-        let plan = Rc::new(plan);
         let bytes = plan.retained_bytes() + size_of::<(usize, CachedPlan)>();
         if bytes > MAX_PLAN_BYTES {
             return plan;
@@ -137,14 +150,14 @@ impl FunctionPlan {
         } else {
             parser::collect_var_names(&function.body, &mut variable_names);
         }
-        let mut variable_set = HashSet::new();
+        let mut variable_set = HashSet::default();
         let variables: Box<[String]> = variable_names
             .into_iter()
             .filter(|name| variable_set.insert(*name))
             .map(str::to_owned)
             .collect();
 
-        let mut lexical_set = HashSet::new();
+        let mut lexical_set = HashSet::default();
         let mut lexicals = Vec::new();
         let mut declarations = Vec::new();
         for (index, statement) in function.body.iter().enumerate() {
@@ -165,7 +178,9 @@ impl FunctionPlan {
             }
         }
         Self {
-            program: super::bytecode::Program::compile(function, &variables),
+            program: Program::compile(function, &variables, false),
+            scoped: OnceCell::new(),
+            called: Cell::new(false),
             parameter_names,
             defaults,
             arguments_object,
@@ -175,14 +190,39 @@ impl FunctionPlan {
         }
     }
 
+    /// The program for this call. The flag reports a new allocation in the plan.
+    pub(super) fn program(&self, function: &Function) -> (Option<&Program>, bool) {
+        if self.program.is_some() || !self.called.replace(true) {
+            return (self.program.as_ref(), false);
+        }
+        let compiled = self.scoped.get().is_none();
+        let program = self
+            .scoped
+            .get_or_init(|| Program::compile(function, &self.variables, true).map(Box::new))
+            .as_deref();
+        (program, compiled && program.is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn into_program(self) -> Option<Program> {
+        self.program
+    }
+
+    /// The program without an environment of its own, if there is one.
+    pub(super) fn slot_program(&self) -> Option<&Program> {
+        self.program.as_ref()
+    }
+
     // Budget retained plan contents, including owned string capacity. This is
     // not a process-wide memory limit or an allocator-overhead measurement.
     pub(super) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
+            + self.program.as_ref().map_or(0, Program::retained_bytes)
             + self
-                .program
-                .as_ref()
-                .map_or(0, super::bytecode::Program::retained_bytes)
+                .scoped
+                .get()
+                .and_then(Option::as_deref)
+                .map_or(0, |program| size_of::<Program>() + program.retained_bytes())
             + self.parameter_names.len() * size_of::<String>()
             + self
                 .parameter_names

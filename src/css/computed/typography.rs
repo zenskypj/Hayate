@@ -4,7 +4,8 @@ use super::{
     Component, Token, Units, css_px, ident, non_negative_length, non_space,
     serialized::serialize_components,
 };
-use std::{collections::HashMap, rc::Rc};
+use crate::hash::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Properties {
@@ -58,8 +59,11 @@ pub(super) fn inherited(name: &str) -> Option<bool> {
         | "flood-color"
         | "lighting-color" => false,
         "accent-color" | "caret-color" | "text-emphasis-color" | "fill-color" => true,
+        // Only references to paint servers. Colors have their own fields.
+        "fill" | "stroke" => true,
         "margin-trim"
         | "perspective"
+        | "will-change"
         | "transform-box"
         | "transform-style"
         | "backface-visibility"
@@ -86,6 +90,7 @@ pub(super) fn inherited(name: &str) -> Option<bool> {
         | "text-fit" => true,
         _ => {
             return super::decorations::inherited(name)
+                .or_else(|| super::svg::inherited(name))
                 .or_else(|| super::keywords::inherited(name))
                 .or_else(|| keywords(name).map(|_| true));
         }
@@ -98,6 +103,15 @@ impl Properties {
             inherited: self.inherited.clone(),
             local: None,
         }
+    }
+    /// Whether both use the same maps, without comparing their contents.
+    pub(super) fn shares(&self, other: &Self) -> bool {
+        let same = |a: &Option<Rc<_>>, b: &Option<Rc<_>>| match (a, b) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same(&self.inherited, &other.inherited) && same(&self.local, &other.local)
     }
     pub(super) fn get(&self, name: &str) -> Option<&str> {
         self.inherited
@@ -156,6 +170,11 @@ impl Properties {
             }
         } else if let Some(source) = wide {
             self.store(name, source.get(name).map(str::to_owned));
+        } else if super::svg::inherited(name).is_some() {
+            let Some(value) = super::svg::value(name, input, Some(units)) else {
+                return false;
+            };
+            self.store(name, Some(value));
         } else if super::decorations::inherited(name).is_some() {
             let Some(value) = super::decorations::extra(name, input, Some(units)) else {
                 return false;
@@ -221,6 +240,11 @@ impl Properties {
                 }
             };
             self.store(name, Some(result));
+        } else if name == "will-change" {
+            let Some(names) = will_change(input) else {
+                return false;
+            };
+            self.store(name, Some(names));
         } else if name == "perspective" {
             let values = non_space(input);
             let [value] = values.as_slice() else {
@@ -339,6 +363,24 @@ impl Properties {
         }
         tags.join(",")
     }
+}
+
+fn will_change(input: &[Component]) -> Option<String> {
+    let mut names = Vec::new();
+    for item in input.split(|t| matches!(t, Component::Token(Token::Comma))) {
+        let values = non_space(item);
+        let [value] = values.as_slice() else {
+            return None;
+        };
+        let word = ident(value)?.to_ascii_lowercase();
+        match word.as_str() {
+            "none" | "all" | "will-change" | "default" | "inherit" | "initial" | "unset"
+            | "revert" | "revert-layer" => return None,
+            "auto" if non_space(input).len() > 1 => return None,
+            _ => names.push(word),
+        }
+    }
+    Some(names.join(", "))
 }
 
 fn ordered(values: &[&Component], categories: &[&str]) -> Option<String> {
@@ -505,6 +547,9 @@ pub(in crate::css) fn specified(name: &str, input: &[Component]) -> Option<Strin
     }
     if super::keywords::inherited(name).is_some() {
         return super::keywords::specified(name, input);
+    }
+    if super::svg::inherited(name).is_some() {
+        return super::svg::value(name, input, None);
     }
     if name != "text-wrap" {
         inherited(name)?;

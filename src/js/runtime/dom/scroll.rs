@@ -4,8 +4,9 @@
 use super::{
     Document, DomState, Error, ErrorKind, NodeId, Realm, RuntimeResult, ScriptPage, Value,
 };
+use crate::hash::HashMap;
 use crate::layout::{LayoutPage, Rect};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct ScrollState {
@@ -24,7 +25,7 @@ impl DomState {
         }
     }
 
-    fn flat_parent(&self, node: NodeId) -> Option<NodeId> {
+    pub(super) fn flat_parent(&self, node: NodeId) -> Option<NodeId> {
         let parent = self.tree_parent(node, true)?;
         if let Some(root) = self.shadows.get(&parent)
             && !self.shadow_hosts.contains_key(&node)
@@ -384,10 +385,41 @@ impl Realm {
     }
 
     pub(in crate::js::runtime) fn client_rect(&mut self, node: NodeId) -> RuntimeResult<Rect> {
+        if let Some(rect) = self.svg_client_rect(node)? {
+            return Ok(rect);
+        }
         let geometry = self.node_geometry(node)?;
         if !geometry.layout_box && geometry.border == Rect::default() {
             return Ok(geometry.border);
         }
+        Ok(self.client_matrix(node, false)?.bounds(geometry.border))
+    }
+
+    /// Every client rectangle of an element, one for each line or column
+    /// that it is broken into.
+    pub(super) fn client_rects(&mut self, node: NodeId) -> RuntimeResult<Vec<Rect>> {
+        let rect = self.client_rect(node)?;
+        if rect == Rect::default() && !self.cached_node_geometry(node).layout_box {
+            return Ok(Vec::new());
+        }
+        let Some(pieces) = self
+            .geometry_for(node)
+            .and_then(|geometry| geometry.pieces.get(&node))
+            .cloned()
+        else {
+            return Ok(vec![rect]);
+        };
+        let matrix = self.client_matrix(node, false)?;
+        Ok(pieces.into_iter().map(|rect| matrix.bounds(rect)).collect())
+    }
+
+    /// Maps layout coordinates of a box to the viewport. `inside` also
+    /// applies the scroll position of the box itself, for its contents.
+    pub(super) fn client_matrix(
+        &mut self,
+        node: NodeId,
+        inside: bool,
+    ) -> RuntimeResult<crate::layout::Affine> {
         // CSSOM View uses the transformed border box. Compose all ancestors
         // before taking the bounds so opposite rotations cancel correctly.
         use crate::layout::Affine;
@@ -395,7 +427,7 @@ impl Realm {
         let mut current = node;
         let fixed = loop {
             let entry = self.cached_node_geometry(current);
-            if current != node
+            if (inside || current != node)
                 && let Some(offset) = self.dom.as_ref().unwrap().scroll.offsets.get(&current)
             {
                 let [left, top] = entry.clamp_scroll(*offset);
@@ -420,11 +452,10 @@ impl Realm {
             };
             current = parent;
         };
-        let rect = matrix.bounds(geometry.border);
         Ok(if fixed {
-            rect
+            matrix
         } else {
-            rect.offset(-self.window_scroll[0], -self.window_scroll[1])
+            Affine::translate(-self.window_scroll[0], -self.window_scroll[1]).multiply(matrix)
         })
     }
 }

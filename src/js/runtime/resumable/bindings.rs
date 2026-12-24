@@ -4,8 +4,9 @@ use super::{
     BindingKind, Error, ErrorKind, Expr, JsIterator, ParameterPattern, PropertyKey, Realm,
     RuntimeResult, ScopeId, Value, expression_suspends,
 };
+use crate::hash::HashSet;
 use crate::js::parser::Parameter;
-use std::{collections::HashSet, sync::Arc, vec::IntoIter};
+use std::{sync::Arc, vec::IntoIter};
 
 pub(super) fn suspends(pattern: &ParameterPattern) -> bool {
     let parameter = |item: &Parameter| {
@@ -125,7 +126,7 @@ impl Binding {
                         self.pending.push(Action::Object {
                             source: value,
                             remaining: properties.into_iter(),
-                            excluded: HashSet::new(),
+                            excluded: HashSet::default(),
                             rest,
                         });
                         value = Value::Undefined;

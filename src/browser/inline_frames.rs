@@ -1,6 +1,7 @@
+use crate::hash::HashSet;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -8,6 +9,7 @@ use std::{
 
 use url::Url;
 
+use super::frame_sandbox::Restrictions;
 use super::{
     Browse, FrameLoad, FrameNavigation, LoadError, Network, Page, document_base, resource_address,
 };
@@ -15,7 +17,7 @@ use crate::{
     css::Viewport,
     html::{Document, NodeId, forms},
     js::PointerClick,
-    layout::{BoxPaint, FragmentKind, LayoutPage, Rect, TextMeasurer},
+    layout::{BoxPaint, Fragment, FragmentKind, edit_where, LayoutPage, Rect, TextMeasurer},
 };
 
 pub(super) const MAX_INLINE_FRAMES: usize = 128;
@@ -51,7 +53,7 @@ struct Slot {
     page: Option<Rc<RefCell<Page>>>,
     scroll: bool,
     pending: bool,
-    inert: bool,
+    restrictions: Restrictions,
     in_view: bool,
 }
 
@@ -92,10 +94,12 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
             let scroll = !node
                 .attribute("scrolling")
                 .is_some_and(|value| value.eq_ignore_ascii_case("no"));
-            let inert = page.inert_frame
-                || node.attribute("sandbox").is_some()
-                || matches!(&source, Source::Markup(_));
-            Some((id, source, scroll, inert))
+            let restrictions = if matches!(&source, Source::Markup(_)) {
+                Restrictions::INERT
+            } else {
+                page.frame_restrictions.union(Restrictions::of(node))
+            };
+            Some((id, source, scroll, restrictions))
         })
         .take(MAX_INLINE_FRAMES)
         .collect::<Vec<_>>();
@@ -110,11 +114,10 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
         .retain(|id, _| retained.contains(id));
     let parent_layout = candidates
         .iter()
-        .any(|(id, source, _, inert)| {
-            page.inline_frames
-                .slots
-                .get(id)
-                .is_none_or(|slot| slot.source != *source || slot.inert != *inert)
+        .any(|(id, source, _, restrictions)| {
+            page.inline_frames.slots.get(id).is_none_or(|slot| {
+                slot.source != *source || slot.restrictions.inert != restrictions.inert
+            })
         })
         .then(|| {
             let mut measure = crate::raster::RasterMeasurer::new().ok()?;
@@ -126,12 +129,13 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
             ))
         })
         .flatten();
-    for (id, source, scroll, inert) in candidates {
+    for (id, source, scroll, restrictions) in candidates {
         if let Some(slot) = page.inline_frames.slots.get_mut(&id)
             && slot.source == source
-            && slot.inert == inert
+            && slot.restrictions.inert == restrictions.inert
         {
             slot.scroll = scroll;
+            slot.restrictions = restrictions;
             continue;
         }
         if page.inline_frames.focused == Some(id) {
@@ -166,7 +170,7 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
             Source::Url(url) => url,
             Source::Markup(_) | Source::Blank => &base,
         };
-        let network = network.inline_frame_network(target, &page.url, viewport, inert);
+        let network = network.inline_frame_network(target, &page.url, viewport, restrictions.inert);
         let pending = source != Source::Blank;
         page.inline_frames.slots.insert(
             id,
@@ -176,7 +180,7 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
                 page: None,
                 scroll,
                 pending,
-                inert,
+                restrictions,
                 in_view: false,
             },
         );
@@ -192,7 +196,7 @@ fn load(
     deadline: Instant,
     budget: &Cell<usize>,
     cancel: &AtomicBool,
-    inert: bool,
+    restrictions: Restrictions,
     window: crate::js::windows::FrameWindow,
 ) -> Result<Page, LoadError> {
     if !matches!(url.scheme(), "http" | "https") {
@@ -217,7 +221,7 @@ fn load(
                     secure,
                     deadline,
                     budget: Some(budget),
-                    inert,
+                    restrictions,
                     window: Some(window),
                 },
             ),
@@ -241,10 +245,14 @@ fn content_box(border_box: Rect, paint: &BoxPaint) -> Rect {
 
 fn clipped_scene(
     layout: &mut LayoutPage,
+    hosts: &[NodeId],
     mut child: impl FnMut(NodeId, Viewport) -> Option<(LayoutPage, bool)>,
 ) {
-    let mut pending = layout.fragments.iter_mut().collect::<Vec<_>>();
-    while let Some(fragment) = pending.pop() {
+    let hosts = |fragment: &Fragment| {
+        fragment.node.is_some_and(|node| hosts.contains(&node))
+            && matches!(fragment.kind, FragmentKind::Box(_))
+    };
+    edit_where(&mut layout.fragments, hosts, |fragment, _| {
         if let (Some(id), FragmentKind::Box(paint)) = (fragment.node, &mut fragment.kind) {
             let area = content_box(fragment.rect, paint);
             let viewport = Viewport {
@@ -279,12 +287,10 @@ fn clipped_scene(
                 for root in &mut embedded.fragments {
                     root.rect = root.rect.offset(area.x, area.y);
                 }
-                fragment.children = embedded.fragments;
-                continue;
+                fragment.children = embedded.fragments.into();
             }
         }
-        pending.extend(fragment.children.iter_mut());
-    }
+    });
 }
 
 impl InlineFrames {
@@ -310,7 +316,8 @@ impl InlineFrames {
         parent: &crate::js::ScriptPage,
     ) {
         if !self.slots.is_empty() {
-            clipped_scene(layout, |id, viewport| {
+            let hosts = self.slots.keys().copied().collect::<Vec<_>>();
+            clipped_scene(layout, &hosts, |id, viewport| {
                 if viewport.width <= 0.0 || viewport.height <= 0.0 {
                     return None;
                 }
@@ -338,7 +345,8 @@ impl InlineFrames {
     ) -> bool {
         let mut retry = false;
         if !self.slots.is_empty() {
-            clipped_scene(layout, |id, viewport| {
+            let hosts = self.slots.keys().copied().collect::<Vec<_>>();
+            clipped_scene(layout, &hosts, |id, viewport| {
                 let slot = self.slots.get_mut(&id)?;
                 if slot.source == Source::Blank {
                     return Some((
@@ -408,8 +416,10 @@ impl Page {
         let slot = self.inline_frames.slots.get_mut(&node).unwrap();
         slot.page = page.map(|page| Rc::new(RefCell::new(page)));
         slot.pending = false;
-        self.document
-            .set_frame_page(node, slot.page.as_ref().filter(|_| !slot.inert));
+        self.document.set_frame_page(
+            node,
+            slot.page.as_ref().filter(|_| !slot.restrictions.inert),
+        );
         self.document.queue_frame_load(node);
     }
 
@@ -445,9 +455,10 @@ impl Page {
             else {
                 break;
             };
-            let (source, network, inert) = (slot.source.clone(), slot.network.clone(), slot.inert);
+            let (source, network, restrictions) =
+                (slot.source.clone(), slot.network.clone(), slot.restrictions);
             let timeout = if dynamic {
-                frame_load_timeout(&source, inert)
+                frame_load_timeout(&source, restrictions.inert)
             } else {
                 FRAME_LOAD_TIMEOUT
             };
@@ -455,7 +466,16 @@ impl Page {
             let window = self.document.frame_window(node);
             let child = match source {
                 Source::Url(url) => load(
-                    self, &network, url, None, &self.url, deadline, budget, cancel, inert, window,
+                    self,
+                    &network,
+                    url,
+                    None,
+                    &self.url,
+                    deadline,
+                    budget,
+                    cancel,
+                    restrictions,
+                    window,
                 )
                 .ok(),
                 Source::Markup(markup) => {
@@ -516,7 +536,8 @@ impl Page {
                 .filter_map(|slot| slot.page.as_ref())
                 .any(|page| {
                     let page = page.borrow();
-                    page.has_pending_fetch()
+                    page.document.has_parent_activity()
+                        || page.has_pending_fetch()
                         || page.scripts_have_navigation()
                         || page.has_pending_images()
                         || page.intersection_sample_delay().is_some()
@@ -555,6 +576,11 @@ impl Page {
             .flat_map(|page| {
                 let page = page.borrow();
                 [
+                    // A parent can enqueue child reactions after the host
+                    // already polled frames, with no timer left to wake it.
+                    page.document
+                        .has_parent_activity()
+                        .then_some(Duration::ZERO),
                     page.has_pending_fetch()
                         .then_some(Duration::from_millis(20)),
                     page.next_timer_delay(),
@@ -598,14 +624,13 @@ impl Page {
                 continue;
             };
             let entry = self.document().node(node);
-            if slot.inert
-                || self.inert_frame
-                || entry.attribute("sandbox").is_some()
+            if slot.restrictions.inert
                 || entry.attribute("srcdoc").is_some()
                 || !forms::ancestors(self.document(), node).any(|id| id == Document::ROOT)
             {
                 continue;
             }
+            let restrictions = slot.restrictions;
             let network = slot.network.inline_frame_network(
                 &submission.url,
                 &self.url,
@@ -626,7 +651,7 @@ impl Page {
                 deadline,
                 &budget,
                 cancel,
-                false,
+                restrictions,
                 window,
             )
             .ok();
@@ -687,7 +712,7 @@ impl Page {
                 | sample_due
                 | page.poll_frame_tasks(cancel, remaining);
             let target = page.scripts().take_navigation();
-            let submission = if slot.inert {
+            let submission = if slot.restrictions.forms {
                 page.scripts().take_form_submission();
                 None
             } else {
@@ -708,16 +733,25 @@ impl Page {
                     post,
                     source,
                     slot.network.with_viewport(page.viewport),
-                    slot.inert,
+                    slot.restrictions,
                 ));
             }
         }
         let budget = Cell::new(MAX_INLINE_FRAMES);
         let deadline = Instant::now() + FRAME_NAVIGATION_TIMEOUT;
-        for (id, url, post, source, network, inert) in navigations {
+        for (id, url, post, source, network, restrictions) in navigations {
             let window = self.document.frame_window(id);
             if let Ok(page) = load(
-                self, &network, url, post, &source, deadline, &budget, cancel, inert, window,
+                self,
+                &network,
+                url,
+                post,
+                &source,
+                deadline,
+                &budget,
+                cancel,
+                restrictions,
+                window,
             ) {
                 self.install_frame_page(id, Some(page));
                 changed = true;
@@ -734,7 +768,7 @@ impl Page {
         measure: &mut impl TextMeasurer,
     ) -> Option<(Url, Url)> {
         let slot = self.inline_frames.slots.get(&id)?;
-        if slot.inert {
+        if slot.restrictions.inert {
             return None;
         }
         let child = slot.page.as_ref()?.borrow();
@@ -771,7 +805,7 @@ impl Page {
         let Some(slot) = self.inline_frames.slots.get_mut(&id) else {
             return false;
         };
-        if slot.inert {
+        if slot.restrictions.inert {
             return false;
         }
         let Some(child) = slot.page.as_mut() else {
@@ -838,7 +872,7 @@ impl Page {
             height: area.height,
         };
         let child_layout = child.layout(viewport, measure);
-        if !input.middle && !slot.inert {
+        if !input.middle && !slot.restrictions.inert {
             self.inline_frames.focused = Some(id);
             child.scripts().set_callback_budget(Duration::from_secs(10));
         }
@@ -896,7 +930,7 @@ impl Page {
             }
             let modified = input.middle || input.control || input.meta;
             if link.new_context || modified {
-                if slot.inert {
+                if slot.restrictions.popups {
                     return Ok(Some(FrameNavigation::Stay));
                 }
                 return Ok(Some(FrameNavigation::NewTab {
@@ -905,12 +939,14 @@ impl Page {
                     foreground: !modified || input.shift,
                 }));
             }
-            if link.target.is_some_and(|target| {
+            let top = link.target.is_some_and(|target| {
                 target.eq_ignore_ascii_case("_top")
                     || target.eq_ignore_ascii_case("_parent") && self.frame_ancestors.is_empty()
-            }) && !slot.inert
-                && source.origin() == self.url.origin()
-            {
+            });
+            if top && slot.restrictions.top_navigation && !slot.restrictions.inert {
+                return Ok(Some(FrameNavigation::Stay));
+            }
+            if top && !slot.restrictions.top_navigation && source.origin() == self.url.origin() {
                 return Ok(Some(FrameNavigation::Top {
                     url: link.url,
                     source,
@@ -920,7 +956,7 @@ impl Page {
         };
         drop(frame);
         let network = slot.network.with_viewport(viewport);
-        let inert = slot.inert;
+        let restrictions = slot.restrictions;
         let budget = Cell::new(MAX_INLINE_FRAMES);
         let window = self.document.frame_window(id);
         let child = load(
@@ -932,7 +968,7 @@ impl Page {
             Instant::now() + Duration::from_secs(12),
             &budget,
             cancel,
-            inert,
+            restrictions,
             window,
         )?;
         self.install_frame_page(id, Some(child));
@@ -981,6 +1017,70 @@ mod tests {
             .evaluate("setTimeout(()=>document.querySelector('p').textContent='done',0)")
             .unwrap();
         assert!(parent.poll_embedded_tasks(&cancel));
+    }
+
+    #[test]
+    fn parent_access_wakes_an_idle_frame_for_its_checkpoint() {
+        let mut parent = Page::internal(
+            Url::parse("https://example.org/host").unwrap(),
+            "<iframe id=frame src='/child'></iframe>".into(),
+        );
+        refresh(&mut parent, &Network::default());
+        install_child(
+            &mut parent,
+            "https://example.org/child",
+            "<p>start</p><script>function update(){Promise.resolve().then(()=>document.title='done')}</script>",
+        );
+        let cancel = AtomicBool::new(false);
+        parent.poll_embedded_tasks(&cancel);
+        assert_eq!(parent.next_embedded_task_delay(), None);
+        parent
+            .scripts()
+            .evaluate("frame.contentWindow.update()")
+            .unwrap();
+        assert_eq!(parent.next_embedded_task_delay(), Some(Duration::ZERO));
+        assert!(parent.has_pending_embedded_work());
+        assert!(parent.poll_embedded_tasks(&cancel));
+        assert_eq!(parent.next_embedded_task_delay(), None);
+        assert_eq!(
+            parent
+                .scripts()
+                .evaluate("frame.contentDocument.title==='done'")
+                .unwrap(),
+            crate::js::Value::Boolean(true)
+        );
+    }
+
+    #[test]
+    fn adjacent_parent_jobs_do_not_share_an_expired_frame_deadline() {
+        use crate::js::{Limits, ScriptPage, Value};
+        let url = Url::parse("https://example.org/host").unwrap();
+        let mut parent = Page::internal(url.clone(), String::new());
+        parent.document = Box::new(ScriptPage::parse(
+            "<iframe id=frame src='/child'></iframe>",
+            Limits::for_browsing(),
+        ));
+        parent.document.set_location(&url);
+        refresh(&mut parent, &Network::default());
+        install_child(
+            &mut parent,
+            "https://example.org/child",
+            "<script>function work(){let n=0;for(let i=0;i<5000;i++)n+=i%3;return n}</script>",
+        );
+        // A short task finishes before its first periodic time check.
+        // The following job crosses the check before the host polls frames.
+        parent.scripts().set_callback_budget(Duration::ZERO);
+        parent
+            .scripts()
+            .evaluate("var child; setTimeout(()=>{child=frame.contentWindow;child.document},0)")
+            .unwrap();
+        assert!(parent.scripts().poll_timer());
+        assert!(parent.scripts().errors().is_empty());
+        parent.scripts().set_callback_budget(Duration::from_secs(6));
+        assert_eq!(
+            parent.scripts().evaluate("child.work()").unwrap(),
+            Value::Number(4999.0)
+        );
     }
 
     #[test]
@@ -1216,7 +1316,7 @@ mod tests {
             source: Source::Url(url),
             page: Some(Rc::new(RefCell::new(child))),
             network: Network::default(),
-            inert: false,
+            restrictions: Restrictions::default(),
             pending: false,
             scroll: false,
             in_view: true,
@@ -1312,7 +1412,7 @@ mod tests {
                         .into(),
                 )))),
                 network: Network::default(),
-                inert: false,
+                restrictions: Restrictions::default(),
                 pending: false,
                 scroll: true,
                 in_view: false,
@@ -1333,18 +1433,39 @@ mod tests {
         let (text, _) = layout.fragments().find(|(_, fragment)| {
             matches!(&fragment.kind, FragmentKind::Text(text) if text.text == "Next")
         }).unwrap();
-        let action = parent
-            .activate_inline(
-                &layout,
-                (text.x + 2.0, text.y + 2.0),
-                PointerClick::default(),
-                &AtomicBool::new(false),
-                &mut measure,
-            )
-            .unwrap();
+        let point = (text.x + 2.0, text.y + 2.0);
+        let mut click = |parent: &mut Page| {
+            parent
+                .activate_inline(
+                    &layout,
+                    point,
+                    PointerClick::default(),
+                    &AtomicBool::new(false),
+                    &mut measure,
+                )
+                .unwrap()
+        };
         assert!(
-            matches!(action, Some(FrameNavigation::NewTab { url, source, .. })
+            matches!(click(&mut parent), Some(FrameNavigation::NewTab { url, source, .. })
             if url.path() == "/next" && source.path() == "/embedded")
         );
+        let slot = parent.inline_frames.slots.get_mut(&node).unwrap();
+        slot.restrictions.popups = true;
+        assert!(matches!(click(&mut parent), Some(FrameNavigation::Stay)));
+        let slot = parent.inline_frames.slots.get_mut(&node).unwrap();
+        slot.page
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .scripts()
+            .evaluate("document.querySelector('a').target = '_top'")
+            .unwrap();
+        assert!(
+            matches!(click(&mut parent), Some(FrameNavigation::Top { url, .. })
+            if url.path() == "/next")
+        );
+        let slot = parent.inline_frames.slots.get_mut(&node).unwrap();
+        slot.restrictions.top_navigation = true;
+        assert!(matches!(click(&mut parent), Some(FrameNavigation::Stay)));
     }
 }

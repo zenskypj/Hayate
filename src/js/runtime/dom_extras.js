@@ -280,6 +280,28 @@
         while (!contains(start, end)) start = start.parentNode;
         return start;
     };
+    // Boxes of the outermost selected elements and of all selected text.
+    const rangeRects = range => {
+        const [start, so, end, eo] = snapshot(range);
+        if (start === end && so === eo) return start.nodeType === 3 ? cursor(14, start, so, eo) : [];
+        const root = rootOf(start);
+        let value = character(start) ? start : start.childNodes[so] || afterSubtree(start, root);
+        const stop = character(end) ? afterSubtree(end, root) : end.childNodes[eo] || afterSubtree(end, root);
+        const rects = [];
+        let outer = null;
+        while (value && value !== stop) {
+            if (value.nodeType === 3) {
+                const from = value === start ? so : 0;
+                const to = value === end ? eo : value.length;
+                if (from < to) for (const rect of cursor(14, value, from, to)) rects.push(rect);
+            } else if (value.nodeType === 1 && !contains(outer, value) && !contains(value, end)) {
+                outer = value;
+                for (const rect of value.getClientRects()) rects.push(rect);
+            }
+            value = following(value, root);
+        }
+        return rects;
+    };
     const collapsePoint = (start, offset, end) => {
         if (contains(start, end)) return [start, offset];
         let reference = start;
@@ -521,14 +543,21 @@
             while (source.firstChild) fragment.appendChild(source.firstChild);
             return fragment;
         }
-        // Existing geometry remains an element-based approximation; text shaping
-        // and line-fragment Range geometry are separate layout work.
         getBoundingClientRect() {
             this.#state;
-            const element = this.startContainer.nodeType === 1 ? this.startContainer : this.startContainer.parentElement;
-            return element ? element.getBoundingClientRect() : new DOMRect();
+            const rects = rangeRects(this);
+            const solid = rects.filter(rect => rect.width > 0 || rect.height > 0);
+            if (!solid.length) return rects[0] || new DOMRect();
+            let {left, top, right, bottom} = solid[0];
+            for (const rect of solid) {
+                left = Math.min(left, rect.left);
+                top = Math.min(top, rect.top);
+                right = Math.max(right, rect.right);
+                bottom = Math.max(bottom, rect.bottom);
+            }
+            return new DOMRect(left, top, right - left, bottom - top);
         }
-        getClientRects() { this.#state; return this.collapsed ? [] : [this.getBoundingClientRect()]; }
+        getClientRects() { this.#state; return rangeRects(this); }
     }
     for (const [name, value] of [['START_TO_START', 0], ['START_TO_END', 1], ['END_TO_END', 2], ['END_TO_START', 3]]) {
         Object.defineProperty(Range, name, {value, enumerable: true});

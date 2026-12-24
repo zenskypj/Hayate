@@ -15,7 +15,7 @@ pub(in crate::css) struct QueryStyle {
 }
 
 impl Cascade {
-    pub(super) fn record_query_style(
+    pub(crate) fn record_query_style(
         &self,
         document: &Document,
         node: NodeId,
@@ -64,7 +64,13 @@ impl QueryStyle {
         input: &[Component],
     ) -> Option<Vec<Component>> {
         let mut remaining = 8192;
-        let mut result = substitute(input, &self.custom, &mut HashSet::new(), &mut remaining, 0)?;
+        let mut result = substitute(
+            input,
+            &self.custom,
+            &mut HashSet::default(),
+            &mut remaining,
+            0,
+        )?;
         if has_sibling_function(&result) {
             let (before, after) = document.sibling_slices(node);
             let elements = |nodes: &[NodeId]| {

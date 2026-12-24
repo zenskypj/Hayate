@@ -68,33 +68,7 @@ pub(super) fn image(v: &Component) -> Option<String> {
     let Component::Function { name, arguments } = v else {
         return None;
     };
-    if name.eq_ignore_ascii_case("radial-gradient") {
-        let mut groups = arguments
-            .split(|v| matches!(v, Component::Token(Token::Comma)))
-            .peekable();
-        if let [v] = non_space(groups.peek()?).as_slice()
-            && ident(v)
-                .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "circle" | "ellipse"))
-        {
-            groups.next();
-        }
-        let mut count = 0;
-        for group in groups {
-            let values = non_space(group);
-            let (color, offsets) = values.split_first()?;
-            super::values::color(color, super::Color::BLACK)?;
-            if offsets.len() > 2 {
-                return None;
-            }
-            for offset in offsets {
-                super::length(offset, super::validation_units())?;
-            }
-            count += 1;
-        }
-        if count < 2 {
-            return None;
-        }
-    } else if super::values::linear_gradient(v, super::Color::BLACK).is_none() {
+    if super::gradient::parse(v, super::Color::BLACK, super::validation_units()).is_none() {
         return None;
     }
     let stops = arguments

@@ -113,7 +113,7 @@ impl Realm {
             ));
         }
         if op == "register" {
-            if self.workers.media.len() >= 32 || !self.workers.urls.contains_key(&key) {
+            if self.workers.media.len() >= 32 || self.object_url(&key).is_none() {
                 return Ok(Value::Boolean(false));
             }
             self.workers.media.insert(

@@ -1,7 +1,8 @@
-use std::{collections::HashMap, time::Instant};
+use crate::hash::HashMap;
+use std::time::Instant;
 
+use crate::hash::IndexMap;
 use crate::html::Document;
-use indexmap::IndexMap;
 
 use super::{
     Error, ErrorKind, Fault, JsString, Native, ObjectId, ObjectKind, PropertyKey, Realm,
@@ -17,6 +18,9 @@ pub(super) enum Interface {
     PointerEvent,
     WheelEvent,
     DragEvent,
+    ToggleEvent,
+    ClipboardEvent,
+    PromiseRejectionEvent,
     KeyboardEvent,
     InputEvent,
     FocusEvent,
@@ -251,6 +255,9 @@ pub(super) struct Events {
     pointer_prototype: ObjectId,
     wheel_prototype: ObjectId,
     drag_prototype: ObjectId,
+    toggle_prototype: ObjectId,
+    clipboard_prototype: ObjectId,
+    rejection_prototype: ObjectId,
     hash_prototype: ObjectId,
     pop_state_prototype: ObjectId,
     submit_prototype: ObjectId,
@@ -308,6 +315,12 @@ impl Realm {
         let pointer_prototype = self.builtin(ObjectKind::Ordinary);
         let wheel_prototype = self.builtin(ObjectKind::Ordinary);
         let drag_prototype = self.builtin(ObjectKind::Ordinary);
+        let toggle_prototype = self.builtin(ObjectKind::Ordinary);
+        let clipboard_prototype = self.builtin(ObjectKind::Ordinary);
+        let rejection_prototype = self.builtin(ObjectKind::Ordinary);
+        for p in [toggle_prototype, clipboard_prototype, rejection_prototype] {
+            self.objects[p.0].prototype = Some(event_prototype);
+        }
         let hash_prototype = self.builtin(ObjectKind::Ordinary);
         let pop_state_prototype = self.builtin(ObjectKind::Ordinary);
         let submit_prototype = self.builtin(ObjectKind::Ordinary);
@@ -363,6 +376,19 @@ impl Realm {
             ),
             ("WheelEvent", 1, Interface::WheelEvent, wheel_prototype),
             ("DragEvent", 1, Interface::DragEvent, drag_prototype),
+            ("ToggleEvent", 1, Interface::ToggleEvent, toggle_prototype),
+            (
+                "ClipboardEvent",
+                1,
+                Interface::ClipboardEvent,
+                clipboard_prototype,
+            ),
+            (
+                "PromiseRejectionEvent",
+                2,
+                Interface::PromiseRejectionEvent,
+                rejection_prototype,
+            ),
             (
                 "KeyboardEvent",
                 1,
@@ -675,6 +701,9 @@ impl Realm {
             pointer_prototype,
             wheel_prototype,
             drag_prototype,
+            toggle_prototype,
+            clipboard_prototype,
+            rejection_prototype,
             hash_prototype,
             pop_state_prototype,
             submit_prototype,
@@ -690,7 +719,7 @@ impl Realm {
             reporting_error: false,
             start: Instant::now(),
             next_listener: 0,
-            listeners: HashMap::new(),
+            listeners: HashMap::default(),
         }
     }
 
@@ -772,7 +801,7 @@ impl Realm {
             if !matches!(value, Value::Object(_)) {
                 child.objects[copied.0]
                     .properties
-                    .insert(key.clone(), value.clone());
+                    .insert(key.into_owned(), value.clone());
             }
         }
         Ok(copied)
@@ -796,6 +825,9 @@ impl Realm {
             Interface::PointerEvent => events.pointer_prototype,
             Interface::WheelEvent => events.wheel_prototype,
             Interface::DragEvent => events.drag_prototype,
+            Interface::ToggleEvent => events.toggle_prototype,
+            Interface::ClipboardEvent => events.clipboard_prototype,
+            Interface::PromiseRejectionEvent => events.rejection_prototype,
             Interface::HashChangeEvent => events.hash_prototype,
             Interface::PopStateEvent => events.pop_state_prototype,
             Interface::SubmitEvent => events.submit_prototype,
@@ -1072,6 +1104,7 @@ impl Realm {
         const COUNT: u8 = 1;
         const FLAG: u8 = 2;
         const ANY: u8 = 3;
+        const NUMBER: u8 = 4;
         let fields: &[(&str, u8)] = match interface {
             Interface::KeyboardEvent => &[
                 ("key", TEXT),
@@ -1095,26 +1128,29 @@ impl Realm {
             Interface::FocusEvent => &[("relatedTarget", ANY)],
             Interface::CompositionEvent => &[("data", TEXT)],
             Interface::PointerEvent => &[
-                ("pointerId", COUNT),
+                ("pointerId", NUMBER),
                 ("pointerType", TEXT),
                 ("isPrimary", FLAG),
-                ("width", COUNT),
-                ("height", COUNT),
-                ("pressure", COUNT),
-                ("tangentialPressure", COUNT),
-                ("tiltX", COUNT),
-                ("tiltY", COUNT),
-                ("twist", COUNT),
-                ("altitudeAngle", COUNT),
-                ("azimuthAngle", COUNT),
+                ("width", NUMBER),
+                ("height", NUMBER),
+                ("pressure", NUMBER),
+                ("tangentialPressure", NUMBER),
+                ("tiltX", NUMBER),
+                ("tiltY", NUMBER),
+                ("twist", NUMBER),
+                ("altitudeAngle", NUMBER),
+                ("azimuthAngle", NUMBER),
             ],
             Interface::WheelEvent => &[
-                ("deltaX", COUNT),
-                ("deltaY", COUNT),
-                ("deltaZ", COUNT),
+                ("deltaX", NUMBER),
+                ("deltaY", NUMBER),
+                ("deltaZ", NUMBER),
                 ("deltaMode", COUNT),
             ],
             Interface::DragEvent => &[("dataTransfer", ANY)],
+            Interface::ToggleEvent => &[("oldState", TEXT), ("newState", TEXT), ("source", ANY)],
+            Interface::ClipboardEvent => &[("clipboardData", ANY)],
+            Interface::PromiseRejectionEvent => &[("promise", ANY), ("reason", ANY)],
             Interface::HashChangeEvent => &[("oldURL", TEXT), ("newURL", TEXT)],
             Interface::PopStateEvent => &[("state", ANY)],
             Interface::SubmitEvent => &[("submitter", ANY)],
@@ -1130,13 +1166,14 @@ impl Realm {
             let value = if matches!(input, Value::Undefined) {
                 match kind {
                     TEXT => Value::String("".into()),
-                    COUNT => Value::Number(0.0),
+                    COUNT | NUMBER => Value::Number(0.0),
                     FLAG => Value::Boolean(false),
                     _ => Value::Null,
                 }
             } else {
                 match kind {
                     TEXT => Value::String(self.as_string(input)?),
+                    NUMBER => Value::Number(self.as_number(input)?),
                     COUNT => Value::Number(f64::from(super::to_u32(self.as_number(input)?))),
                     FLAG => Value::Boolean(input.truthy()),
                     _ => input,
@@ -1665,6 +1702,14 @@ impl Realm {
                 Interface::MediaQueryListEvent
             } else if name == "message" {
                 Interface::MessageEvent
+            } else if matches!(name, "toggle" | "beforetoggle") {
+                Interface::ToggleEvent
+            } else if matches!(name, "unhandledrejection" | "rejectionhandled") {
+                Interface::PromiseRejectionEvent
+            } else if name.starts_with("transition") {
+                Interface::TransitionEvent
+            } else if name.starts_with("animation") {
+                Interface::AnimationEvent
             } else if name == "hashchange" {
                 Interface::HashChangeEvent
             } else if name == "popstate" {
@@ -1675,7 +1720,8 @@ impl Realm {
                 Interface::InputEvent
             } else if matches!(
                 name,
-                "pointerdown" | "pointerup" | "pointermove" | "pointerleave" | "click" | "auxclick"
+                "pointerdown" | "pointerup" | "pointermove" | "pointerleave" | "pointercancel"
+                    | "gotpointercapture" | "lostpointercapture" | "click" | "auxclick"
             ) {
                 Interface::PointerEvent
             } else if matches!(name, "mousedown" | "mouseup") {
@@ -1702,6 +1748,11 @@ impl Realm {
                     | "mousedown"
                     | "mouseup"
                     | "beforeinput"
+                    | "cancel"
+                    | "beforetoggle"
+                    | "command"
+                    | "unhandledrejection"
+                    | "beforeunload"
             );
             event.composed = matches!(
                 interface,
@@ -1814,25 +1865,43 @@ impl Realm {
             ObjectKind::DomNode(node) => Some(node),
             _ => None,
         };
+        let mut slot_roots = Vec::new();
         let skip_load = super::is_ascii(name.units(), "load");
         while let Some(node) = current {
             if node == Document::ROOT && skip_load {
                 break;
             }
             if let Some(host) = self.shadow_host_of(node) {
-                // `node` is a shadow root: only composed events leave it, and
-                // listeners beyond the boundary see the host as the target.
-                if !composed {
-                    break;
-                }
+                // A light-tree target returns through its host unchanged. Events
+                // originating in the shadow tree stop at the root unless composed.
                 self.charge(1)?;
                 let root_object = self.dom_wrapper(node)?;
+                if path.last() != Some(&root_object) {
+                    path.push(root_object);
+                    retarget.push(*retarget.last().unwrap());
+                }
+                let from_slot = slot_roots.last() == Some(&node);
+                if from_slot {
+                    slot_roots.pop();
+                } else if !composed {
+                    break;
+                }
                 let host_object = self.dom_wrapper(host)?;
-                path.push(root_object);
-                retarget.push(*retarget.last().unwrap());
                 path.push(host_object);
-                retarget.push(host_object);
+                retarget.push(if from_slot {
+                    *retarget.last().unwrap()
+                } else {
+                    host_object
+                });
                 current = Some(host);
+                continue;
+            }
+            if let Some((slot, root)) = self.dom.as_ref().unwrap().assigned_slot(node, false) {
+                self.charge(1)?;
+                slot_roots.push(root);
+                path.push(self.dom_wrapper(slot)?);
+                retarget.push(*retarget.last().unwrap());
+                current = Some(slot);
                 continue;
             }
             match self.dom.as_ref().unwrap().document.dom_parent(node) {
@@ -1967,7 +2036,10 @@ impl Realm {
                 self.event_registry_mut().current = previous;
                 // For ordinary on* handlers, a literal false cancels
                 // the default action. Window.onerror uses the reverse.
-                if matches!(result, Ok(Value::Boolean(cancel)) if cancel == legacy) {
+                if matches!(result, Ok(Value::Boolean(cancel)) if cancel == legacy)
+                    || (super::is_ascii(name.units(), "beforeunload")
+                        && result.as_ref().is_ok_and(|value| !value.nullish()))
+                {
                     self.event_state_mut(event).prevent();
                 }
                 if result.is_err() {
@@ -2082,6 +2154,9 @@ impl Events {
             self.pointer_prototype,
             self.wheel_prototype,
             self.drag_prototype,
+            self.toggle_prototype,
+            self.clipboard_prototype,
+            self.rejection_prototype,
             self.hash_prototype,
             self.pop_state_prototype,
             self.submit_prototype,
@@ -2099,9 +2174,9 @@ impl Events {
     /// per GC cycle so per-object tracing stays O(1).
     pub(super) fn collect_listeners(
         &self,
-    ) -> std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>> {
-        let mut collected: std::collections::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>> =
-            std::collections::HashMap::new();
+    ) -> crate::hash::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>> {
+        let mut collected: crate::hash::HashMap<ObjectId, Vec<(ObjectId, Option<ObjectId>)>> =
+            crate::hash::HashMap::default();
         for targets in self.listeners.values() {
             for (&target, listeners) in targets {
                 let entry = collected.entry(target).or_default();

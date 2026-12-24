@@ -11,7 +11,7 @@ use crate::{
     html::{CssomRule, CssomSheet, Document, NodeId, NodeKind},
 };
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum List {
@@ -119,8 +119,8 @@ impl Realm {
     }
 
     fn install_css_rule(&mut self) -> Prototypes {
-        let mut prototypes = HashMap::new();
-        let mut constructors = HashMap::new();
+        let mut prototypes = HashMap::default();
+        let mut constructors = HashMap::default();
         for (name, parent) in [
             ("CSSRule", ""),
             ("CSSGroupingRule", "CSSRule"),
@@ -298,25 +298,36 @@ impl Realm {
         self.array_values(sheets.into_iter())
     }
 
-    pub(super) fn adopted_stylesheets(&mut self) -> RuntimeResult<Value> {
+    pub(super) fn adopted_stylesheets(&mut self, root: NodeId) -> RuntimeResult<Value> {
         let dom = self.dom.as_ref().unwrap();
-        if let Some(array) = dom.adopted_styles_array {
+        if let Some(&array) = dom.adopted_styles_arrays.get(&root) {
             return Ok(Value::Object(array));
         }
-        let values = dom
-            .document
-            .adopted_style_sheets
+        let sheets = if root == Document::ROOT {
+            dom.document.adopted_style_sheets.as_slice()
+        } else {
+            dom.document
+                .node(root)
+                .platform
+                .as_ref()
+                .map_or(&[][..], |s| s.sheets.as_slice())
+        };
+        let values = sheets
             .iter()
             .map(|id| Value::Object(dom.style_sheets[id]))
             .collect::<Vec<_>>();
         let array = self.array_values(values.into_iter())?;
         if let Value::Object(array) = array {
-            self.dom.as_mut().unwrap().adopted_styles_array = Some(array);
+            self.dom
+                .as_mut()
+                .unwrap()
+                .adopted_styles_arrays
+                .insert(root, array);
         }
         Ok(array)
     }
 
-    pub(super) fn adopt_stylesheets(&mut self, value: Value) -> RuntimeResult<()> {
+    pub(super) fn adopt_stylesheets(&mut self, root: NodeId, value: Value) -> RuntimeResult<()> {
         let Value::Object(source) = value else {
             return Err(Error::new(
                 ErrorKind::Type,
@@ -341,7 +352,7 @@ impl Realm {
             .iter()
             .map(|node| Value::Object(dom.style_sheets[node]))
             .collect::<Vec<_>>();
-        if let Value::Object(array) = self.adopted_stylesheets()? {
+        if let Value::Object(array) = self.adopted_stylesheets(root)? {
             let object = &mut self.objects[array.0];
             object.kind = ObjectKind::Array(sheets.len() as u32);
             object.properties.truncate_array(0);
@@ -354,12 +365,14 @@ impl Realm {
                     .insert(index.to_string().as_str().into(), value);
             }
         }
-        self.commit_adopted_sheets(sheets);
+        self.commit_adopted_sheets(root, sheets);
         Ok(())
     }
 
     pub(super) fn is_adopted_styles_array(&self, id: ObjectId) -> bool {
-        self.dom.as_ref().and_then(|dom| dom.adopted_styles_array) == Some(id)
+        self.dom
+            .as_ref()
+            .is_some_and(|dom| dom.adopted_styles_arrays.values().any(|&array| array == id))
     }
 
     pub(super) fn validate_adopted_sheet(&mut self, value: &Value) -> RuntimeResult<NodeId> {
@@ -406,11 +419,24 @@ impl Realm {
             })
             .collect::<Vec<_>>();
         nodes.sort_by_key(|&(index, _)| index);
-        self.commit_adopted_sheets(nodes.into_iter().map(|(_, node)| node).collect());
+        if let Some((&root, _)) = self
+            .dom
+            .as_ref()
+            .unwrap()
+            .adopted_styles_arrays
+            .iter()
+            .find(|&(_, id)| *id == array)
+        {
+            self.commit_adopted_sheets(root, nodes.into_iter().map(|(_, node)| node).collect());
+        }
     }
 
-    fn commit_adopted_sheets(&mut self, sheets: Vec<NodeId>) {
+    fn commit_adopted_sheets(&mut self, root: NodeId, sheets: Vec<NodeId>) {
         let document = &mut self.dom.as_mut().unwrap().document;
+        if root != Document::ROOT {
+            document.update_element_state(root, |state| state.sheets = sheets);
+            return;
+        }
         if document.adopted_style_sheets == sheets {
             return;
         }

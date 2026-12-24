@@ -8,8 +8,8 @@ use super::{
     Reference, RuntimeResult, ScopeId, Value, error_name,
     iterators::Iterator as JsIterator,
     parser::{
-        BindingKind, Expr, Function, FunctionKind, IterationTarget, ParameterPattern, Property,
-        Stmt, Suspension,
+        BindingKind, CallSite, Expr, Function, FunctionKind, IterationTarget, ParameterPattern,
+        Property, Stmt, Suspension,
     },
     symbols::WellKnown,
 };
@@ -116,11 +116,11 @@ enum ExpressionFrame {
     Import(ScopeId, super::parser::ImportPhase, Option<Box<Expr>>),
     ImportOptions(ScopeId, super::parser::ImportPhase, Value),
     PrivateIn(ScopeId, String),
-    Callee(ScopeId, Vec<Expr>, usize),
+    Callee(ScopeId, Vec<Expr>, CallSite),
     Construct(ScopeId, Vec<Expr>, usize),
     Heritage(ScopeId, Box<super::parser::Class>),
-    MemberBase(ScopeId, Box<Expr>, usize, Option<(Vec<Expr>, usize)>),
-    MemberKey(ScopeId, Value, usize, Option<(Vec<Expr>, usize)>),
+    MemberBase(ScopeId, Box<Expr>, usize, Option<(Vec<Expr>, CallSite)>),
+    MemberKey(ScopeId, Value, usize, Option<(Vec<Expr>, CallSite)>),
     Argument(Call, bool),
     Right(ScopeId, &'static str, Box<Expr>),
     Binary(&'static str, Value),
@@ -150,7 +150,7 @@ struct Call {
     function: Value,
     remaining: std::vec::IntoIter<Expr>,
     values: Vec<Value>,
-    offset: usize,
+    site: CallSite,
 }
 
 enum ExpressionProgress {
@@ -1587,7 +1587,7 @@ impl Realm {
                     ));
                     callee
                 }
-                Expr::Call(callee, arguments, offset) if expression_suspends(callee) => {
+                Expr::Call(callee, arguments, site) if expression_suspends(callee) => {
                     let mut target = callee.as_ref();
                     while let Expr::Group(inner) = target {
                         target = inner;
@@ -1597,23 +1597,23 @@ impl Realm {
                             scope,
                             key.clone(),
                             *member_offset,
-                            Some((arguments.clone(), *offset)),
+                            Some((arguments.clone(), *site)),
                         ));
                         base
                     } else {
                         task.expressions.push(ExpressionFrame::Callee(
                             scope,
                             arguments.clone(),
-                            *offset,
+                            *site,
                         ));
                         target
                     }
                 }
-                Expr::Call(callee, arguments, offset)
+                Expr::Call(callee, arguments, site)
                     if arguments.iter().any(expression_suspends) =>
                 {
                     let callee = self.operand(scope, callee)?;
-                    return self.resume_call(task, scope, callee, arguments.clone(), *offset);
+                    return self.resume_call(task, scope, callee, arguments.clone(), *site);
                 }
                 Expr::PrivateIn(name, inner) if expression_suspends(inner) => {
                     task.expressions
@@ -1814,7 +1814,10 @@ impl Realm {
                             function: value,
                             remaining: arguments.into_iter(),
                             values: Vec::new(),
-                            offset,
+                            site: CallSite {
+                                offset,
+                                strict: false,
+                            },
                         },
                     );
                 }
@@ -1993,7 +1996,7 @@ impl Realm {
         scope: ScopeId,
         callee: Operand,
         arguments: Vec<Expr>,
-        offset: usize,
+        site: CallSite,
     ) -> RuntimeResult<ExpressionProgress> {
         let function = callee.value(self)?;
         self.resume_arguments(
@@ -2005,7 +2008,7 @@ impl Realm {
                 function,
                 remaining: arguments.into_iter(),
                 values: Vec::new(),
-                offset,
+                site,
             },
         )
     }
@@ -2038,9 +2041,9 @@ impl Realm {
         }
         let value = if call.construct {
             self.construct(call.function, call.values)
-                .map_err(|fault| fault.at_call(call.offset))?
+                .map_err(|fault| fault.at_call(call.site.offset))?
         } else {
-            self.call_expression(scope, call.callee, call.function, call.values, call.offset)?
+            self.call_expression(scope, call.callee, call.function, call.values, call.site)?
         };
         self.resume_value(task, value)
     }

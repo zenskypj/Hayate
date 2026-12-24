@@ -269,7 +269,7 @@ impl Realm {
                     }
                     Ok(pairs)
                 } else {
-                    let mut pairs = indexmap::IndexMap::new();
+                    let mut pairs = crate::hash::IndexMap::default();
                     for key in self.enumerable_own_keys(id) {
                         self.charge(1)?;
                         let item = self.read_property(&Value::Object(id), &key.clone().into())?;

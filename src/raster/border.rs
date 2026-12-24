@@ -97,7 +97,11 @@ impl Outline {
 }
 
 pub(super) fn paint(rect: Rect, radii: [(f64, f64); 4], style: &BoxPaint, context: &Context) {
-    let widths = style.border_width;
+    let widths = if style.native_border {
+        style.border_width.map(|width| width.min(1.0))
+    } else {
+        style.border_width
+    };
     if widths.iter().all(|width| *width <= 0.0) {
         return;
     }

@@ -2,15 +2,18 @@ mod cursors;
 mod custom_elements;
 mod doctype;
 mod mutations;
+mod nodes;
+pub(crate) use nodes::Nodes;
 mod observers;
+mod queries;
 pub(crate) use cursors::LiveCursor;
 pub(crate) use custom_elements::CustomElementMutation;
 pub(crate) use mutations::{InsertPosition, TreeError};
 pub(crate) use observers::{Mutation, MutationRecord, ObserverKey, ObserverOptions};
 
+use crate::hash::HashMap;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     num::NonZeroU32,
     sync::{Arc, Mutex, Weak},
 };
@@ -24,14 +27,14 @@ use super::{Attribute, AttributeNamespace, Tag, TextMode, Token, Tokenizer, form
 pub struct NodeId(NonZeroU32);
 
 impl NodeId {
-    fn from_index(index: usize) -> Self {
+    pub(crate) fn from_index(index: usize) -> Self {
         u32::try_from(index)
             .ok()
             .and_then(|index| Self::try_from(index).ok())
             .expect("document node index exceeds the supported range")
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         u32::from(self) as usize
     }
 }
@@ -105,10 +108,45 @@ pub enum NodeKind {
 
 #[derive(Clone, Debug)]
 pub struct Node {
+    pub(crate) platform: Option<Box<ElementState>>,
     pub kind: NodeKind,
     pub parent: Option<NodeId>,
     owner: NodeId,
     pub children: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ElementState {
+    pub popover: bool,
+    pub fullscreen: bool,
+    pub states: Vec<String>,
+    pub sheets: Vec<NodeId>,
+    pub form_associated: bool,
+    pub submitted: bool,
+    pub form_value: Option<String>,
+    pub validity: Vec<String>,
+    pub message: String,
+}
+
+impl Document {
+    pub(crate) fn update_element_state(
+        &mut self,
+        node: NodeId,
+        edit: impl FnOnce(&mut ElementState),
+    ) {
+        let mut next = self
+            .node(node)
+            .platform
+            .as_deref()
+            .cloned()
+            .unwrap_or_default();
+        edit(&mut next);
+        let next = (next != ElementState::default()).then(|| Box::new(next));
+        if self.node(node).platform != next {
+            self.nodes[node.index()].platform = next;
+            self.revision += 1;
+        }
+    }
 }
 
 impl Node {
@@ -270,11 +308,11 @@ pub struct Document {
     pub(crate) media: HashMap<NodeId, MediaState>,
     // Used only by text layout. DOM APIs and script snapshots keep source text.
     pub(crate) translations: HashMap<NodeId, (String, String)>,
-    nodes: Vec<Node>,
+    nodes: nodes::Nodes,
     pub(crate) revision: u64,
     pub quirks_mode: bool,
     pub(crate) limited_quirks_mode: bool,
-    pub(crate) design_mode: std::collections::HashSet<NodeId>,
+    pub(crate) design_mode: crate::hash::HashSet<NodeId>,
     pub(crate) target: Option<NodeId>,
     html: bool,
     observers: Option<Box<observers::Observers>>,
@@ -283,24 +321,25 @@ pub struct Document {
     pub(crate) script_images: std::collections::BTreeSet<NodeId>,
     pub(crate) image_epoch: u64,
     image_updates: HashMap<NodeId, u64>,
-    pub(crate) constructed_stylesheets: std::collections::HashMap<NodeId, (Option<String>, bool)>,
+    pub(crate) constructed_stylesheets: crate::hash::HashMap<NodeId, (Option<String>, bool)>,
     pub(crate) adopted_style_sheets: Vec<NodeId>,
-    pub(crate) registered_properties: std::collections::HashMap<String, crate::css::Registration>,
+    pub(crate) registered_properties: crate::hash::HashMap<String, crate::css::Registration>,
     /// CSSOM writes reflect canonical attribute text but computed style uses
     /// the original parsed values, including unrounded color coordinates.
     pub(crate) script_fonts: crate::fonts::ScriptFonts,
     pub(crate) inline_styles: HashMap<NodeId, Arc<[crate::css::Declaration]>>,
-    pub(crate) cssom_sheets: std::collections::HashMap<NodeId, CssomSheet>,
-    pub(super) option_selectedness: std::collections::HashMap<NodeId, (bool, bool)>,
-    pub(crate) canvas_styles: std::collections::HashMap<NodeId, super::canvas::CanvasTextStyle>,
+    pub(crate) cssom_sheets: crate::hash::HashMap<NodeId, CssomSheet>,
+    pub(crate) option_selectedness: crate::hash::HashMap<NodeId, (bool, bool)>,
+    pub(crate) canvas_styles: crate::hash::HashMap<NodeId, super::canvas::CanvasTextStyle>,
     pub(crate) canvas_images:
-        std::collections::HashMap<NodeId, std::sync::Arc<crate::resources::RasterImage>>,
+        crate::hash::HashMap<NodeId, std::sync::Arc<crate::resources::RasterImage>>,
     /// Bumped whenever an SVG subtree changes, so cached SVG artwork can be
     /// reused across layout passes while still tracking icon updates.
     pub(crate) svg_epoch: u64,
     /// Element namespaces expressed as URIs, for the namespaces
     /// `Namespace::Other` cannot carry on its own.
-    node_namespaces: std::collections::HashMap<NodeId, String>,
+    node_namespaces: crate::hash::HashMap<NodeId, String>,
+    queries: queries::Queries,
     sibling_positions: RefCell<SiblingPositions>,
     tracked_attributes: HashMap<AttributeKey, Weak<Mutex<AttributeState>>>,
 }
@@ -336,8 +375,9 @@ impl Clone for Document {
             canvas_images: self.canvas_images.clone(),
             svg_epoch: self.svg_epoch,
             node_namespaces: self.node_namespaces.clone(),
+            queries: Default::default(),
             sibling_positions: RefCell::default(),
-            tracked_attributes: HashMap::new(),
+            tracked_attributes: HashMap::default(),
         }
     }
 }
@@ -368,20 +408,19 @@ impl Document {
             .children
             .clone_from(&self.node(root).children);
         for (id, node) in self.walk(root).skip(1) {
-            if frame.nodes.len() <= id.index() {
-                frame.nodes.resize_with(id.index() + 1, || Node {
-                    kind: NodeKind::Fragment,
-                    parent: None,
-                    owner: Self::ROOT,
-                    children: Vec::new(),
-                });
-            }
+            frame.nodes.grow(id.index() + 1, || Node {
+                platform: None,
+                kind: NodeKind::Fragment,
+                parent: None,
+                owner: Self::ROOT,
+                children: Vec::new(),
+            });
             let mut entry = node.clone();
             entry.owner = Self::ROOT;
             if entry.parent == Some(root) {
                 entry.parent = Some(Self::ROOT);
             }
-            frame.nodes[id.index()] = entry;
+            frame.nodes.set(id.index(), entry);
             if let Some(style) = self.inline_styles.get(&id) {
                 frame.inline_styles.insert(id, Arc::clone(style));
             }
@@ -399,14 +438,17 @@ impl Document {
     }
 
     fn new() -> Self {
+        let mut nodes = nodes::Nodes::default();
+        nodes.push(Node {
+            platform: None,
+            kind: NodeKind::Document,
+            parent: None,
+            owner: Self::ROOT,
+            children: Vec::new(),
+        });
         Self {
             translations: Default::default(),
-            nodes: vec![Node {
-                kind: NodeKind::Document,
-                parent: None,
-                owner: Self::ROOT,
-                children: Vec::new(),
-            }],
+            nodes,
             quirks_mode: false,
             limited_quirks_mode: false,
             design_mode: Default::default(),
@@ -432,8 +474,9 @@ impl Document {
             canvas_images: Default::default(),
             svg_epoch: 0,
             node_namespaces: Default::default(),
+            queries: Default::default(),
             sibling_positions: RefCell::default(),
-            tracked_attributes: HashMap::new(),
+            tracked_attributes: HashMap::default(),
         }
     }
 
@@ -442,6 +485,10 @@ impl Document {
             .get(&id)
             .filter(|(original, _)| original == source)
             .map_or(source, |(_, translated)| translated)
+    }
+
+    pub(crate) fn shared_nodes(&self) -> &Nodes {
+        &self.nodes
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -573,8 +620,8 @@ impl Document {
                     .name()
                     .map(|name| (id, (self.node(id).namespace(), name)))
             };
-            let mut positions = HashMap::new();
-            let mut types = HashMap::new();
+            let mut positions = HashMap::default();
+            let mut types = HashMap::default();
             for (position, (id, name)) in children.iter().copied().filter_map(elements).enumerate()
             {
                 let ordinal = types.entry(name).or_insert(0);
@@ -764,8 +811,7 @@ impl Document {
     }
 
     pub fn element_by_id(&self, value: &str) -> Option<NodeId> {
-        self.walk(Self::ROOT)
-            .find_map(|(id, node)| (node.attribute("id") == Some(value)).then_some(id))
+        self.find_id(Self::ROOT, value, false)
     }
 
     /// Whether a node lives in (or is) an SVG subtree.
@@ -878,6 +924,9 @@ impl Document {
         handle: &AttributeHandle,
         set: impl FnOnce(&mut Self, Attribute),
     ) -> Option<(Attribute, AttributeHandle)> {
+        if attribute.local_name() == "id" {
+            self.queries.clear_ids();
+        }
         let key = attribute_key(node, &attribute);
         let NodeKind::Element { attributes, .. } = &mut self.nodes[node.index()].kind else {
             return None;
@@ -1010,6 +1059,9 @@ impl Document {
             }
             (None, None) => return,
         };
+        if changed.local_name() == "id" {
+            self.queries.clear_ids();
+        }
         // Identical writes still notify observers and custom elements. Avoid
         // invalidating style and geometry unless the attribute has side effects.
         let replaced_style = changed.name == "style"
@@ -1062,6 +1114,7 @@ impl Document {
     pub(crate) fn create_node(&mut self, kind: NodeKind) -> NodeId {
         let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
+            platform: None,
             kind,
             parent: None,
             owner: Self::ROOT,
@@ -1073,10 +1126,26 @@ impl Document {
     /// Reparent boxes in the private layout tree, without changing the
     /// source DOM or queuing any mutation records.
     pub(crate) fn set_layout_children(&mut self, parent: NodeId, children: Vec<NodeId>) {
+        self.queries.clear();
         for &child in &children {
             self.nodes[child.index()].parent = Some(parent);
         }
         self.nodes[parent.index()].children = children;
+    }
+
+    /// Adds a box to the private layout tree, under an identifier outside
+    /// the range of real nodes.
+    pub(crate) fn place_generated(&mut self, id: NodeId, parent: Option<NodeId>, kind: NodeKind) {
+        self.nodes.place_generated(
+            id.index(),
+            Node {
+                platform: None,
+                kind,
+                parent,
+                owner: Self::ROOT,
+                children: Vec::new(),
+            },
+        );
     }
 
     pub(crate) fn insert_generated_content(
@@ -1084,21 +1153,46 @@ impl Document {
         owner: NodeId,
         before: bool,
         text: String,
+        [node, text_node]: [NodeId; 2],
     ) -> (NodeId, Option<NodeId>) {
-        let sibling = before
-            .then(|| self.node(owner).children.first().copied())
-            .flatten();
-        let node = self.insert(
-            owner,
-            sibling,
+        self.queries.clear();
+        self.place_generated(
+            node,
+            Some(owner),
             NodeKind::Element {
                 namespace: Namespace::Html,
                 name: "span".to_owned(),
                 attributes: Vec::new(),
             },
         );
-        let text = (!text.is_empty()).then(|| self.insert(node, None, NodeKind::Text(text)));
+        let siblings = &mut self.nodes[owner.index()].children;
+        siblings.insert(if before { 0 } else { siblings.len() }, node);
+        let text = (!text.is_empty()).then(|| {
+            self.place_generated(text_node, Some(node), NodeKind::Text(text));
+            self.nodes[node.index()].children.push(text_node);
+            text_node
+        });
         (node, text)
+    }
+
+    /// Adds an empty box in front of `owner`, for its `::backdrop`.
+    pub(crate) fn insert_generated_sibling(&mut self, owner: NodeId, node: NodeId) {
+        let Some(parent) = self.nodes[owner.index()].parent else {
+            return;
+        };
+        self.queries.clear();
+        self.place_generated(
+            node,
+            Some(parent),
+            NodeKind::Element {
+                namespace: Namespace::Html,
+                name: "span".to_owned(),
+                attributes: Vec::new(),
+            },
+        );
+        let siblings = &mut self.nodes[parent.index()].children;
+        let place = siblings.iter().position(|&id| id == owner).unwrap_or(0);
+        siblings.insert(place, node);
     }
 
     pub(crate) fn remove_child(&mut self, parent: NodeId, node: NodeId) -> bool {
@@ -1121,6 +1215,7 @@ impl Document {
 
     fn detach_node(&mut self, node: NodeId, preserve_state: bool) {
         if let Some(parent) = self.nodes[node.index()].parent {
+            self.queries.clear();
             self.picture_child_changed(parent, node);
             if let Some(index) = self.dom_children(parent).iter().position(|&id| id == node) {
                 self.cursor_remove(node, parent, index);
@@ -1167,10 +1262,12 @@ impl Document {
         before: Option<NodeId>,
         kind: NodeKind,
     ) -> NodeId {
+        self.queries.clear();
         self.revision += 1;
         self.invalidate_stylesheet_ancestors(parent);
         let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
+            platform: None,
             kind,
             parent: Some(parent),
             owner: self.owner_document(parent).unwrap_or(parent),
@@ -1220,7 +1317,7 @@ impl Document {
     }
 
     pub(super) fn initialize_selected_contents(&mut self) {
-        let mut selects = std::collections::HashMap::<NodeId, Vec<NodeId>>::new();
+        let mut selects = crate::hash::HashMap::<NodeId, Vec<NodeId>>::default();
         let mut select_order = Vec::new();
         for (select, content) in self.selection_targets(Self::ROOT, None) {
             let contents = selects.entry(select).or_default();
@@ -1809,6 +1906,7 @@ impl Parser<'_> {
                     .iter()
                     .any(|previous| previous.name == attribute.name)
                 {
+                    self.document.queries.clear_ids();
                     current.push(attribute);
                     self.document.revision += 1;
                 }

@@ -1,4 +1,5 @@
-use std::{collections::HashMap, sync::Arc};
+use crate::hash::HashMap;
+use std::sync::Arc;
 
 use crate::{
     css::{
@@ -7,6 +8,8 @@ use crate::{
     },
     html::NodeId,
 };
+
+use super::shared::{Fragments, SharedPaint, Step, Trace, edit, edit_where, trace};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
@@ -67,23 +70,44 @@ pub struct TextMetrics {
 
 pub trait TextMeasurer {
     fn measure(&mut self, font: &Font, text: &str) -> TextMetrics;
+
+    /// Changes whenever the same text can measure differently.
+    fn revision(&self) -> u64 {
+        0
+    }
+
+    /// SVG path data of the glyphs, with the start of the baseline at the
+    /// origin. None when this measurer has no real fonts.
+    fn outline(&mut self, _font: &Font, _text: &str) -> Option<std::rc::Rc<str>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Fragment {
+    /// The element or text of the document this belongs to.
     pub node: Option<NodeId>,
+    /// The generated node behind it, such as `::before` content.
+    pub(crate) generated: Option<NodeId>,
     pub(crate) pointer_events: bool,
     pub(crate) cursor: crate::css::Cursor,
     pub rect: Rect,
     pub kind: FragmentKind,
-    pub children: Vec<Fragment>,
+    pub children: Fragments,
+}
+
+impl Fragment {
+    /// The node in the layout tree, for looking up its style.
+    pub(crate) fn source(&self) -> Option<NodeId> {
+        self.generated.or(self.node)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum FragmentKind {
     // Text runs and images share the fragment vector with boxes. Keep the
     // larger box paint state out of those entries.
-    Box(Box<BoxPaint>),
+    Box(SharedPaint),
     Text(TextPaint),
     Image(ImagePaint),
     TiledBackground(Arc<crate::resources::RasterImage>),
@@ -99,6 +123,8 @@ pub struct ImagePaint {
     pub position: [crate::css::Length; 2],
     pub visible: bool,
     pub(crate) selectable: bool,
+    /// The elements of inline artwork that can be hit.
+    pub(crate) regions: Option<Arc<Vec<super::svg_shapes::Region>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,7 +192,7 @@ impl CssImagePaint {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub(crate) enum TextAlignment {
     #[default]
     Left,
@@ -179,10 +205,21 @@ pub struct BoxPaint {
     pub background: Color,
     pub gradient: Option<LinearGradient>,
     pub shadows: Vec<BoxShadow>,
+    #[serde(default)]
+    pub(crate) outline: Option<crate::css::Outline>,
     #[serde(skip)]
     pub(crate) animation: Option<Arc<crate::css::PaintAnimation>>,
     pub transform: Vec<TransformOp>,
     pub transform_origin: [Length; 2],
+    #[serde(default)]
+    pub(crate) transform_origin_z: f64,
+    /// Distance and vanishing point set by the parent box, relative to this box.
+    #[serde(default)]
+    pub(crate) perspective: Option<[f64; 3]>,
+    #[serde(default)]
+    pub(crate) preserve_3d: bool,
+    #[serde(default)]
+    pub(crate) hides_back: bool,
     pub opacity: f64,
     pub radius: [[Length; 2]; 4],
     pub border_width: [f64; 4],
@@ -193,6 +230,14 @@ pub struct BoxPaint {
     pub(crate) vertical_writing: bool,
     pub(crate) text_alignment: TextAlignment,
     pub border_color: [Color; 4],
+    /// A form control's own border: one pixel along the outer edge,
+    /// whatever width the border takes up in layout.
+    #[serde(default)]
+    pub(crate) native_border: bool,
+    /// The rendered legend of a fieldset, relative to this box. The top
+    /// border runs through its middle and is interrupted behind it.
+    #[serde(default)]
+    pub(crate) legend: Option<Rect>,
     pub clip: bool,
     #[serde(default)]
     pub(super) clip_inset: [f64; 4],
@@ -201,6 +246,9 @@ pub struct BoxPaint {
     #[serde(default)]
     pub(crate) gutters: [f64; 2],
     pub(crate) clip_rect: Option<Rect>,
+    /// A finer clip within `clip_rect`, relative to the border box.
+    #[serde(default)]
+    pub(crate) clip_shape: Option<Arc<crate::css::ClipShape>>,
     #[serde(skip)]
     pub(crate) scroll_container: bool,
     // A clipped axis still exposes its content size to CSSOM, even
@@ -215,11 +263,16 @@ pub struct BoxPaint {
     pub(crate) vertical_scrollbar_left: Option<bool>,
     pub(crate) dark_scrollbar: bool,
     pub(crate) filters: Vec<crate::css::ColorFilter>,
+    #[serde(default)]
+    pub(crate) backdrop: Vec<crate::css::ColorFilter>,
     pub(crate) viewport_fixed: bool,
     #[serde(skip)]
     pub(crate) positioned_parent: Option<NodeId>,
     #[serde(skip)]
     pub(crate) generated: bool,
+    /// The part of an inline element on one line, painted behind its contents.
+    #[serde(skip)]
+    pub(crate) inline_box: bool,
     #[serde(skip)]
     pub(crate) scroll_offset: [f64; 2],
     #[serde(skip)]
@@ -279,14 +332,19 @@ impl BoxPaint {
         widths: [f64; 4],
         ink: Color,
         clip: bool,
-    ) -> Box<Self> {
-        Box::new(Self {
+    ) -> SharedPaint {
+        SharedPaint::from(Self {
             background,
             gradient: None,
             shadows: Vec::new(),
+            outline: None,
             animation: None,
             transform: Vec::new(),
             transform_origin: [Length::percent(0.5), Length::percent(0.5)],
+            transform_origin_z: 0.0,
+            perspective: None,
+            preserve_3d: false,
+            hides_back: false,
             opacity: 1.0,
             radius: [[Length::ZERO; 2]; 4],
             border_width: widths,
@@ -296,11 +354,14 @@ impl BoxPaint {
             vertical_writing: false,
             text_alignment: TextAlignment::Left,
             border_color: borders.map(|border| border.color.unwrap_or(ink)),
+            native_border: false,
+            legend: None,
             clip,
             clip_inset: [0.; 4],
             overflow_visible: [false; 2],
             gutters: [0.; 2],
             clip_rect: None,
+            clip_shape: None,
             scroll_container: false,
             clipped_extent: [0.; 2],
             scroll_max: [0.0; 2],
@@ -309,9 +370,11 @@ impl BoxPaint {
             vertical_scrollbar_left: None,
             dark_scrollbar: false,
             filters: Vec::new(),
+            backdrop: Vec::new(),
             viewport_fixed: false,
             positioned_parent: None,
             generated: false,
+            inline_box: false,
             scroll_offset: [0.0; 2],
             sticky: None,
             stack_level: None,
@@ -416,70 +479,87 @@ pub(super) fn apply_viewport_positions(
     if positions.is_empty() {
         return;
     }
-    let mut pending: Vec<_> = fragments
-        .iter_mut()
-        .map(|fragment| (fragment, [0.0; 2]))
-        .collect();
-    while let Some((fragment, [x, y])) = pending.pop() {
-        if matches!(fragment.kind, FragmentKind::Box(_))
-            && let Some([left, top]) = fragment.node.and_then(|node| positions.get(&node))
-        {
+    let position = |fragment: &Fragment| {
+        fragment
+            .source()
+            .filter(|_| matches!(fragment.kind, FragmentKind::Box(_)))
+            .and_then(|node| positions.get(&node))
+    };
+    edit_where(
+        fragments,
+        |fragment| position(fragment).is_some(),
+        |fragment, [x, y]| {
+            let Some(&[left, top]) = position(fragment) else {
+                return;
+            };
             if let Some(left) = left {
                 fragment.rect.x = left - x;
             }
             if let Some(top) = top {
                 fragment.rect.y = top - y;
             }
-        }
-        let origin = [x + fragment.rect.x, y + fragment.rect.y];
-        pending.extend(fragment.children.iter_mut().map(|child| (child, origin)));
-    }
+        },
+    );
 }
 
 // A positioned descendant with an explicit z-index participates in
 // its nearest stacking context, even when intermediate flow boxes are painted
 // before a sibling. Keep paint and hit testing in the same order.
 pub(super) fn order_positioned_layers(fragments: &mut Vec<Fragment>) {
+    let layers = trace(fragments, &|fragment| {
+        matches!(&fragment.kind, FragmentKind::Box(paint)
+            if paint.stack_level.is_some_and(|level| level != 0 || paint.sticky.is_some()))
+    });
+    order_layers(fragments, layers);
+}
+
+fn order_layers(fragments: &mut Vec<Fragment>, steps: Trace) {
+    // Contexts without such descendants are in order already.
+    let Some(steps) = steps else { return };
     let mut layers = Vec::new();
-    collect_positioned_layers(fragments, &mut layers, 0.0, 0.0);
+    collect_positioned_layers(fragments, steps, &mut layers, 0.0, 0.0);
     append_positioned_layers(fragments, layers);
 }
 
 fn collect_positioned_layers(
     fragments: &mut Vec<Fragment>,
+    steps: Vec<Step>,
     layers: &mut Vec<(i32, Fragment)>,
     x: f64,
     y: f64,
 ) {
     let mut normal = Vec::with_capacity(fragments.len());
-    for mut fragment in fragments.drain(..) {
+    for (mut fragment, step) in fragments.drain(..).zip(steps) {
         let FragmentKind::Box(paint) = &fragment.kind else {
             normal.push(fragment);
             continue;
         };
         let level = paint.stack_level;
-        let sticky = paint.sticky.is_some();
-        if level.is_some()
-            || paint.isolate
-            || paint.opacity < 1.0
-            || !paint.transform.is_empty()
-            || paint.mask_image.is_some()
-            || paint.clip
-            || paint.clip_rect.is_some()
-            || !paint.filters.is_empty()
-        {
-            order_positioned_layers(&mut fragment.children);
-        } else {
-            collect_positioned_layers(
-                &mut fragment.children,
-                layers,
-                x + fragment.rect.x,
-                y + fragment.rect.y,
-            );
+        if let Some(inside) = step.inside {
+            if level.is_some()
+                || paint.isolate
+                || paint.opacity < 1.0
+                || !paint.transform.is_empty()
+                || paint.mask_image.is_some()
+                || paint.clip
+                || paint.clip_rect.is_some()
+                || !paint.filters.is_empty()
+                || !paint.backdrop.is_empty()
+            {
+                order_layers(&mut fragment.children, Some(inside));
+            } else {
+                collect_positioned_layers(
+                    &mut fragment.children,
+                    inside,
+                    layers,
+                    x + fragment.rect.x,
+                    y + fragment.rect.y,
+                );
+            }
         }
-        if let Some(level) = level.filter(|&level| level != 0 || sticky) {
+        if step.wanted {
             fragment.rect = fragment.rect.offset(x, y);
-            layers.push((level, fragment));
+            layers.push((level.unwrap_or(0), fragment));
         } else {
             normal.push(fragment);
         }
@@ -513,6 +593,8 @@ pub struct TextPaint {
     pub font: Font,
     pub color: Color,
     pub(crate) gradient: Option<Arc<LinearGradient>>,
+    #[serde(default)]
+    pub(crate) shadows: Option<Arc<Vec<crate::css::InkShadow>>>,
     pub(crate) background: Color,
     pub baseline: f64,
     #[serde(skip)]
@@ -532,7 +614,7 @@ pub struct LayoutPage {
     pub container: Rect,
     pub background: Color,
     pub fragments: Vec<Fragment>,
-    pub(crate) grid_tracks: std::collections::HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
+    pub(crate) grid_tracks: crate::hash::HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
 }
 
 pub(crate) struct IntersectionBox {
@@ -550,10 +632,10 @@ impl LayoutPage {
         viewport: crate::css::Viewport,
         scroll: [f64; 2],
     ) -> bool {
-        let mut previous = HashMap::new();
-        let mut needed = std::collections::HashSet::new();
-        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
-        while let Some(fragment) = pending.pop() {
+        let mut previous = HashMap::default();
+        let mut needed = crate::hash::HashSet::default();
+        let is_sticky = |fragment: &Fragment| matches!(&fragment.kind, FragmentKind::Box(paint) if paint.sticky.is_some());
+        edit_where(&mut self.fragments, is_sticky, |fragment, _| {
             if let FragmentKind::Box(paint) = &mut fragment.kind
                 && let Some(sticky) = &mut paint.sticky
             {
@@ -564,11 +646,10 @@ impl LayoutPage {
                 needed.extend(sticky.scroller);
                 sticky.applied = [0.0; 2];
             }
-            pending.extend(fragment.children.iter_mut());
-        }
+        });
         // Only retain geometry referenced by sticky boxes. A long document
         // often has thousands of boxes and a single sticky header.
-        let mut boxes = HashMap::new();
+        let mut boxes = HashMap::default();
         let mut sticky = Vec::new();
         for (rect, fragment) in self.fragments() {
             if let FragmentKind::Box(paint) = &fragment.kind {
@@ -583,9 +664,9 @@ impl LayoutPage {
                 }
             }
         }
-        let mut ranges = HashMap::new();
+        let mut ranges = HashMap::default();
         sticky.sort_by_key(|(_, position)| position.ancestors.len());
-        let mut offsets: HashMap<NodeId, [f64; 2]> = HashMap::new();
+        let mut offsets: HashMap<NodeId, [f64; 2]> = HashMap::default();
         // Use DOM ancestry even when z-index moved a fragment to a different
         // paint layer. Ancestor sticky movement is accounted for only once.
         for (rect, position) in &sticky {
@@ -712,8 +793,7 @@ impl LayoutPage {
         let changed = offsets
             .iter()
             .any(|(node, offset)| previous.get(node) != Some(offset));
-        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
-        while let Some(fragment) = pending.pop() {
+        edit_where(&mut self.fragments, is_sticky, |fragment, _| {
             if let FragmentKind::Box(paint) = &mut fragment.kind
                 && let Some(sticky) = &mut paint.sticky
                 && let Some(offset) = offsets.get(&sticky.node)
@@ -722,17 +802,16 @@ impl LayoutPage {
                 sticky.applied = *offset;
                 sticky.top_range = ranges.get(&sticky.node).copied();
             }
-            pending.extend(fragment.children.iter_mut());
-        }
+        });
         changed
     }
 
     pub(crate) fn intersection_boxes(
         &self,
         document: &crate::html::Document,
-    ) -> std::collections::HashMap<NodeId, IntersectionBox> {
-        let mut boxes = std::collections::HashMap::<NodeId, IntersectionBox>::new();
-        let mut inline = std::collections::HashMap::<NodeId, IntersectionBox>::new();
+    ) -> crate::hash::HashMap<NodeId, IntersectionBox> {
+        let mut boxes = crate::hash::HashMap::<NodeId, IntersectionBox>::default();
+        let mut inline = crate::hash::HashMap::<NodeId, IntersectionBox>::default();
         let mut pending = self
             .fragments
             .iter()
@@ -814,24 +893,54 @@ impl LayoutPage {
         &mut self,
         mut resolve: impl FnMut(&str, bool) -> Option<Arc<crate::resources::RasterImage>>,
     ) {
-        let mut pending = self.fragments.iter_mut().rev().collect::<Vec<_>>();
-        while let Some(fragment) = pending.pop() {
+        // Look first and write later, so boxes whose images are in place
+        // stay shared. Images start loading in document order.
+        let resolve = std::cell::RefCell::new(&mut resolve);
+        let found = std::cell::RefCell::new(std::collections::VecDeque::new());
+        let wanted = |fragment: &Fragment| {
+            let FragmentKind::Box(paint) = &fragment.kind else {
+                return false;
+            };
+            if paint.opacity <= 0.0 {
+                return false;
+            }
+            let mut changed = false;
+            let mut find = |layer: &CssImagePaint, mask| {
+                let bitmap = match &layer.style.source {
+                    Some(source) => (resolve.borrow_mut())(source, mask),
+                    None => layer.bitmap.clone(),
+                };
+                changed |=
+                    bitmap.as_ref().map(Arc::as_ptr) != layer.bitmap.as_ref().map(Arc::as_ptr);
+                bitmap
+            };
+            let layers = paint
+                .background_layers
+                .iter()
+                .map(|layer| find(layer, false))
+                .collect::<Vec<_>>();
+            let mask = paint
+                .mask_image
+                .as_ref()
+                .and_then(|layer| find(layer, true));
+            if changed {
+                found.borrow_mut().push_back((layers, mask));
+            }
+            changed
+        };
+        let places = trace(&self.fragments, &wanted);
+        edit(&mut self.fragments, &places, [0.; 2], &mut |fragment, _| {
             if let FragmentKind::Box(paint) = &mut fragment.kind
-                && paint.opacity > 0.0
+                && let Some((layers, mask)) = found.borrow_mut().pop_front()
             {
-                for layer in &mut paint.background_layers {
-                    if let Some(source) = &layer.style.source {
-                        layer.bitmap = resolve(source, false);
-                    }
+                for (layer, bitmap) in paint.background_layers.iter_mut().zip(layers) {
+                    layer.bitmap = bitmap;
                 }
-                if let Some(layer) = &mut paint.mask_image
-                    && let Some(source) = &layer.style.source
-                {
-                    layer.bitmap = resolve(source, true);
+                if let Some(layer) = &mut paint.mask_image {
+                    layer.bitmap = mask;
                 }
             }
-            pending.extend(fragment.children.iter_mut().rev());
-        }
+        });
     }
 
     #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -840,27 +949,34 @@ impl LayoutPage {
         node: NodeId,
         doc: &crate::html::Document,
     ) -> bool {
-        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
-        let mut replaced = false;
-        while let Some(fragment) = pending.pop() {
-            if fragment.node == Some(node)
-                && let FragmentKind::Image(paint) = &mut fragment.kind
-            {
-                if let Some(image) = doc.canvas_images.get(&node) {
-                    if paint.image.width != image.width || paint.image.height != image.height {
-                        return false;
-                    }
-                    paint.image = Arc::clone(image);
-                }
-                paint.caption = doc.media_caption(node);
-                paint.track_label = doc.track_label(node);
-                if paint.media.is_some() {
-                    paint.media = Some(doc.media_state(node));
-                }
-                replaced = true;
-            }
-            pending.extend(fragment.children.iter_mut());
+        let shows = |fragment: &Fragment| {
+            fragment.node == Some(node) && matches!(fragment.kind, FragmentKind::Image(_))
+        };
+        let image = doc.canvas_images.get(&node);
+        if let Some(image) = image
+            && self.fragments().any(|(_, fragment)| {
+                shows(fragment)
+                    && matches!(&fragment.kind, FragmentKind::Image(paint)
+                        if paint.image.width != image.width || paint.image.height != image.height)
+            })
+        {
+            return false;
         }
+        let mut replaced = false;
+        edit_where(&mut self.fragments, shows, |fragment, _| {
+            let FragmentKind::Image(paint) = &mut fragment.kind else {
+                return;
+            };
+            if let Some(image) = image {
+                paint.image = Arc::clone(image);
+            }
+            paint.caption = doc.media_caption(node);
+            paint.track_label = doc.track_label(node);
+            if paint.media.is_some() {
+                paint.media = Some(doc.media_state(node));
+            }
+            replaced = true;
+        });
         replaced
     }
 
@@ -908,7 +1024,7 @@ impl LayoutPage {
 
     pub(crate) fn nodes_at(&self, x: f64, y: f64) -> Vec<NodeId> {
         let mut nodes = Vec::new();
-        hit_in(&self.fragments, x, y, Some(&mut nodes));
+        hit_in(&self.fragments, x, y, None, Some(&mut nodes));
         nodes
     }
 
@@ -937,6 +1053,38 @@ impl LayoutPage {
         self.scroll_limits(true)
     }
 
+    /// Where boxes with their own scrolling appear on the page, after
+    /// transforms, and the axes a user can scroll.
+    pub(crate) fn scroll_areas(&self) -> Vec<(Rect, [bool; 2])> {
+        let mut areas = Vec::new();
+        let mut pending = self
+            .fragments
+            .iter()
+            .rev()
+            .map(|fragment| (0.0, 0.0, Affine::IDENTITY, fragment))
+            .collect::<Vec<_>>();
+        while let Some((x, y, mut matrix, fragment)) = pending.pop() {
+            let rect = fragment.rect.offset(x, y);
+            if let FragmentKind::Box(paint) = &fragment.kind {
+                if !paint.transform.is_empty() {
+                    matrix = matrix.multiply(box_matrix(rect, paint));
+                }
+                let axes = paint.user_scroll_max().map(|maximum| maximum > 0.0);
+                if axes != [false; 2] {
+                    areas.push((matrix.bounds(rect), axes));
+                }
+            }
+            pending.extend(
+                fragment
+                    .children
+                    .iter()
+                    .rev()
+                    .map(|child| (rect.x, rect.y, matrix, child)),
+            );
+        }
+        areas
+    }
+
     pub(crate) fn scroll_limits(
         &self,
         user: bool,
@@ -961,26 +1109,37 @@ impl LayoutPage {
         &mut self,
         offset_for: impl Fn(NodeId) -> Option<[f64; 2]>,
     ) {
-        let mut pending = self.fragments.iter_mut().collect::<Vec<_>>();
-        while let Some(fragment) = pending.pop() {
-            if let Some(offset) = fragment.node.and_then(&offset_for)
-                && let FragmentKind::Box(paint) = &mut fragment.kind
-                && paint.scroll_max != [0.0; 2]
-            {
-                paint.scroll_offset[0] += offset[0];
-                paint.scroll_offset[1] += offset[1];
+        let offset = |fragment: &Fragment| {
+            let FragmentKind::Box(paint) = &fragment.kind else {
+                return None;
+            };
+            fragment
+                .node
+                .and_then(&offset_for)
+                .filter(|offset| paint.scroll_max != [0.0; 2] && *offset != [0.0; 2])
+        };
+        edit_where(
+            &mut self.fragments,
+            |fragment| offset(fragment).is_some(),
+            |fragment, _| {
+                let Some(offset) = offset(fragment) else {
+                    return;
+                };
+                if let FragmentKind::Box(paint) = &mut fragment.kind {
+                    paint.scroll_offset[0] += offset[0];
+                    paint.scroll_offset[1] += offset[1];
+                }
                 for child in &mut fragment.children {
                     child.rect.x -= offset[0];
                     child.rect.y -= offset[1];
                 }
-            }
-            pending.extend(fragment.children.iter_mut());
-        }
+            },
+        );
     }
 }
 
 fn hit(fragments: &[Fragment], x: f64, y: f64) -> Option<Hit<'_>> {
-    hit_in(fragments, x, y, None)
+    hit_in(fragments, x, y, None, None)
 }
 
 // The public hit test and CSSOM View share transforms, clips, stacking and
@@ -989,23 +1148,57 @@ fn hit_in<'a>(
     fragments: &'a [Fragment],
     x: f64,
     y: f64,
+    space: Option<super::space::Mat4>,
     mut nodes: Option<&mut Vec<NodeId>>,
 ) -> Option<Hit<'a>> {
-    for fragment in fragments.iter().rev() {
+    // With `space`, a matrix from here to the plane of the page, the point is
+    // on that plane, and the boxes stand at different depths.
+    let order = space.map(|space| {
+        super::space::depth_order(Rect::default(), fragments, [0.0; 2], space)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    let count = order.as_ref().map_or(fragments.len(), Vec::len);
+    for index in (0..count).rev() {
+        let fragment = &fragments[order.as_ref().map_or(index, |order| order[index])];
+        let mut inner = None;
         let (local_x, local_y, inside) = match &fragment.kind {
             FragmentKind::Box(paint)
-                if !paint.transform.is_empty() || paint.animation.is_some() =>
+                if !paint.transform.is_empty()
+                    || paint.animation.is_some()
+                    || space.is_some()
+                    || paint.preserve_3d
+                    || paint.hides_back =>
             {
                 let sampled = paint
                     .animation
                     .as_ref()
                     .and_then(|_| paint.sampled(std::time::Instant::now()));
-                let Some(inverse) =
-                    box_matrix(fragment.rect, sampled.as_ref().unwrap_or(paint)).inverse()
-                else {
-                    continue;
+                let pose = sampled.as_ref().unwrap_or(paint);
+                let point = if let Some(map) = super::space::placed(fragment.rect, pose, space) {
+                    inner = pose.preserve_3d.then_some(map);
+                    let turned = pose.hides_back && map.shows_back();
+                    if turned && inner.is_none() {
+                        continue;
+                    }
+                    {
+                        let map = map.flatten();
+                        map.inverse()
+                            .and_then(|back| back.apply_any(x, y))
+                            .filter(|&(x, y)| !turned && map.apply(x, y).is_some())
+                    }
+                } else {
+                    box_matrix(fragment.rect, pose)
+                        .inverse()
+                        .map(|inverse| inverse.apply(x, y))
                 };
-                let (px, py) = inverse.apply(x, y);
+                let (px, py) = match point {
+                    Some(point) => point,
+                    // The children of a hidden plane can still be visible.
+                    None if inner.is_some() => (f64::NAN, f64::NAN),
+                    None => continue,
+                };
                 let local_x = px - fragment.rect.x;
                 let local_y = py - fragment.rect.y;
                 let inside = local_x >= 0.0
@@ -1021,7 +1214,8 @@ fn hit_in<'a>(
             ),
         };
         if matches!(&fragment.kind, FragmentKind::Box(paint)
-            if paint.clip_rect.is_some_and(|clip| !clip.contains(local_x, local_y)))
+            if paint.clip_rect.is_some_and(|clip| !clip.contains(local_x, local_y))
+                || paint.clip_shape.as_ref().is_some_and(|clip| !clip.contains(local_x, local_y)))
         {
             continue;
         }
@@ -1075,7 +1269,26 @@ fn hit_in<'a>(
             }));
         }
         if !clipped
-            && let Some(node) = hit_in(&fragment.children, local_x, local_y, nodes.as_deref_mut())
+            && let Some(node) = match inner {
+                Some(space) => {
+                    let local =
+                        super::space::Mat4::translate(fragment.rect.x, fragment.rect.y, 0.0);
+                    hit_in(
+                        &fragment.children,
+                        x,
+                        y,
+                        Some(space.multiply(local)),
+                        nodes.as_deref_mut(),
+                    )
+                }
+                None => hit_in(
+                    &fragment.children,
+                    local_x,
+                    local_y,
+                    None,
+                    nodes.as_deref_mut(),
+                ),
+            }
         {
             return Some(node);
         }
@@ -1083,9 +1296,18 @@ fn hit_in<'a>(
             && fragment.pointer_events
             && let Some(node) = fragment.node
         {
+            let part = match &fragment.kind {
+                FragmentKind::Image(ImagePaint {
+                    regions: Some(regions),
+                    ..
+                }) => super::svg_shapes::hit(regions, local_x, local_y),
+                _ => None,
+            };
             if let Some(output) = nodes.as_deref_mut() {
+                output.extend(part);
                 output.push(node);
             } else {
+                let node = part.unwrap_or(node);
                 return Some(Hit::Content(node, [local_x, local_y], fragment));
             }
         }
@@ -1205,12 +1427,20 @@ impl Affine {
 pub(crate) fn box_matrix(rect: Rect, paint: &BoxPaint) -> Affine {
     let origin_x = rect.x + paint.transform_origin[0].resolve(rect.width);
     let origin_y = rect.y + paint.transform_origin[1].resolve(rect.height);
+    if super::space::has_depth(&paint.transform) {
+        let map = super::space::box_space(rect, paint).flatten();
+        return super::space::linearized(map, origin_x, origin_y);
+    }
     Affine::translate(origin_x, origin_y)
         .multiply(transform_matrix(rect, &paint.transform))
         .multiply(Affine::translate(-origin_x, -origin_y))
 }
 
+/// Perspective is approximated around the transform origin.
 pub(crate) fn transform_matrix(rect: Rect, ops: &[TransformOp]) -> Affine {
+    if super::space::has_depth(ops) {
+        return super::space::linearized(super::space::ops_matrix(rect, ops).flatten(), 0.0, 0.0);
+    }
     let mut matrix = Affine::IDENTITY;
     for op in ops {
         matrix = matrix.multiply(match op {
@@ -1223,6 +1453,8 @@ pub(crate) fn transform_matrix(rect: Rect, ops: &[TransformOp]) -> Affine {
                 let [a, b, c, d, e, f] = *values;
                 Affine { a, b, c, d, e, f }
             }
+            // `has_depth` covers the remaining operations.
+            _ => Affine::IDENTITY,
         });
     }
     matrix

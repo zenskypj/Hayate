@@ -141,10 +141,19 @@ impl Realm {
         })
     }
 
-    pub(super) fn fetch_response(
+    pub(in crate::js::runtime) fn fetch_response(
         &mut self,
         response: FetchResponse,
         signal: Option<ObjectId>,
+    ) -> RuntimeResult<Value> {
+        self.network_response(response, signal, None)
+    }
+
+    pub(super) fn network_response(
+        &mut self,
+        response: FetchResponse,
+        signal: Option<ObjectId>,
+        stream: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
         let headers = self.object(ObjectKind::FetchHeaders(response.headers, Guard::Immutable))?;
         self.objects[headers.0].prototype = self.intrinsics.fetch_headers_prototype;
@@ -152,8 +161,11 @@ impl Realm {
         let body = response
             .body
             .map(|bytes| self.buffered_stream_with_budget(bytes, signal, Some(budget)))
-            .transpose()?;
-        let kind = if response.status == 0 {
+            .transpose()?
+            .or(stream);
+        let kind = if response.status == 0 && response.url.is_empty() {
+            "opaque"
+        } else if response.status == 0 {
             "opaqueredirect"
         } else if response.cors {
             "cors"

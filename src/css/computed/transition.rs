@@ -1,32 +1,55 @@
 //! Stateful CSS transitions. Each document owns one state; cascades can be
 //! rebuilt without restarting a running transition or sharing it across tabs.
-use std::{collections::HashMap, rc::Rc};
+use crate::hash::HashMap;
+use std::rc::Rc;
 
 use super::{
-    Component, ComputedStyle, Token,
-    animation::{self, Timing},
+    Component, ComputedStyle, Length, Size, Token,
+    animation::{self, PROPERTIES, Timing},
     ident, non_space,
 };
 use crate::html::NodeId;
 
-const PROPERTIES: &[&str] = &["opacity", "color", "background-color", "transform"];
-
 #[derive(Clone, Debug)]
-pub(super) struct Transitions {
+pub(super) struct Transitions(Rc<TransitionLists>);
+
+// Nearly every computed style uses the same four initial lists. Share
+// those allocations and detach only for a longhand assignment.
+#[derive(Clone, Debug)]
+pub(super) struct TransitionLists {
     pub properties: Vec<String>,
     pub durations: Vec<f64>,
     pub delays: Vec<f64>,
     pub timings: Vec<Timing>,
+    /// Whether to delay changes that have no values in between.
+    pub discrete: Vec<bool>,
 }
 
 impl Default for Transitions {
     fn default() -> Self {
-        Self {
-            properties: vec!["all".into()],
-            durations: vec![0.0],
-            delays: vec![0.0],
-            timings: vec![Timing::EASE],
+        thread_local! {
+            static INITIAL: Transitions = Transitions(Rc::new(TransitionLists {
+                properties: vec!["all".into()],
+                durations: vec![0.0],
+                delays: vec![0.0],
+                timings: vec![Timing::EASE],
+                discrete: vec![false],
+            }));
         }
+        INITIAL.with(Clone::clone)
+    }
+}
+
+impl std::ops::Deref for Transitions {
+    type Target = TransitionLists;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Transitions {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Rc::make_mut(&mut self.0)
     }
 }
 
@@ -55,13 +78,22 @@ pub(super) fn property(value: &Component) -> Option<String> {
     .then(|| name.to_ascii_lowercase())
 }
 
+pub(super) fn behavior(value: &Component) -> Option<bool> {
+    match ident(value)?.to_ascii_lowercase().as_str() {
+        "normal" => Some(false),
+        "allow-discrete" => Some(true),
+        _ => None,
+    }
+}
+
 impl Transitions {
     pub(super) fn shorthand(input: &[Component]) -> Option<Self> {
-        let mut result = Self {
+        let mut result = TransitionLists {
             properties: Vec::new(),
             durations: Vec::new(),
             delays: Vec::new(),
             timings: Vec::new(),
+            discrete: Vec::new(),
         };
         for group in input.split(|value| matches!(value, Component::Token(Token::Comma))) {
             let values = non_space(group);
@@ -72,6 +104,7 @@ impl Transitions {
             let mut duration = None;
             let mut delay = None;
             let mut timing = None;
+            let mut discrete = None;
             for value in values {
                 if let Some(time) = animation::seconds(value) {
                     if duration.is_none() && time >= 0.0 {
@@ -85,6 +118,10 @@ impl Transitions {
                     if timing.replace(parsed).is_some() {
                         return None;
                     }
+                } else if let Some(parsed) = behavior(value) {
+                    if discrete.replace(parsed).is_some() {
+                        return None;
+                    }
                 } else if property_name.replace(property(value)?).is_some() {
                     return None;
                 }
@@ -95,25 +132,33 @@ impl Transitions {
             result.durations.push(duration.unwrap_or(0.0));
             result.delays.push(delay.unwrap_or(0.0));
             result.timings.push(timing.unwrap_or(Timing::EASE));
+            result.discrete.push(discrete.unwrap_or(false));
         }
         if result.properties.len() > 1 && result.properties.iter().any(|name| name == "none") {
             return None;
         }
-        Some(result)
+        Some(Self(Rc::new(result)))
     }
 
-    fn for_property(&self, name: &str) -> Option<(f64, f64, Timing)> {
+    fn for_property(&self, name: &str) -> Option<(f64, f64, Timing, bool)> {
         let index = self
             .properties
             .iter()
-            .rposition(|property| property == "all" || property == name)?;
+            .rposition(|property| property == "all" || animation::covers(property, name))?;
         let duration = self.durations[index % self.durations.len()];
         let delay = self.delays[index % self.delays.len()];
-        (duration > 0.0 && duration + delay > 0.0).then_some((
-            duration,
-            delay,
-            self.timings[index % self.timings.len()],
-        ))
+        (duration > 0.0 && duration + delay > 0.0).then(|| {
+            (
+                duration,
+                delay,
+                self.timings[index % self.timings.len()].clone(),
+                self.discrete[index % self.discrete.len()],
+            )
+        })
+    }
+
+    fn any(&self) -> bool {
+        self.durations.iter().any(|duration| *duration > 0.0)
     }
 }
 
@@ -126,6 +171,8 @@ struct Running {
     duration: f64,
     delay: f64,
     timing: Timing,
+    /// Whether the delay has passed.
+    started: bool,
 }
 
 impl Running {
@@ -146,53 +193,186 @@ impl Running {
 
 // Keep only values that can start a transition. Retaining complete
 // computed styles also kept inherited variable maps alive between frames.
-#[derive(Debug)]
-struct Previous {
+macro_rules! previous {
+    ($($field:ident: $type:ty,)*) => {
+        #[derive(Debug)]
+        struct Previous {
+            $($field: $type,)*
+        }
+
+        impl Previous {
+            fn capture(style: &ComputedStyle) -> Self {
+                Self {
+                    $($field: style.$field.clone(),)*
+                }
+            }
+
+            fn unchanged(&self, style: &ComputedStyle) -> bool {
+                $(self.$field == style.$field)&&*
+            }
+
+            fn restore(&self, style: &mut ComputedStyle) {
+                $(style.$field.clone_from(&self.$field);)*
+            }
+        }
+    };
+}
+
+previous! {
     opacity: f64,
     color: super::Color,
     background: super::Color,
+    display: super::Display,
+    visible: bool,
     transform: Vec<super::TransformOp>,
+    translate: Option<[Length; 2]>,
+    rotate: Option<f64>,
+    scale: Option<[f64; 2]>,
+    transform_origin: [Length; 2],
+    border: [super::Border; 4],
+    radius: [[Length; 2]; 4],
+    svg_fill: Option<super::Color>,
+    svg_stroke: Option<super::Color>,
+    width: Size,
+    height: Size,
+    min_width: Size,
+    min_height: Size,
+    max_width: Size,
+    max_height: Size,
+    inset: [Size; 4],
+    margin: [Size; 4],
+    padding: [Size; 4],
+    row_gap: Length,
+    column_gap: Length,
+    flex_basis: Size,
+    flex_grow: f64,
+    flex_shrink: f64,
+    grid_columns: Vec<super::Track>,
+    grid_rows: Vec<super::Track>,
+    filters: Vec<super::ColorFilter>,
+    backdrop_filters: Vec<super::ColorFilter>,
+    box_shadows: Vec<super::BoxShadow>,
+    text_shadows: Option<std::sync::Arc<Vec<super::InkShadow>>>,
+    clip_path: Option<std::sync::Arc<super::ClipPath>>,
+    object_position: [Length; 2],
+    offset_distance: Length,
+}
+
+macro_rules! same {
+    ($a:expr, $b:expr; $($field:tt)+) => {
+        $a.$($field)+ == $b.$($field)+
+    };
 }
 
 impl Previous {
-    fn capture(style: &ComputedStyle) -> Self {
-        Self {
-            opacity: style.opacity,
-            color: style.color,
-            background: style.background,
-            transform: style.transform.clone(),
-        }
-    }
-
     fn matches(&self, name: &str, style: &ComputedStyle) -> bool {
-        match name {
-            "opacity" => self.opacity == style.opacity,
-            "color" => self.color == style.color,
-            "background-color" => self.background == style.background,
-            "transform" => self.transform == style.transform,
-            _ => unreachable!(),
-        }
-    }
-
-    fn restore(&self, style: &mut ComputedStyle) {
-        style.opacity = self.opacity;
-        style.color = self.color;
-        style.background = self.background;
-        style.transform.clone_from(&self.transform);
+        animation::with_field!(name, true, same!(self, style))
     }
 }
 
 #[derive(Debug)]
 struct Entry {
-    target: Previous,
+    target: Rc<Previous>,
     running: Vec<Running>,
     seen: u64,
+}
+
+/// Most elements of a page look like many others. Each combination of values
+/// is stored once, however many elements have it.
+#[derive(Debug, Default)]
+struct Known {
+    values: HashMap<u64, Vec<Rc<Previous>>>,
+    count: usize,
+    prune_at: usize,
+}
+
+impl Known {
+    /// Compare at most this many combinations with the same key.
+    const DEPTH: usize = 16;
+
+    fn key(style: &ComputedStyle) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        let mut size = |size: &Size| {
+            std::mem::discriminant(size).hash(&mut hasher);
+            if let Size::Length(length) = size {
+                length.pixels.to_bits().hash(&mut hasher);
+                length.percent.to_bits().hash(&mut hasher);
+            }
+        };
+        [&style.width, &style.height, &style.min_width, &style.min_height]
+            .into_iter()
+            .chain([&style.max_width, &style.max_height])
+            .chain(&style.inset)
+            .chain(&style.margin)
+            .chain(&style.padding)
+            .for_each(&mut size);
+        for color in [style.color, style.background] {
+            (color.0, color.1, color.2, color.3).hash(&mut hasher);
+        }
+        std::mem::discriminant(&style.display).hash(&mut hasher);
+        style.visible.hash(&mut hasher);
+        style.opacity.to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn capture(&mut self, style: &ComputedStyle) -> Rc<Previous> {
+        let list = self.values.entry(Self::key(style)).or_default();
+        if let Some(known) = list
+            .iter()
+            .rev()
+            .take(Self::DEPTH)
+            .find(|known| known.unchanged(style))
+        {
+            return Rc::clone(known);
+        }
+        let new = Rc::new(Previous::capture(style));
+        list.push(Rc::clone(&new));
+        self.count += 1;
+        new
+    }
+
+    fn update(&mut self, target: &mut Rc<Previous>, style: &ComputedStyle) {
+        if !target.unchanged(style) {
+            *target = self.capture(style);
+        }
+    }
+
+    /// Forgets combinations that no element has any more.
+    fn prune(&mut self) {
+        if self.count <= self.prune_at {
+            return;
+        }
+        self.values.retain(|_, list| {
+            list.retain(|known| Rc::strong_count(known) > 1);
+            !list.is_empty()
+        });
+        self.count = self.values.values().map(Vec::len).sum();
+        self.prune_at = self.count * 2 + 64;
+    }
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct TransitionState {
     entries: HashMap<NodeId, Entry>,
-    frame: u64,
+    known: Known,
+    pub(super) frame: u64,
+    pub(super) playback: super::playback::Playback,
+    /// Page time of the last style that was sampled.
+    time: f64,
+}
+
+/// Transitions that stop before their end.
+fn cancel(
+    playback: &mut super::playback::Playback,
+    node: NodeId,
+    running: impl IntoIterator<Item = Running>,
+    now: f64,
+) {
+    for running in running {
+        let elapsed = (now - running.start - running.delay).max(0.0);
+        playback.report(node, None, "transitioncancel", running.name, elapsed);
+    }
 }
 
 impl TransitionState {
@@ -200,7 +380,12 @@ impl TransitionState {
         self.frame = self.frame.wrapping_add(1);
     }
     pub(crate) fn end_frame(&mut self) {
-        self.entries.retain(|_, entry| entry.seen == self.frame);
+        let frame = self.frame;
+        for (node, mut entry) in self.entries.extract_if(|_, entry| entry.seen != frame) {
+            cancel(&mut self.playback, node, entry.running.drain(..), self.time);
+        }
+        self.playback.end_frame(frame, self.time);
+        self.known.prune();
     }
 
     pub(super) fn sample_shared(
@@ -211,56 +396,92 @@ impl TransitionState {
         reduced_motion: bool,
     ) -> (Rc<ComputedStyle>, bool) {
         let entry = self.entries.entry(node).or_insert_with(|| Entry {
-            target: Previous::capture(&target),
+            target: self.known.capture(&target),
             running: Vec::new(),
             seen: self.frame,
         });
         entry.seen = self.frame;
         let Some(now) = now.filter(|now| now.is_finite()) else {
-            entry.target = Previous::capture(&target);
+            self.known.update(&mut entry.target, &target);
             entry.running.clear();
             return (target, false);
         };
-        if reduced_motion || target.display == super::Display::None {
-            entry.target = Previous::capture(&target);
-            entry.running.clear();
+        self.time = now;
+        let playback = &mut self.playback;
+        // A box that is about to disappear can still finish its transitions.
+        let hidden = target.display == super::Display::None
+            && !target
+                .transition
+                .for_property("display")
+                .is_some_and(|(.., discrete)| discrete);
+        if reduced_motion || hidden {
+            self.known.update(&mut entry.target, &target);
+            cancel(playback, node, entry.running.drain(..), now);
             return (target, false);
         }
-        let changed = PROPERTIES
-            .iter()
-            .any(|name| !entry.target.matches(name, &target));
-        if changed {
+        let changed = !entry.target.unchanged(&target);
+        if changed && target.transition.any() {
             let mut current = (*target).clone();
             entry.target.restore(&mut current);
             for running in &entry.running {
                 running.apply(&mut current, now);
             }
             let from = Rc::new(current);
+            // Boxes that were not displayed have no style to start from.
+            let shown = from.display != super::Display::None;
             for &name in PROPERTIES {
                 if entry.target.matches(name, &target) {
                     continue;
                 }
-                entry.running.retain(|running| running.name != name);
-                if let Some((duration, delay, timing)) = target.transition.for_property(name) {
-                    if !equal_property(name, &from, &target) {
-                        entry.running.push(Running {
+                let old = entry.running.extract_if(.., |running| running.name == name);
+                cancel(playback, node, old, now);
+                if (shown || name == "display")
+                    && let Some((duration, delay, timing, discrete)) =
+                        target.transition.for_property(name)
+                    && !equal_property(name, &from, &target)
+                    && (discrete
+                        || animation::interpolate(
+                            &mut ComputedStyle::clone(&target),
                             name,
-                            from: Rc::clone(&from),
-                            to: Rc::clone(&target),
-                            start: now,
-                            duration,
-                            delay,
-                            timing,
-                        });
-                    }
+                            &from,
+                            &target,
+                            0.5,
+                        ))
+                {
+                    let passed = (-delay).max(0.0).min(duration);
+                    playback.report(node, None, "transitionrun", name, passed);
+                    entry.running.push(Running {
+                        name,
+                        from: Rc::clone(&from),
+                        to: Rc::clone(&target),
+                        start: now,
+                        duration,
+                        delay,
+                        timing,
+                        started: false,
+                    });
                 }
             }
         }
-        entry.running.retain(|running| {
-            running.active(now) && target.transition.for_property(running.name).is_some()
+        entry.running.retain_mut(|running| {
+            if target.transition.for_property(running.name).is_none() {
+                let elapsed = (now - running.start - running.delay).max(0.0);
+                playback.report(node, None, "transitioncancel", running.name, elapsed);
+                return false;
+            }
+            if !running.started && now >= running.start + running.delay {
+                running.started = true;
+                let passed = (-running.delay).max(0.0).min(running.duration);
+                playback.report(node, None, "transitionstart", running.name, passed);
+            }
+            let active = running.active(now);
+            if !active {
+                playback.report(node, None, "transitionend", running.name, running.duration);
+            }
+            active
         });
         if changed {
-            entry.target = Previous::capture(&target);
+            self.known.update(&mut entry.target, &target);
         }
         if entry.running.is_empty() {
             return (target, false);
@@ -288,13 +509,7 @@ impl TransitionState {
 }
 
 fn equal_property(name: &str, a: &ComputedStyle, b: &ComputedStyle) -> bool {
-    match name {
-        "opacity" => a.opacity == b.opacity,
-        "color" => a.color == b.color,
-        "background-color" => a.background == b.background,
-        "transform" => a.transform == b.transform,
-        _ => true,
-    }
+    animation::with_field!(name, true, same!(a, b))
 }
 
 #[cfg(test)]
@@ -305,6 +520,41 @@ mod tests {
     fn transitions(text: &str) -> Transitions {
         let declarations = parse_inline_declarations(&format!("transition:{text}"));
         Transitions::shorthand(&declarations[0].value).unwrap()
+    }
+
+    #[test]
+    fn default_lists_detach_only_on_mutation() {
+        let a = Transitions::default();
+        let mut b = Transitions::default();
+        assert!(Rc::ptr_eq(&a.0, &b.0));
+        b.durations[0] = 2.0;
+        assert_eq!(a.durations, [0.0]);
+        assert_eq!(b.durations, [2.0]);
+        assert_eq!(Transitions::default().durations, [0.0]);
+    }
+
+    #[test]
+    fn equal_elements_share_what_their_transitions_compare() {
+        let mut state = TransitionState::default();
+        let node = crate::html::NodeId::from_index;
+        let plain = || Rc::new(ComputedStyle::default());
+        state.begin_frame();
+        for index in 0..100 {
+            state.sample_shared(node(index), plain(), Some(0.0), false);
+        }
+        let mut other = ComputedStyle::default();
+        other.opacity = 0.5;
+        state.sample_shared(node(7), Rc::new(other), Some(0.0), false);
+        state.end_frame();
+        assert_eq!(state.known.count, 2);
+        assert_eq!(state.entries[&node(7)].target.opacity, 0.5);
+        assert_eq!(state.entries[&node(8)].target.opacity, 1.0);
+        state.known.prune_at = 0;
+        state.begin_frame();
+        state.sample_shared(node(8), plain(), Some(1.0), false);
+        state.end_frame();
+        assert_eq!((state.entries.len(), state.known.count), (1, 1));
+        println!("{} bytes", size_of::<Previous>());
     }
 
     #[test]

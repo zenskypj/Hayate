@@ -50,7 +50,7 @@ impl Modules {
             return vec![id];
         }
         let mut targets = Vec::new();
-        self.gather_async(id, &mut HashSet::new(), &mut targets);
+        self.gather_async(id, &mut HashSet::default(), &mut targets);
         targets
     }
 
@@ -111,7 +111,7 @@ impl Realm {
         dfs.next += 1;
         dfs.path.push(id);
         self.modules.units[id].state = State::Evaluating;
-        let mut pending = HashSet::new();
+        let mut pending = HashSet::default();
         for (dep, deferred) in self.modules.units[id].dependencies.clone() {
             for target in self.modules.evaluation_targets(dep, deferred) {
                 self.visit_module(target, dfs)?;

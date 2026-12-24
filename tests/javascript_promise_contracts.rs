@@ -66,7 +66,7 @@ fn promise_combinators_do_not_swallow_host_limits_during_iterator_close() {
             Promise.resolve = function() {{ throw 'original rejection'; }};
             const iterable = {{ [Symbol.iterator]() {{ return {{
                 next() {{ return {{ value: 1, done: false }}; }},
-                return() {{ for (;;) {{ new Object(); }} }}
+                return() {{ let kept; for (;;) {{ kept = {{ kept }}; }} }}
             }}; }} }};
             Promise.{method}(iterable);
         "#

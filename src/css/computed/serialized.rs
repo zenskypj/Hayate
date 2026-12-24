@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use super::{
-    BoxShadow, ClipPath, Color, Component, ComputedStyle, ContainerType, GridAutoFlow, Length,
+    BoxShadow, Color, Component, ComputedStyle, ContainerType, GridAutoFlow, Length,
     LineHeight, LinearGradient, ObjectFit, PaintImage, PaintSize, Size, Token, TransformOp,
     animation,
 };
@@ -23,6 +23,9 @@ macro_rules! properties {
 }
 
 properties! {
+    "align-content" => |s: &ComputedStyle| s.alignment_css(0),
+    "align-items" => |s: &ComputedStyle| s.alignment_css(2),
+    "align-self" => |s: &ComputedStyle| s.alignment_css(4),
     "column-fill" => |_s: &ComputedStyle| "balance".into(),
     "column-height" => |_s: &ComputedStyle| "auto".into(),
     "field-sizing" => |_s: &ComputedStyle| "fixed".into(),
@@ -35,16 +38,13 @@ properties! {
     "text-decoration-skip-spaces" => |_s: &ComputedStyle| "start end".into(),
     "overflow-block" => |s: &ComputedStyle| if s.writing_mode == super::WritingMode::HorizontalTb {s.overflow_y} else {s.overflow_x}.as_css().into(),
     "overflow-inline" => |s: &ComputedStyle| if s.writing_mode == super::WritingMode::HorizontalTb {s.overflow_x} else {s.overflow_y}.as_css().into(),
-    "align-content" => |s: &ComputedStyle| s.alignment_css(0),
-    "align-items" => |s: &ComputedStyle| s.alignment_css(2),
-    "align-self" => |s: &ComputedStyle| s.alignment_css(4),
     "background-color" => |s: &ComputedStyle| color(s.background),
     "background-image" => |s: &ComputedStyle| s.background_value("background-image"),
     "background-position" => |s: &ComputedStyle| s.background_value("background-position"),
     "background-repeat" => |s: &ComputedStyle| s.background_value("background-repeat"),
     "background-size" => |s: &ComputedStyle| s.background_value("background-size"),
     "content" => |s: &ComputedStyle| s.content.as_ref().map_or_else(|| "none".to_owned(), |text| serialize_components(&[Component::Token(Token::String(text.clone()))])),
-    "mask-image" => |s: &ComputedStyle| image_source(&s.mask_image),
+    "mask-image" => |s: &ComputedStyle| s.mask_image.gradient.as_ref().map_or_else(|| image_source(&s.mask_image), |g| g.css.clone()),
     "mask-position" => |s: &ComputedStyle| image_position(&s.mask_image),
     "mask-repeat" => |s: &ComputedStyle| image_repeat(&s.mask_image),
     "mask-size" => |s: &ComputedStyle| image_size(&s.mask_image),
@@ -52,7 +52,7 @@ properties! {
     "transition-property" => |s: &ComputedStyle| s.transition.properties.join(", "),
     "transition-duration" => |s: &ComputedStyle| s.transition.durations.iter().map(|v| format!("{}s", number(*v))).collect::<Vec<_>>().join(", "),
     "transition-delay" => |s: &ComputedStyle| s.transition.delays.iter().map(|v| format!("{}s", number(*v))).collect::<Vec<_>>().join(", "),
-    "transition-timing-function" => |s: &ComputedStyle| s.transition.timings.iter().map(|v| timing(*v)).collect::<Vec<_>>().join(", "),
+    "transition-timing-function" => |s: &ComputedStyle| s.transition.timings.iter().map(timing).collect::<Vec<_>>().join(", "),
     "opacity" => |s: &ComputedStyle| number(s.opacity),
     "user-select" => |s: &ComputedStyle| s.user_select.as_css().into(),
     "pointer-events" => |s: &ComputedStyle| if s.pointer_events { "auto".into() } else { "none".into() },
@@ -93,7 +93,7 @@ properties! {
     "flex-shrink" => |s: &ComputedStyle| number(s.flex_shrink),
     "flex-wrap" => |s: &ComputedStyle| s.flex_wrap.as_css().into(),
     "float" => |s: &ComputedStyle| s.float.as_css().into(),
-    "font-family" => |s: &ComputedStyle| s.font.family.clone(),
+    "font-family" => |s: &ComputedStyle| s.font.family.to_string(),
     "font-size" => |s: &ComputedStyle| css_px(s.font.size),
     "font-style" => |s: &ComputedStyle| (if s.font.italic { "italic" } else { "normal" }).into(),
     "font-weight" => |s: &ComputedStyle| s.font.weight.to_string(),
@@ -209,63 +209,49 @@ properties! {
         }
     },
     "container-type" => |s: &ComputedStyle| container_type(s.container_type),
-    "clip-path" => |s: &ComputedStyle| clip_path(s.clip_path.as_ref()),
+    "clip-path" => |s: &ComputedStyle| s.clip_path.as_ref().map_or_else(|| "none".into(), |path| path.css()),
     "direction" => |s: &ComputedStyle| if s.right_to_left { "rtl" } else { "ltr" }.into(),
     "isolation" => |s: &ComputedStyle| if s.isolate { "isolate" } else { "auto" }.into(),
     "background-clip" => |s: &ComputedStyle| s.background_value("background-clip"),
-    "animation-name" => |s: &ComputedStyle| s
-        .animation
-        .name
-        .clone()
-        .unwrap_or_else(|| "none".to_owned()),
-    "animation-duration" => |s: &ComputedStyle| seconds(s.animation.duration),
-    "animation-delay" => |s: &ComputedStyle| seconds(s.animation.delay),
+    "animation-name" => |s: &ComputedStyle| animations(s, |a| a.name.clone().unwrap_or_else(|| "none".to_owned())),
+    "animation-duration" => |s: &ComputedStyle| animations(s, |a| seconds(a.duration)),
+    "animation-delay" => |s: &ComputedStyle| animations(s, |a| seconds(a.delay)),
     "animation-iteration-count" => |s: &ComputedStyle| {
-        if s.animation.iterations.is_infinite() {
-            "infinite".to_owned()
-        } else {
-            number(s.animation.iterations)
-        }
+        animations(s, |a| {
+            if a.iterations.is_infinite() {
+                "infinite".to_owned()
+            } else {
+                number(a.iterations)
+            }
+        })
     },
     "animation-fill-mode" => |s: &ComputedStyle| {
-        match s.animation.fill {
-            animation::Fill::None => "none",
-            animation::Fill::Forwards => "forwards",
-            animation::Fill::Backwards => "backwards",
-            animation::Fill::Both => "both",
-        }
-        .into()
+        animations(s, |a| {
+            match a.fill {
+                animation::Fill::None => "none",
+                animation::Fill::Forwards => "forwards",
+                animation::Fill::Backwards => "backwards",
+                animation::Fill::Both => "both",
+            }
+            .into()
+        })
     },
-    "animation-timing-function" => |s: &ComputedStyle| {
-        match s.animation.timing {
-            animation::Timing::Bezier([x1, y1, x2, y2]) => format!(
-                "cubic-bezier({}, {}, {}, {})",
-                number(x1),
-                number(y1),
-                number(x2),
-                number(y2)
-            ),
-            animation::Timing::Steps(count, start) => format!(
-                "steps({}, {})",
-                number(count),
-                if start { "start" } else { "end" }
-            ),
-        }
-        .into()
-    },
+    "animation-timing-function" => |s: &ComputedStyle| animations(s, |a| timing(&a.timing)),
     "animation-direction" => |s: &ComputedStyle| {
-        match s.animation.direction {
-            animation::Direction::Normal => "normal",
-            animation::Direction::Reverse => "reverse",
-            animation::Direction::Alternate => "alternate",
-            animation::Direction::AlternateReverse => "alternate-reverse",
-        }
-        .into()
+        animations(s, |a| {
+            match a.direction {
+                animation::Direction::Normal => "normal",
+                animation::Direction::Reverse => "reverse",
+                animation::Direction::Alternate => "alternate",
+                animation::Direction::AlternateReverse => "alternate-reverse",
+            }
+            .into()
+        })
     },
     "animation-play-state" => |s: &ComputedStyle| {
-        if s.animation.paused { "paused" } else { "running" }.into()
+        animations(s, |a| if a.paused { "paused" } else { "running" }.into())
     },
-    "transition-behavior" => |_s: &ComputedStyle| "normal".into(),
+    "transition-behavior" => |s: &ComputedStyle| s.transition.discrete.iter().map(|v| if *v { "allow-discrete" } else { "normal" }).collect::<Vec<_>>().join(", "),
     "baseline-source" => |_s: &ComputedStyle| "auto".into(),
     "baseline-shift" => |_s: &ComputedStyle| "0px".into(),
     "alignment-baseline" => |_s: &ComputedStyle| "baseline".into(),
@@ -278,6 +264,17 @@ properties! {
     "flood-color" => |_s: &ComputedStyle| "rgb(0, 0, 0)".into(),
     "lighting-color" => |_s: &ComputedStyle| "rgb(255, 255, 255)".into(),
     "position-visibility" => |_s: &ComputedStyle| "anchor-visible".into(),
+    "fill" => |s: &ComputedStyle| svg_paint(s.svg_fill, "rgb(0, 0, 0)"),
+    "stroke" => |s: &ComputedStyle| svg_paint(s.svg_stroke, "none"),
+    "fill-opacity" => |_s: &ComputedStyle| "1".into(),
+    "stroke-opacity" => |_s: &ComputedStyle| "1".into(),
+    "stop-opacity" => |_s: &ComputedStyle| "1".into(),
+    "flood-opacity" => |_s: &ComputedStyle| "1".into(),
+    "stop-color" => |_s: &ComputedStyle| "rgb(0, 0, 0)".into(),
+    "stroke-width" => |_s: &ComputedStyle| "1px".into(),
+    "stroke-dasharray" => |_s: &ComputedStyle| "none".into(),
+    "stroke-dashoffset" => |_s: &ComputedStyle| "0px".into(),
+    "stroke-miterlimit" => |_s: &ComputedStyle| "4".into(),
     "stroke-linecap" => |_s: &ComputedStyle| "butt".into(),
     "stroke-linejoin" => |_s: &ComputedStyle| "miter".into(),
     "text-box-trim" => |_s: &ComputedStyle| "none".into(),
@@ -289,7 +286,7 @@ properties! {
     "animation-range-end" => |_s: &ComputedStyle| "normal".into(),
     "animation-range-start" => |_s: &ComputedStyle| "normal".into(),
     "animation-timeline" => |_s: &ComputedStyle| "auto".into(),
-    "backdrop-filter" => |_s: &ComputedStyle| "none".into(),
+    "backdrop-filter" => |s: &ComputedStyle| filters(&s.backdrop_filters),
     "appearance" => |_s: &ComputedStyle| "none".into(),
     "backface-visibility" => |_s: &ComputedStyle| "visible".into(),
     "background-attachment" => |s: &ComputedStyle| s.background_value("background-attachment"),
@@ -438,10 +435,10 @@ properties! {
     "object-view-box" => |_s: &ComputedStyle| "none".into(),
     "offset" => |_s: &ComputedStyle| "none".into(),
     "offset-anchor" => |_s: &ComputedStyle| "auto".into(),
-    "offset-distance" => |_s: &ComputedStyle| "0px".into(),
-    "offset-path" => |_s: &ComputedStyle| "none".into(),
+    "offset-distance" => |s: &ComputedStyle| length(s.offset_distance),
+    "offset-path" => |s: &ComputedStyle| s.offset_path.as_ref().map_or_else(|| "none".into(), |path| path.css()),
     "offset-position" => |_s: &ComputedStyle| "normal".into(),
-    "offset-rotate" => |_s: &ComputedStyle| "auto".into(),
+    "offset-rotate" => |s: &ComputedStyle| s.offset_rotate.css(),
     "orphans" => |_s: &ComputedStyle| "2".into(),
     "outline-color" => |s: &ComputedStyle| color(s.color),
     "outline-offset" => |_s: &ComputedStyle| "0px".into(),
@@ -466,8 +463,8 @@ properties! {
     "page-break-before" => |_s: &ComputedStyle| "auto".into(),
     "page-break-inside" => |_s: &ComputedStyle| "auto".into(),
     "paint-order" => |_s: &ComputedStyle| "normal".into(),
-    "perspective" => |_s: &ComputedStyle| "none".into(),
-    "perspective-origin" => |_s: &ComputedStyle| "50% 50%".into(),
+    "perspective" => |s: &ComputedStyle| s.typography.get("perspective").unwrap_or("none").into(),
+    "perspective-origin" => |s: &ComputedStyle| s.perspective_origin.map(length).join(" "),
     "place-content" => |s: &ComputedStyle| s.place_css(0),
     "place-items" => |s: &ComputedStyle| s.place_css(2),
     "place-self" => |s: &ComputedStyle| s.place_css(4),
@@ -505,8 +502,8 @@ properties! {
     "scrollbar-gutter" => |_s: &ComputedStyle| "auto".into(),
     "scrollbar-width" => |s: &ComputedStyle| s.scrollbar_width.as_css().into(),
     "shape-image-threshold" => |_s: &ComputedStyle| "0".into(),
-    "shape-margin" => |_s: &ComputedStyle| "0px".into(),
-    "shape-outside" => |_s: &ComputedStyle| "none".into(),
+    "shape-margin" => |s: &ComputedStyle| length(s.shape_margin),
+    "shape-outside" => |s: &ComputedStyle| s.float_shape.as_ref().map_or_else(|| "none".into(), |shape| shape.css()),
     "shape-rendering" => |_s: &ComputedStyle| "auto".into(),
     "tab-size" => |s: &ComputedStyle| match s.tab_size {
         super::TabSize::Spaces(n) => number(n),
@@ -533,7 +530,7 @@ properties! {
     "text-justify" => |_s: &ComputedStyle| "auto".into(),
     "text-orientation" => |_s: &ComputedStyle| "mixed".into(),
     "text-rendering" => |_s: &ComputedStyle| "auto".into(),
-    "text-shadow" => |_s: &ComputedStyle| "none".into(),
+    "text-shadow" => |s: &ComputedStyle| s.text_shadows.as_ref().map_or_else(|| "none".into(), |list| list.iter().map(|shadow| shadow.css()).collect::<Vec<_>>().join(", ")),
     "text-size-adjust" => |_s: &ComputedStyle| "auto".into(),
     "text-spacing-trim" => |_s: &ComputedStyle| "normal".into(),
     "text-underline-offset" => |_s: &ComputedStyle| "auto".into(),
@@ -563,9 +560,9 @@ properties! {
     "view-transition-name" => |_s: &ComputedStyle| "none".into(),
     "white-space-collapse" => |s: &ComputedStyle| s.white_space.collapse().into(),
     "widows" => |_s: &ComputedStyle| "2".into(),
-    "will-change" => |_s: &ComputedStyle| "auto".into(),
+    "will-change" => |s: &ComputedStyle| s.typography.get("will-change").unwrap_or("auto").into(),
     "word-spacing" => |s: &ComputedStyle| css_px(s.font.word_spacing),
-    "zoom" => |_s: &ComputedStyle| "1".into(),
+    "zoom" => |s: &ComputedStyle| number(s.zoom.own),
     "-webkit-appearance" => |_s: &ComputedStyle| "none".into(),
     "-webkit-background-clip" => |_s: &ComputedStyle| "border-box".into(),
     "-webkit-border-horizontal-spacing" => |_s: &ComputedStyle| "0px".into(),
@@ -754,7 +751,15 @@ impl ComputedStyle {
     }
 }
 
-fn number(value: f64) -> String {
+fn svg_paint(paint: Option<Color>, initial: &str) -> String {
+    match paint {
+        None => initial.into(),
+        Some(Color(.., 0)) => "none".into(),
+        Some(paint) => color(paint),
+    }
+}
+
+pub(super) fn number(value: f64) -> String {
     if value == 0.0 {
         "0".into()
     } else {
@@ -822,7 +827,7 @@ fn border_color(style: &ComputedStyle, side: usize) -> String {
     color(style.border[side].color.unwrap_or(style.color))
 }
 
-fn shorthand(values: [String; 4]) -> String {
+pub(super) fn shorthand(values: [String; 4]) -> String {
     if values.iter().all(|value| *value == values[0]) {
         return values[0].clone();
     }
@@ -858,23 +863,14 @@ fn container_type(value: ContainerType) -> String {
     .into()
 }
 
-fn clip_path(value: Option<&ClipPath>) -> String {
-    match value {
-        None => "none".into(),
-        Some(ClipPath::Inset(values)) => {
-            format!("inset({})", shorthand(values.map(length)))
-        }
-        Some(ClipPath::Rect(values)) => {
-            let side = |value: Option<Length>| value.map_or_else(|| "auto".into(), length);
-            format!(
-                "rect({}, {}, {}, {})",
-                side(values[0]),
-                side(values[1]),
-                side(values[2]),
-                side(values[3])
-            )
-        }
+fn filters(list: &[super::ColorFilter]) -> String {
+    if list.is_empty() {
+        return "none".into();
     }
+    list.iter()
+        .map(|filter| filter.css())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn seconds(value: f64) -> String {
@@ -949,11 +945,7 @@ fn radius(values: [[Length; 2]; 4]) -> String {
 }
 
 pub(super) fn gradient(value: &LinearGradient) -> String {
-    let mut parts = vec![format!("{}deg", number(value.angle))];
-    for (position, stop) in &value.stops {
-        parts.push(format!("{} {}%", color(*stop), number(position * 100.0)));
-    }
-    format!("linear-gradient({})", parts.join(", "))
+    value.css.clone()
 }
 
 fn maximum(value: Size) -> String {
@@ -1075,6 +1067,25 @@ fn transform(ops: &[TransformOp]) -> String {
                 "matrix({})",
                 m.iter().map(|n| number(*n)).collect::<Vec<_>>().join(", ")
             ),
+            TransformOp::Translate3(x, y, z) => {
+                format!("translate3d({}, {}, {})", length(*x), length(*y), css_px(*z))
+            }
+            TransformOp::Scale3(x, y, z) => {
+                format!("scale3d({}, {}, {})", number(*x), number(*y), number(*z))
+            }
+            TransformOp::Rotate3([x, y, z], degrees) => format!(
+                "rotate3d({}, {}, {}, {}deg)",
+                number(*x),
+                number(*y),
+                number(*z),
+                number(*degrees)
+            ),
+            TransformOp::Matrix3(m) => format!(
+                "matrix3d({})",
+                m.iter().map(|n| number(*n)).collect::<Vec<_>>().join(", ")
+            ),
+            TransformOp::Perspective(depth) if depth.is_infinite() => "perspective(none)".into(),
+            TransformOp::Perspective(depth) => format!("perspective({})", css_px(*depth)),
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -1082,28 +1093,51 @@ fn transform(ops: &[TransformOp]) -> String {
 
 fn box_shadow(shadow: &BoxShadow) -> String {
     format!(
-        "{} {} {} {} {}",
+        "{} {} {} {} {}{}",
         color(shadow.color),
         length(shadow.offset[0]),
         length(shadow.offset[1]),
         css_px(shadow.blur),
-        css_px(shadow.spread)
+        css_px(shadow.spread),
+        if shadow.inset { " inset" } else { "" }
     )
 }
 
-fn timing(value: animation::Timing) -> String {
+fn animations(style: &ComputedStyle, css: impl Fn(&animation::Animation) -> String) -> String {
+    let others = style.more_animations.iter().flat_map(|list| list.iter());
+    std::iter::once(&style.animation)
+        .chain(others)
+        .map(css)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn timing(value: &animation::Timing) -> String {
     match value {
         animation::Timing::Bezier([x1, y1, x2, y2]) => format!(
             "cubic-bezier({}, {}, {}, {})",
-            number(x1),
-            number(y1),
-            number(x2),
-            number(y2)
+            number(*x1),
+            number(*y1),
+            number(*x2),
+            number(*y2)
         ),
-        animation::Timing::Steps(count, start) => format!(
+        animation::Timing::Steps(count, jump) => format!(
             "steps({}, {})",
-            number(count),
-            if start { "start" } else { "end" }
+            number(*count),
+            match jump {
+                animation::Jump::Start => "start",
+                animation::Jump::End => "end",
+                animation::Jump::None => "jump-none",
+                animation::Jump::Both => "jump-both",
+            }
+        ),
+        animation::Timing::Linear(points) => format!(
+            "linear({})",
+            points
+                .iter()
+                .map(|(at, output)| format!("{} {}%", number(*output), number(at * 100.0)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
 }

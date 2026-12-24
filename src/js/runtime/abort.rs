@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use indexmap::IndexSet;
+use crate::hash::IndexSet;
 
 use super::{
     Error, ErrorKind, Fault, JsString, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,
@@ -365,7 +365,7 @@ impl Realm {
             self.signal_mut(id).reason = Some(reason);
             return Ok(id);
         }
-        let mut sources = IndexSet::new();
+        let mut sources = IndexSet::default();
         for &signal in signals {
             let parents = &self.signal(signal).sources;
             self.charge(1 + parents.len())?;

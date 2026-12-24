@@ -163,7 +163,7 @@ pub(super) fn preflight(
     if !unsafe_names.is_empty() {
         builder = builder.header("access-control-request-headers", unsafe_names.join(","));
     }
-    let response = send(agent, builder.body(()), timeout).map_err(|_| DENIED)?;
+    let response = send(agent, builder.body(()), timeout, false).map_err(|_| DENIED)?;
     let headers = response.headers();
     if !response.status().is_success() || !allows(headers, origin, include) {
         return Err(DENIED);

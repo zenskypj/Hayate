@@ -1,6 +1,7 @@
 //! Weak targets are internal state, never page-visible properties. Collection
 //! only schedules cleanup; user callbacks run at a later host checkpoint.
-use std::collections::{HashMap, VecDeque};
+use crate::hash::HashMap;
+use std::collections::VecDeque;
 
 use super::{
     Error, ErrorKind, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value, gc::Mark,
@@ -69,6 +70,12 @@ impl State {
         }
         for id in &self.pending {
             mark.object(*id);
+        }
+    }
+
+    pub(super) fn associate(&self, mark: &mut Mark) {
+        for &id in self.registries.keys() {
+            mark.associate(id);
         }
     }
 

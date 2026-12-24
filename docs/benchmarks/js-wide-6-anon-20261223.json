@@ -1,0 +1,245 @@
+{
+  "binary_sha256": {
+    "before": "35208748289c9efe6b5b2f9e0fa5164e8960f4296e7377e8cb5f16942f83568e",
+    "after": "d4d32e2feaa547bdf7e1d6589f65dae99f42ad847b1f0f4a9d7ca108b7280b13"
+  },
+  "sleep_ms": 1,
+  "results": {
+    "pipeline": {
+      "runs_kib": {
+        "before": [
+          {
+            "VmRSS": 19432,
+            "RssAnon": 3192,
+            "RssFile": 16240,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19784,
+            "RssAnon": 3188,
+            "RssFile": 16596,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19736,
+            "RssAnon": 2960,
+            "RssFile": 16776,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19612,
+            "RssAnon": 3192,
+            "RssFile": 16420,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 20464,
+            "RssAnon": 2960,
+            "RssFile": 17504,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19336,
+            "RssAnon": 3188,
+            "RssFile": 16148,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19564,
+            "RssAnon": 2956,
+            "RssFile": 16608,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19176,
+            "RssAnon": 3188,
+            "RssFile": 15988,
+            "RssShmem": 0
+          }
+        ],
+        "after": [
+          {
+            "VmRSS": 19016,
+            "RssAnon": 3200,
+            "RssFile": 15816,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19032,
+            "RssAnon": 2960,
+            "RssFile": 16072,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18936,
+            "RssAnon": 3200,
+            "RssFile": 15736,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19212,
+            "RssAnon": 3204,
+            "RssFile": 16008,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19712,
+            "RssAnon": 3192,
+            "RssFile": 16520,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18892,
+            "RssAnon": 3204,
+            "RssFile": 15688,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18848,
+            "RssAnon": 3204,
+            "RssFile": 15644,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18916,
+            "RssAnon": 3204,
+            "RssFile": 15712,
+            "RssShmem": 0
+          }
+        ]
+      },
+      "median_kib": {
+        "before": {
+          "VmRSS": 19588.0,
+          "RssAnon": 3188.0,
+          "RssFile": 16508.0,
+          "RssShmem": 0.0
+        },
+        "after": {
+          "VmRSS": 18976.0,
+          "RssAnon": 3202.0,
+          "RssFile": 15776.0,
+          "RssShmem": 0.0
+        }
+      }
+    },
+    "pipeline-branch": {
+      "runs_kib": {
+        "before": [
+          {
+            "VmRSS": 19524,
+            "RssAnon": 3188,
+            "RssFile": 16336,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19876,
+            "RssAnon": 2956,
+            "RssFile": 16920,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19456,
+            "RssAnon": 3184,
+            "RssFile": 16272,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19376,
+            "RssAnon": 3188,
+            "RssFile": 16188,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 20132,
+            "RssAnon": 2964,
+            "RssFile": 17168,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 20472,
+            "RssAnon": 2956,
+            "RssFile": 17516,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19396,
+            "RssAnon": 3184,
+            "RssFile": 16212,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19384,
+            "RssAnon": 3192,
+            "RssFile": 16192,
+            "RssShmem": 0
+          }
+        ],
+        "after": [
+          {
+            "VmRSS": 19032,
+            "RssAnon": 3200,
+            "RssFile": 15832,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19092,
+            "RssAnon": 3200,
+            "RssFile": 15892,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18912,
+            "RssAnon": 3196,
+            "RssFile": 15716,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19160,
+            "RssAnon": 3204,
+            "RssFile": 15956,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19016,
+            "RssAnon": 3200,
+            "RssFile": 15816,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18884,
+            "RssAnon": 2968,
+            "RssFile": 15916,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 18912,
+            "RssAnon": 3200,
+            "RssFile": 15712,
+            "RssShmem": 0
+          },
+          {
+            "VmRSS": 19064,
+            "RssAnon": 3204,
+            "RssFile": 15860,
+            "RssShmem": 0
+          }
+        ]
+      },
+      "median_kib": {
+        "before": {
+          "VmRSS": 19490.0,
+          "RssAnon": 3184.0,
+          "RssFile": 16304.0,
+          "RssShmem": 0.0
+        },
+        "after": {
+          "VmRSS": 19024.0,
+          "RssAnon": 3200.0,
+          "RssFile": 15846.0,
+          "RssShmem": 0.0
+        }
+      }
+    }
+  }
+}

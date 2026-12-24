@@ -17,13 +17,122 @@ fn positive_argument(arguments: &[String], index: usize, default: usize) -> usiz
 
 fn workload(scenario: &str, size: usize, calls: usize) -> (String, f64) {
     match scenario {
-        "declarations" => {
+        "scan" | "dot" | "filter" => {
+            let mut source = format!(
+                "var data=[], weights=[]; for(var j=0;j<{size};j++) {{data.push((j*31+7)%257);weights.push((j*17+3)%61);}}"
+            );
+            let expr = match scenario {
+                "scan" => "sum += a[i]",
+                "dot" => "sum += a[i] * b[i]",
+                _ => "sum = sum * 0.875 + a[i]",
+            };
+            source.push_str(&format!(
+                "function process(a,b,n) {{var sum=0;for(var i=0;i<n;i++){{{expr};}}return sum;}} function runBenchmark() {{var total=0;for(var k=0;k<{calls};k++) total+=process(data,weights,{size});return total;}}"
+            ));
+            let one = (0..size).fold(0.0, |sum, i| {
+                let x = ((i * 31 + 7) % 257) as f64;
+                match scenario {
+                    "scan" => sum + x,
+                    "dot" => sum + x * ((i * 17 + 3) % 61) as f64,
+                    _ => sum * 0.875 + x,
+                }
+            });
+            (source, (0..calls).fold(0., |total, _| total + one))
+        }
+        "own-keys" => {
+            let source = format!(
+                "var record={{}};for(var j=0;j<{size};j++)record['field'+j]=j;
+                 function runBenchmark(){{var n=0;for(var i=0;i<{calls};i++){{
+                   for(var k in record)if(Object.hasOwn(record,k))n++;
+                 }}return n;}}"
+            );
+            (source, size as f64 * calls as f64)
+        }
+        "burst" => {
+            let source = format!(
+                "function update(x,n){{for(var i=0;i<n;i++)x=3.875*x*(1-x)+0.0001;return x;}}
+                 function runBenchmark(){{var x=0.375;for(var j=0;j<{calls};j++)x=update(x,{size});return x;}}"
+            );
+            (
+                source,
+                (0..size * calls).fold(0.375, |x, _| 3.875 * x * (1. - x) + 0.0001),
+            )
+        }
+        "pairs" => {
+            let source = format!(
+                "function make(n){{var a=[];for(var i=0;i<n;i++)a.push([i,i+1]);return a;}}
+                 var pairs=make({size});
+                 function runBenchmark(){{var sum=0;for(var j=0;j<{calls};j++)for(var i=0;i<{size};i++)sum+=pairs[i][1];return sum;}}"
+            );
+            (
+                source,
+                size as f64 * (size as f64 + 1.) * 0.5 * calls as f64,
+            )
+        }
+        "pipeline" | "pipeline-branch" => {
+            // Chain first-order filters, each reading the previous stage's new value.
+            let mut source = String::from("function runBenchmark(){var x0=0.375;");
+            for j in 1..=size {
+                source.push_str(&format!("var x{j}=0;"));
+            }
+            source.push_str(&format!("for(var i=0;i<{calls};i++){{"));
+            let conditional = scenario == "pipeline-branch";
+            source.push_str(if conditional {
+                "if(x0<0.5)x0=x0*1.9375;else x0=(1-x0)*1.9375;"
+            } else {
+                "x0=3.875*x0*(1-x0)+0.0001;"
+            });
+            for j in 1..=size {
+                source.push_str(&format!("x{j}=x{j}*0.75+x{}*0.25;", j - 1));
+            }
+            source.push_str(&format!("}}return x{size};}}"));
+            let mut x = vec![0.; size + 1];
+            x[0] = 0.375;
+            for _ in 0..calls {
+                x[0] = if conditional {
+                    if x[0] < 0.5 {
+                        x[0] * 1.9375
+                    } else {
+                        (1. - x[0]) * 1.9375
+                    }
+                } else {
+                    3.875 * x[0] * (1. - x[0]) + 0.0001
+                };
+                for j in 1..=size {
+                    x[j] = x[j] * 0.75 + x[j - 1] * 0.25;
+                }
+            }
+            (source, x[size])
+        }
+        "nonlinear" => (
+            format!(
+                "function runBenchmark() {{var x=0.375;for(var i=0;i<{calls};i++) x=3.875*x*(1-x)+0.0001;return x;}}"
+            ),
+            (0..calls).fold(0.375, |x, _| 3.875 * x * (1.0 - x) + 0.0001),
+        ),
+        "branch" => (
+            format!(
+                "function runBenchmark() {{var x=0.375;for(var i=0;i<{calls};i++) {{if(x<0.5) x=x*1.9375; else x=(1-x)*1.9375;}}return x;}}"
+            ),
+            (0..calls).fold(0.375, |x, _| {
+                if x < 0.5 {
+                    x * 1.9375
+                } else {
+                    (1.0 - x) * 1.9375
+                }
+            }),
+        ),
+        "declarations" | "dispatch-all" => {
             let mut source = String::from("function dispatch(value) {\n");
             for branch in 0..size {
                 source.push_str(&format!("if (value === {branch}) return {};\n", branch + 1));
             }
             source.push_str("return -1;\n}\n");
-            let hot = size.min(8);
+            let hot = if scenario == "dispatch-all" {
+                size
+            } else {
+                size.min(8)
+            };
             source.push_str(&format!(
                 "function runBenchmark() {{ var sum = 0; for (var i = 0; i < {calls}; i++) sum += dispatch(i % {hot}); return sum; }}"
             ));
@@ -44,6 +153,18 @@ fn workload(scenario: &str, size: usize, calls: usize) -> (String, f64) {
                 "function runBenchmark() {{ var total = 0; for (var i = 0; i < {calls}; i++) {{ total += i; total -= i; total += 1; }} return total; }}"
             ),
             calls as f64,
+        ),
+        "let-assignments" => (
+            format!(
+                "function runBenchmark() {{ let total = 0; for (let i = 0; i < {calls}; i++) {{ total += i; total -= i; total += 1; }} return total; }}"
+            ),
+            calls as f64,
+        ),
+        "recurrence" => (
+            format!(
+                "function runBenchmark() {{ var x = 1; for (var i = 0; i < {calls}; i++) x = (x * 17 + i) % 65521; return x; }}"
+            ),
+            (0..calls).fold(1.0, |x, i| (x * 17.0 + i as f64) % 65521.0),
         ),
         "bound" => {
             let source = format!(
@@ -69,7 +190,9 @@ fn workload(scenario: &str, size: usize, calls: usize) -> (String, f64) {
                 (size - 1) as f64 * calls as f64,
             )
         }
-        _ => panic!("scenario must be declarations, calls, assignments, bound, splice, or reverse"),
+        _ => panic!(
+            "scenario must be own-keys, burst, pairs, pipeline, pipeline-branch, scan, dot, filter, nonlinear, branch, dispatch-all, declarations, calls, assignments, let-assignments, recurrence, bound, splice, or reverse"
+        ),
     }
 }
 
@@ -81,6 +204,13 @@ fn main() {
     let iterations = positive_argument(&arguments, 4, 3);
     let samples = positive_argument(&arguments, 5, 9);
     let (source, expected) = workload(scenario, size, calls);
+    if arguments.get(6).is_some_and(|arg| arg == "--source") {
+        println!(
+            "{}",
+            serde_json::json!({"source": source, "expected": expected})
+        );
+        return;
+    }
     let mut realm = Realm::new(Limits {
         steps: 500_000_000,
         allocations: 8_000_000,

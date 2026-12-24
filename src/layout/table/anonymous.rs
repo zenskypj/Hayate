@@ -1,11 +1,13 @@
 //! CSS 2.2 §17.2.1. Generate missing table boxes in the layout copy only,
 //! after the cascade and pseudo-elements. The DOM, selectors and event
 //! targets must not expose anonymous wrappers.
-use std::{collections::HashMap, rc::Rc};
+use crate::hash::HashMap;
+use std::rc::Rc;
 
 use crate::{
     css::{ComputedStyle, Display, Float, Position, WhiteSpace},
     html::{Document, Namespace, NodeId, NodeKind},
+    layout::reuse::{GeneratedIds, Role},
 };
 
 type Styles = HashMap<NodeId, Rc<ComputedStyle>>;
@@ -91,6 +93,7 @@ pub(in crate::layout) fn repair(
     layout: &mut Option<Document>,
     styles: &mut Styles,
     owners: &mut HashMap<NodeId, NodeId>,
+    ids: &mut GeneratedIds,
 ) {
     let doc = layout.as_ref().unwrap_or(original);
     let mut parents = Vec::new();
@@ -173,7 +176,7 @@ pub(in crate::layout) fn repair(
         }
         let owner = owners.get(&parent).copied().unwrap_or(parent);
         let doc = layout.get_or_insert_with(|| original.clone());
-        wrap(doc, styles, owners, owner, parent, &children);
+        wrap(doc, styles, owners, ids, owner, parent, &children);
     }
 }
 
@@ -183,6 +186,7 @@ fn wrap(
     doc: &mut Document,
     styles: &mut Styles,
     owners: &mut HashMap<NodeId, NodeId>,
+    ids: &mut GeneratedIds,
     owner: NodeId,
     parent: NodeId,
     mut children: &[Child],
@@ -199,16 +203,19 @@ fn wrap(
             .iter()
             .take_while(|item| wrapper(style.display, item.display) == Some(display))
             .count();
-        let id = doc.create_node(NodeKind::Element {
-            namespace: Namespace::Html,
-            name: "span".into(),
-            attributes: Vec::new(),
-        });
-        let mut generated = ComputedStyle::anonymous(&style);
-        generated.display = display;
-        styles.insert(id, Rc::new(generated));
+        let id = ids.id(first.id, Role::Wrapper(display as u8));
+        doc.place_generated(
+            id,
+            None,
+            NodeKind::Element {
+                namespace: Namespace::Html,
+                name: "span".into(),
+                attributes: Vec::new(),
+            },
+        );
+        styles.insert(id, ids.wrapper_style(id, &style, display));
         owners.insert(id, owner);
-        wrap(doc, styles, owners, owner, id, &children[..count]);
+        wrap(doc, styles, owners, ids, owner, id, &children[..count]);
         result.push(id);
         children = &children[count..];
     }

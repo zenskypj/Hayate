@@ -11,6 +11,8 @@ pub(crate) const QUOTA: usize = 32 * 1024 * 1024;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Operation {
     List,
+    CacheRead,
+    CacheWrite(Option<String>,String),
     Read(Vec<u16>),
     Commit {
         name: Vec<u16>,
@@ -46,9 +48,20 @@ impl Area {
                 _ => Err(Failure::Unavailable),
             };
         }
+        // IndexedDB names are UTF-16 byte strings. An odd length key
+        // keeps Cache Storage separate while sharing quota and site clearing.
+        let (cache,operation) = match operation {
+            Operation::CacheRead => (true,Operation::Read(vec![])),
+            Operation::CacheWrite(generation,data) => (true,Operation::Commit {
+                name:vec![], generation, value:Some((1,data)),
+            }),
+            other => (false,other),
+        };
+        let key = |name:&[u16]| if cache { vec![1u8] } else { encode(name) };
         self.with_connection(|conn,origin|match operation{
+            Operation::CacheRead | Operation::CacheWrite(..) => unreachable!(),
             Operation::List=>{
-                let mut query=conn.prepare_cached("SELECT name,version FROM indexed_storage WHERE origin=?1 ORDER BY rowid")?;
+                let mut query=conn.prepare_cached("SELECT name,version FROM indexed_storage WHERE origin=?1 AND length(name)%2=0 ORDER BY rowid")?;
                 let records=query.query_map([origin], |row|Ok((row.get::<_,Vec<u8>>(0)?,row.get::<_,String>(1)?)))?;
                 let mut names=vec![];
                 for record in records{
@@ -60,7 +73,7 @@ impl Area {
             Operation::Read(name)=>{
                 let result=conn.query_row(
                     "SELECT generation,snapshot FROM indexed_storage WHERE origin=?1 AND name=?2 AND length(snapshot)<=?3",
-                    params![origin,encode(&name),QUOTA as i64],
+                    params![origin,key(&name),QUOTA as i64],
                     |row|Ok((row.get::<_,String>(0)?,row.get::<_,Vec<u8>>(1)?))
                 ).optional()?;
                 Ok(Answer::Snapshot(match result{
@@ -70,7 +83,7 @@ impl Area {
             }
             Operation::Commit{name,generation,value}=>{
                 if name.len()>super::QUOTA/2 || value.as_ref().is_some_and(|(_,s)|s.len()>QUOTA){return Err(Failure::Quota)}
-                let name=encode(&name);
+                let name=key(&name);
                 let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let old=tx.query_row("SELECT generation,length(snapshot) FROM indexed_storage WHERE origin=?1 AND name=?2",params![origin,name],|row|Ok((row.get::<_,String>(0)?,row.get::<_,usize>(1)?))).optional()?;
                 if old.as_ref().map(|(stamp,_)|stamp)!=generation.as_ref(){return Ok(Answer::Conflict)}
@@ -102,6 +115,22 @@ mod tests {
     use super::*;
     use crate::browser::storage::Store;
     use std::sync::Arc;
+    #[test]
+    fn cache_is_partitioned_and_invisible_to_database_names() {
+        let store = Arc::new(Store::default());
+        let area = |s: &str| Area::new(store.clone(), s.into(), s.into(), None);
+        let a = area("https://a.example");
+        let b = area("https://b.example");
+        let write = Operation::CacheWrite(None, "snapshot".into());
+        assert!(matches!(a.indexed(write), Ok(Answer::Committed(_))));
+        assert!(matches!(b.indexed(Operation::CacheRead), Ok(Answer::Snapshot(None))));
+        assert!(matches!(a.indexed(Operation::List), Ok(Answer::Names(names)) if names.is_empty()));
+        assert!(matches!(a.indexed(Operation::Read(vec![])), Ok(Answer::Snapshot(None))));
+        assert!(matches!(a.indexed(Operation::CacheRead), Ok(Answer::Snapshot(Some((_, s)))) if s == "snapshot"));
+        store.clear_origin("https://a.example").unwrap();
+        assert!(matches!(a.indexed(Operation::CacheRead), Ok(Answer::Snapshot(None))));
+    }
+
     #[test]
     fn atomic_commits_are_partitioned_and_site_clear_empties_both_apis() {
         let store = Arc::new(Store::default());

@@ -86,6 +86,12 @@ pub(super) fn paint(rect: Rect, radii: Radii, paint: &BoxPaint, context: &Contex
 
 pub(super) fn mask(cairo: *mut CairoContext, area: Rect, layer: &CssImagePaint, context: &Context) {
     tiles(cairo, area, layer, |dest, repeat| {
+        if let Some(gradient) = &layer.gradient {
+            if let Some(pattern) = gradient::pattern(cairo, dest, gradient) {
+                unsafe { cairo_mask(cairo, pattern.get()) };
+            }
+            return;
+        }
         with_image_pattern(layer, dest, repeat, context.1, |pattern| unsafe {
             cairo_mask(cairo, pattern)
         });

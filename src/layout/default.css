@@ -7,8 +7,21 @@ ul, dir, menu { list-style-type: disc }
 ul ul, ol ul { list-style-type: circle }
 ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
 head, title, script, style, link, meta, base, template, noscript, basefont, noframes, param, [hidden] { display: none }
+[popover]:not(:popover-open) { display: none }
+:popover-open { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; z-index: 2147483647 }
+:fullscreen { position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important }
 dialog:not([open]) { display: none !important }
+dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; padding: 1em }
+dialog, [popover] { border: solid; background: Canvas; color: CanvasText }
+[popover] { padding: 0.25em; overflow: auto }
+dialog:modal { overflow: auto; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em) }
 dialog:modal { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; z-index: 2147483647 }
+dialog:modal::backdrop, :popover-open::backdrop, :fullscreen::backdrop { display: block; position: fixed; inset: 0 }
+dialog:modal::backdrop { background: rgba(0, 0, 0, 0.1) }
+:popover-open::backdrop { pointer-events: none !important }
+:fullscreen::backdrop { background: black }
+input::file-selector-button { padding: 2px 7px; margin-inline-end: 4px; border: 1px solid ButtonBorder; border-radius: 3px; background-color: ButtonFace; color: ButtonText }
+:focus-visible { outline: auto 1px }
 details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside }
 details[open] > summary:first-of-type { list-style-type: disclosure-open }
 html { color: CanvasText }
@@ -70,42 +83,74 @@ colgroup { display: table-column-group }
 col { display: table-column }
 caption { display: table-caption; text-align: center }
 
-input, textarea, button {
+input, textarea, select, button {
     display: inline-block;
-    box-sizing: border-box;
-    max-width: 100%;
-    border: 1px solid #767676;
-    padding: 2px 4px;
-    background: white;
-    color: #222;
-    font-family: sans-serif;
-    overflow: hidden;
+    margin: 0;
+    appearance: auto;
+    font: 13.3333px Arial, sans-serif;
+    color: FieldText;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    text-indent: 0;
+    text-shadow: none;
+    text-align: start;
+    cursor: text;
 }
-textarea { width: 13em }
-input:is([type="button" i], [type="reset" i], [type="image" i], [type="file" i],
-         [type="range" i], [type="color" i]) { width: 13em }
-input[type="image" i] { width: auto; padding: 0; border: none; background: transparent }
-textarea { height: 3.5em }
+input, textarea { background: Field }
+input { border: 2px inset #767676; padding: 1px 2px; overflow: hidden }
+textarea {
+    border: 1px solid #767676;
+    padding: 2px;
+    font-family: monospace;
+    white-space: pre-wrap;
+    overflow: auto;
+    resize: both;
+}
+input::placeholder, textarea::placeholder { color: #757575 }
+button, input:is([type="button" i], [type="reset" i], [type="submit" i], [type="color" i]) {
+    border: 2px outset ButtonBorder;
+    border-radius: 3px;
+    padding: 1px 6px;
+    background: ButtonFace;
+    color: ButtonText;
+    text-align: center;
+    cursor: default;
+}
+button, select, input:is([type="button" i], [type="reset" i], [type="submit" i], [type="color" i],
+    [type="checkbox" i], [type="radio" i], [type="search" i]) { box-sizing: border-box }
+button { overflow: visible }
+input[type="color" i] { width: 50px; height: 27px; padding: 0 }
+input[type="file" i] { border: none; padding: 0; background: transparent; color: inherit; cursor: default }
+input[type="image" i] { width: auto; padding: 0; border: none; background: transparent; appearance: none; cursor: pointer }
 input[type="hidden" i] { display: none !important }
-input[type="checkbox" i] { width: 1.25em; padding: 0 2px }
-input[type="radio" i] { width: 13px; height: 13px; padding: 0; margin: 3px 3px 0 5px; border-radius: 50% }
-button, input[type="submit" i] { background: #eee; padding: 2px .6em }
-button { font-size: 13.3333px; padding: 2px 6px; overflow: visible }
-input[type="submit" i] { width: auto }
-input:disabled, textarea:disabled, button:disabled { color: #777; background: #f3f3f3 }
-select {
-    display: inline-block;
-    box-sizing: border-box;
-    width: 13em;
-    max-width: 100%;
-    border: 1px solid #767676;
-    padding: 2px 4px;
-    background: white;
-    color: #222;
-    font-family: sans-serif;
-    overflow: hidden;
+input:is([type="checkbox" i], [type="radio" i]) {
+    width: 13px; height: 13px; padding: 0; border: none; background: transparent; cursor: default;
 }
-
-select[multiple] { height: 6em }
+input[type="checkbox" i] { margin: 3px 3px 3px 4px }
+input[type="radio" i] { margin: 3px 3px 0 5px }
+input[type="range" i] {
+    width: 129px; height: 16px; margin: 2px; padding: 0; border: none; background: transparent; cursor: default;
+}
+input[type="search" i] { outline-offset: -2px }
+select {
+    border: 1px solid ButtonBorder;
+    border-radius: 2px;
+    background: Field;
+    white-space: pre;
+    overflow: hidden;
+    cursor: default;
+}
+progress, meter { display: inline-block; appearance: auto; box-sizing: border-box; height: 1em; vertical-align: -.2em }
+progress { width: 10em }
+meter { width: 5em }
+input:disabled, textarea:disabled { color: #545454; background-color: rgba(239, 239, 239, .3); cursor: default }
+button:disabled, select:disabled,
+input:is([type="button" i], [type="reset" i], [type="submit" i]):disabled {
+    color: rgba(16, 16, 16, .3); border-color: rgba(118, 118, 118, .3); cursor: default;
+}
+input:is([type="checkbox" i], [type="radio" i], [type="range" i], [type="file" i]):disabled { background: transparent }
+fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px groove #c0c0c0; min-width: min-content }
+legend { display: block; padding: 0 2px }
 
 slot { display: contents; }

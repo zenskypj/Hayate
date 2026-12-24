@@ -1256,3 +1256,62 @@ fn image_submitter_uses_local_coords_and_respects_cancellation() {
         Value::Boolean(true)
     );
 }
+
+#[test]
+fn repeated_queries_follow_id_changes_reorders_and_fragment_moves() {
+    let mut page = ScriptPage::parse(
+        &format!(
+            "<!doctype html><main><b id=x></b><b id=x></b>{}</main>",
+            "<i></i>".repeat(70)
+        ),
+        Limits::default(),
+    );
+    assert_eq!(
+        page.evaluate(
+            r#"
+        const host = document.querySelector('main');
+        const kids = host.children, tags = host.getElementsByTagName('B');
+        const snapshot = host.querySelectorAll('#x');
+        const a = snapshot[0], b = snapshot[1];
+        function first(node) {
+            return document.getElementById('x') === node && document.getElementById('x') === node &&
+                host.querySelector('#x') === node && host.querySelector('#x') === node;
+        }
+        const initial = first(a) && kids.length === 72 && tags[0] === a;
+        host.insertBefore(b,a);
+        const moved = tags[0] === b && kids[0] === b && first(b);
+        b.id = 'y';
+        const renamed = first(a);
+        a.removeAttribute('id');
+        const removed = first(null);
+        const f = document.createDocumentFragment();
+        f.appendChild(a);
+        a.id = 'x';
+        const detached = first(null) && tags.length === 1 && kids.length === 71;
+        const last = host.lastChild;
+        const observer = new MutationObserver(()=>{});
+        observer.observe(host,{childList:true});
+        host.appendChild(f);
+        const record = observer.takeRecords()[0];
+        initial && moved && renamed && removed && detached && first(a) &&
+            tags[1] === a && kids[71] === a && snapshot[0] === a && snapshot[1] === b &&
+            record.previousSibling === last && record.nextSibling === null &&
+            record.addedNodes[0] === a && f.childNodes.length === 0
+    "#
+        )
+        .unwrap(),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn html_attribute_deduplication_keeps_first_value_across_threshold() {
+    let mut page = ScriptPage::parse(
+        "<!doctype html><p A=1 a=2 b c d e f g h A=3 i=4 I=5>",
+        Limits::default(),
+    );
+    assert_eq!(
+        page.evaluate("const p=document.querySelector('p'); p.attributes.length===9 && p.getAttribute('a')==='1' && p.getAttribute('i')==='4'").unwrap(),
+        Value::Boolean(true),
+    );
+}

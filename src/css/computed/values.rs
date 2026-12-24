@@ -99,6 +99,8 @@ pub(in crate::css) struct Units {
     pub length_percentage: bool,
     pub font: f64,
     pub root: f64,
+    /// Scale of absolute and viewport units. The others already include it.
+    pub zoom: f64,
     pub viewport: Viewport,
     pub container: Option<[f64; 4]>,
 }
@@ -168,13 +170,6 @@ impl ObjectFit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct LinearGradient {
-    /// Degrees, matching CSS: 0 points up, 90 points right.
-    pub angle: f64,
-    pub stops: Vec<(f64, Color)>,
-}
-
 pub(in crate::css) fn specified_opacity(input: &[Component]) -> Option<String> {
     let args = non_space(input);
     let [v] = args.as_slice() else {
@@ -225,125 +220,18 @@ pub(super) fn corner_radius(values: &[&Component], units: Units) -> Option<[Leng
     }
 }
 
-pub(super) fn linear_gradient(value: &Component, current: Color) -> Option<LinearGradient> {
-    let Component::Function { name, arguments } = value else {
-        return None;
-    };
-    if !name.eq_ignore_ascii_case("linear-gradient") {
-        return None;
-    }
-    let parts = arguments
-        .split(|token| matches!(token, Component::Token(Token::Comma)))
-        .collect::<Vec<_>>();
-    if parts.len() < 2 {
-        return None;
-    }
-    let first = non_space(parts[0]);
-    let (angle, start) = match gradient_direction(&first) {
-        Some(angle) => (angle, 1),
-        None => (180.0, 0),
-    };
-    let mut stops = Vec::new();
-    for part in &parts[start..] {
-        let atoms = non_space(part);
-        let (color_value, position) = match atoms.as_slice() {
-            [value] => (color(value, current)?, None),
-            [value, position] => (color(value, current)?, gradient_offset(position)),
-            _ => return None,
-        };
-        stops.push((position, color_value));
-    }
-    if stops.len() < 2 {
-        return None;
-    }
-    let mut positions = stops
-        .iter()
-        .map(|(position, _)| *position)
-        .collect::<Vec<_>>();
-    if positions[0].is_none() {
-        positions[0] = Some(0.0);
-    }
-    let last = positions.len() - 1;
-    if positions[last].is_none() {
-        positions[last] = Some(1.0);
-    }
-    let mut index = 0;
-    while index < positions.len() {
-        if positions[index].is_some() {
-            index += 1;
-            continue;
-        }
-        let start = index - 1;
-        let mut end = index;
-        while positions[end].is_none() {
-            end += 1;
-        }
-        let origin = positions[start].unwrap_or(0.0);
-        let target = positions[end].unwrap_or(1.0);
-        let step = (target - origin) / (end - start) as f64;
-        for offset in start + 1..end {
-            positions[offset] = Some(positions[offset - 1].unwrap_or(origin) + step);
-        }
-        index = end;
-    }
-    let mut previous = 0.0;
-    let stops = positions
-        .into_iter()
-        .zip(stops)
-        .map(|(position, (_, color_value))| {
-            let position = position.unwrap_or(previous).clamp(0.0, 1.0).max(previous);
-            previous = position;
-            (position, color_value)
-        })
-        .collect();
-    Some(LinearGradient { angle, stops })
-}
-
-fn gradient_direction(values: &[&Component]) -> Option<f64> {
-    match values {
-        [value] => angle(value),
-        [Component::Token(Token::Ident(to)), side] if to.eq_ignore_ascii_case("to") => {
-            let side = ident(side)?.to_ascii_lowercase();
-            match side.as_str() {
-                "top" => Some(0.0),
-                "right" => Some(90.0),
-                "bottom" => Some(180.0),
-                "left" => Some(270.0),
-                _ => None,
-            }
-        }
-        [Component::Token(Token::Ident(to)), first, second] if to.eq_ignore_ascii_case("to") => {
-            let first = ident(first)?.to_ascii_lowercase();
-            let second = ident(second)?.to_ascii_lowercase();
-            let pair = (first.as_str(), second.as_str());
-            match pair {
-                ("top", "right") | ("right", "top") => Some(45.0),
-                ("bottom", "right") | ("right", "bottom") => Some(135.0),
-                ("bottom", "left") | ("left", "bottom") => Some(225.0),
-                ("top", "left") | ("left", "top") => Some(315.0),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-fn gradient_offset(value: &Component) -> Option<f64> {
-    match value {
-        Component::Token(Token::Percentage(number)) if number.value.is_finite() => {
-            Some((number.value / 100.0).clamp(0.0, 1.0))
-        }
-        Component::Token(Token::Number(number)) if number.value == 0.0 => Some(0.0),
-        _ => None,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TransformOp {
     Translate(Length, Length),
     Scale(f64, f64),
     Rotate(f64),
     Matrix([f64; 6]),
+    Translate3(Length, Length, f64),
+    Scale3(f64, f64, f64),
+    Rotate3([f64; 3], f64),
+    Matrix3([f64; 16]),
+    /// Infinite for `perspective(none)`.
+    Perspective(f64),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -352,6 +240,19 @@ pub struct BoxShadow {
     pub blur: f64,
     pub spread: f64,
     pub color: Color,
+    /// Drawn inside the padding box instead of around the border box.
+    #[serde(default)]
+    pub inset: bool,
+}
+
+/// A line around the border box that takes up no space.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Outline {
+    pub width: f64,
+    pub offset: f64,
+    pub color: Color,
+    /// `None` is the ring that the browser draws for `auto`.
+    pub style: Option<super::BorderStyle>,
 }
 
 pub(super) fn translate(values: &[&Component], units: Units) -> Option<[Length; 2]> {
@@ -386,7 +287,7 @@ pub(super) fn rotate(values: &[&Component]) -> Option<f64> {
     }
 }
 
-fn signed_angle(value: &Component) -> Option<f64> {
+pub(super) fn signed_angle(value: &Component) -> Option<f64> {
     match numeric(value, scalar_units())? {
         Numeric::Angle(value) => Some(canonical_number(value)),
         Numeric::Scalar(0.0) if matches!(value, Component::Token(Token::Number(_))) => Some(0.0),
@@ -430,20 +331,51 @@ pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<T
                 _ => return None,
             },
             "translate3d" if args.len() == 3 => {
-                let [x, y] = translate(&args, units)?;
-                TransformOp::Translate(x, y)
+                let (x, y) = (length(args[0], units)?, length(args[1], units)?);
+                match depth(args[2], units)? {
+                    0.0 => TransformOp::Translate(x, y),
+                    z => TransformOp::Translate3(x, y, z),
+                }
             }
-            "translatez" if args.len() == 1 && length(args[0], units)? == Length::ZERO => {
-                TransformOp::Translate(Length::ZERO, Length::ZERO)
+            "translatez" if args.len() == 1 => match depth(args[0], units)? {
+                0.0 => TransformOp::Translate(Length::ZERO, Length::ZERO),
+                z => TransformOp::Translate3(Length::ZERO, Length::ZERO, z),
+            },
+            "scalez" if args.len() == 1 => {
+                TransformOp::Scale3(1.0, 1.0, scale_factor(args[0])?)
+            }
+            "rotatex" if args.len() == 1 => {
+                TransformOp::Rotate3([1.0, 0.0, 0.0], signed_angle(args[0])?)
+            }
+            "rotatey" if args.len() == 1 => {
+                TransformOp::Rotate3([0.0, 1.0, 0.0], signed_angle(args[0])?)
+            }
+            "perspective" if args.len() == 1 => {
+                if ident(args[0]).is_some_and(|word| word.eq_ignore_ascii_case("none")) {
+                    TransformOp::Perspective(f64::INFINITY)
+                } else {
+                    TransformOp::Perspective(depth(args[0], units).filter(|v| *v >= 0.0)?)
+                }
             }
             "scalex" if args.len() == 1 => TransformOp::Scale(scale_factor(args[0])?, 1.0),
             "scaley" if args.len() == 1 => TransformOp::Scale(1.0, scale_factor(args[0])?),
             "scale3d" if args.len() == 3 => {
-                let [x, y] = scale(&args)?;
-                TransformOp::Scale(x, y)
+                let [x, y, z] = [args[0], args[1], args[2]].map(scale_factor);
+                match z? {
+                    1.0 => TransformOp::Scale(x?, y?),
+                    z => TransformOp::Scale3(x?, y?, z),
+                }
             }
             "rotate" | "rotatez" if args.len() == 1 => TransformOp::Rotate(signed_angle(args[0])?),
-            "rotate3d" if args.len() == 4 => TransformOp::Rotate(rotate(&args)?),
+            "rotate3d" if args.len() == 4 => {
+                let axis = [number(args[0])?, number(args[1])?, number(args[2])?];
+                let degrees = signed_angle(args[3])?;
+                if axis[0] == 0.0 && axis[1] == 0.0 && axis[2] != 0.0 {
+                    TransformOp::Rotate(degrees * axis[2].signum())
+                } else {
+                    TransformOp::Rotate3(axis, degrees)
+                }
+            }
             "skew" | "skewx" | "skewy" => {
                 let tangent = |arg| Some(signed_angle(arg)?.to_radians().tan());
                 let (x, y) = match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
@@ -482,7 +414,8 @@ pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<T
                     1.0,
                 ] = values.as_slice()
                 else {
-                    return None;
+                    ops.push(TransformOp::Matrix3(values.try_into().ok()?));
+                    continue;
                 };
                 TransformOp::Matrix([*a, *b, *c, *d, *e, *f])
             }
@@ -491,6 +424,13 @@ pub(super) fn transform_ops(values: &[&Component], units: Units) -> Option<Vec<T
         ops.push(op);
     }
     (!ops.is_empty()).then_some(ops)
+}
+
+/// A length along the z axis, which has no percentage basis.
+fn depth(value: &Component, units: Units) -> Option<f64> {
+    length(value, units)
+        .filter(|at| at.percent == 0.0 && !matches!(value, Component::Token(Token::Percentage(_))))
+        .map(|at| at.pixels)
 }
 
 fn scale_factor(value: &Component) -> Option<f64> {
@@ -552,8 +492,11 @@ pub(super) fn transform_origin(values: &[&Component], units: Units) -> Option<[L
 pub(super) fn box_shadow(values: &[&Component], current: Color, units: Units) -> Option<BoxShadow> {
     let mut lengths = Vec::new();
     let mut shadow_color = None;
+    let mut inset = false;
     for value in values {
-        if let Some(color_value) = color(value, current) {
+        if !inset && ident(value).is_some_and(|word| word.eq_ignore_ascii_case("inset")) {
+            inset = true;
+        } else if let Some(color_value) = color(value, current) {
             shadow_color = Some(color_value);
         } else if let Some(length) = length(value, units) {
             lengths.push(length);
@@ -572,5 +515,6 @@ pub(super) fn box_shadow(values: &[&Component], current: Color, units: Units) ->
         blur: lengths.get(2).map_or(0.0, |length| length.pixels).max(0.0),
         spread: lengths.get(3).map_or(0.0, |length| length.pixels),
         color: shadow_color.unwrap_or(current),
+        inset,
     })
 }

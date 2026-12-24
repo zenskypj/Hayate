@@ -160,6 +160,7 @@ impl Frames {
                 );
                 fragments.push(Fragment {
                     node: Some(slot.node),
+                    generated: None,
                     pointer_events: true,
                     cursor: crate::css::Cursor::Auto,
                     rect: Rect {
@@ -169,7 +170,7 @@ impl Frames {
                         height: displayed_height,
                     },
                     kind: FragmentKind::Box(paint),
-                    children,
+                    children: children.into(),
                 });
                 bottom = bottom.max(displayed_height);
                 x += width;

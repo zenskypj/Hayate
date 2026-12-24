@@ -81,7 +81,7 @@ python3 tools/check_speedometer.py "$run_dir/speedometer" "$run_dir/speed-result
 
 `--measure 1` を加えると、最初に標準20スイートを同一ページで1周させ、ページが算出した値を `measurement.json` に記録します。周回数は変更できます。タイムアウトは一括実行が既定で600秒、個別実行が30秒です。所要時間にはプロセスの起動と終了も含みます。個別の値を合成してスコアを推定する処理はありません。一括実行が失敗した場合も個別実行を続けます。
 
-通常のコールバック上限は2秒です。重い操作で時間切れになる場合は検証用に `--callback-timeout 6` などを指定できます。指定範囲は1〜10秒です。上限は対象ページの読み込み後に適用し、各結果とともに保存します。通常のブラウザー設定は変わりません。Test262 の専用ホストでは全 Unicode 文字列を構築できるよう、通常のソース上限を使用している場合の生成文字列上限を UTF-16 で 4 Mi コード単位にしています。
+診断ツールの既定値は2秒です。通常のブラウザーと同じトップレベルのコールバック上限を使う場合は `--callback-timeout 6` を指定します。指定範囲は1〜10秒です。上限は対象ページの読み込み後に適用し、各結果とともに保存します。通常のブラウザー設定は変わりません。Test262 の専用ホストでは全 Unicode 文字列を構築できるよう、通常のソース上限を使用している場合の生成文字列上限を UTF-16 で 4 Mi コード単位にしています。
 
 ```sh
 python3 tools/check_speedometer.py "$run_dir/speedometer" "$run_dir/speed-measured" \
@@ -96,7 +96,7 @@ python3 tools/analyze_speedometer.py "$run_dir/speed-measured" --previous "$prev
 
 ## リリースノートへの反映
 
-前回比は `--previous-test262`、`--previous-wpt`、`--previous-speedometer` で指定できます。WPT は各 `.summary.json` と同名の `.jsonl` から URL ごとの一致を確認し、追加分を別集計します。Speedometer は同じ上限・周回設定・ビューポートで両回とも完走したスイートの所要時間を比較します。`--normal-speedometer` には同一の実行ファイルとスイート・周回設定で2秒上限を使った測定ディレクトリを指定します。
+前回比は `--previous-test262`、`--previous-wpt`、`--previous-speedometer` で指定できます。WPT は各 `.summary.json` と同名の `.jsonl` から URL ごとの一致を確認し、追加分を別集計します。Speedometer は同じ上限・周回設定・ビューポートで両回とも完走したスイートの所要時間を比較します。`--normal-speedometer` には同一の実行ファイルとスイート・周回設定で診断用の2秒上限を使った測定ディレクトリを指定します。
 
 測定が完了したら、対象バージョンの変更内容を従来どおり `docs/releases/v<バージョン>.md` に記載し、同じディレクトリに測定結果を生成します。測定日と環境は実行時のものを入力します。WPT の絞り込み条件は生成した表と併せて確認してください。
 

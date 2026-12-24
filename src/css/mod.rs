@@ -13,20 +13,23 @@ mod cascade;
 pub(crate) mod cssom;
 pub(crate) mod font_descriptors;
 mod hints;
+mod invalidation;
 mod layers;
 mod media;
+mod name;
 pub(crate) mod nesting;
 mod quirks;
 pub use layers::LayerName;
 pub(crate) use layers::{layer_block, layer_statement};
 pub(crate) use media::{ContainerQueries, MediaQueries, device_pixel_ratio, image_source_size};
+pub use name::Name;
 mod selectors;
 mod supports;
 pub(crate) use supports::{supports_property, supports_text};
 
 pub(crate) use cascade::{CANDIDATES, MATCH_NANOS, ORDERED_CALLS, ORDERED_NANOS, SELECTORS};
 pub use cascade::{Cascade, Viewport};
-pub(crate) use cascade::{LayoutCascade, ShadowStyles};
+pub(crate) use cascade::{LayoutCascade, PseudoStyles, StyleRecord, ShadowStyles};
 pub(crate) use selectors::PseudoElement;
 pub use selectors::{Selector, Specificity, parse_selector_list};
 
@@ -90,11 +93,12 @@ pub use computed::{
     Overflow, OverflowWrap, Position, Size, TextAlign, TextOverflow, Track, TrackBreadth,
     TransformOp, UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
 };
-pub(crate) use computed::{Cursor, Decoration, LineStyle, PaintAnimation, TransitionState};
+pub(crate) use computed::{Cursor, MotionEvent, Outline, Decoration, LineStyle, PaintAnimation, TransitionState};
 
 pub(crate) use computed::{
-    BackgroundBox, CaptionSide, ClipPath, ColorFilter, MAX_TRACKS, PaintImage, PaintSize, Repeat,
-    STYLE_NAMES, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing, canvas_text_font,
+    BackgroundBox, CaptionSide, ClipShape, ColorFilter, GradientShape, InkShadow, MAX_TRACKS,
+    PaintImage, PaintSize, PaintStop, RadialSize, Repeat, mix_colors,
+    STYLE_NAMES, SVG_ATTRIBUTES, VerticalAlign, canvas_font_needs_source, canvas_letter_spacing, canvas_text_font,
     css_px, svg_intrinsic_length,
 };
 pub(crate) use media::set_prefers_dark;

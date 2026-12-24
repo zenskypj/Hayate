@@ -1,6 +1,6 @@
+use crate::hash::HashMap;
 use std::{
     cell::RefCell,
-    collections::HashMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -146,15 +146,6 @@ impl PaintResources {
         }
         slot.take();
         changed
-    }
-
-    pub(super) fn next_frame(&self, painted: Instant) -> Option<Instant> {
-        self.cache
-            .borrow()
-            .values()
-            .flatten()
-            .filter_map(|image| image.next_frame_after(painted))
-            .min()
     }
 
     pub(super) fn resolve(&self, document: &Document, url: &Url, layout: &mut LayoutPage) {

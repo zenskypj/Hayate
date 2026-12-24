@@ -636,3 +636,100 @@ fn named_reads_recheck_positions_accessors_and_proxies() {
     "#,
     );
 }
+
+#[test]
+fn numeric_dispatch_and_hot_loops_keep_js_number_semantics() {
+    assert_true(
+        r#"
+        function dispatch(x) { if (x === 0) return 10; if (x === 1) return 20; return 30; }
+        function divide(x) { for (var i=0;i<1000;i++) x=x/2; return x; }
+        function mod(x,y) { for (var i=0;i<500;i++) x=x%y; return x; }
+        function sum(x) { for(var i=0;i<5000;i++) x+=i; return x; }
+        dispatch(-0)===10 && dispatch(1)===20 && dispatch("1")===30 && dispatch(NaN)===30 &&
+        Object.is(divide(-0),-0) && Number.isNaN(divide(NaN)) &&
+        Object.is(mod(-4,2),-0) && Number.isNaN(mod(10,0)) && mod(3.5,2)===1.5 &&
+        sum(1)===12497501
+    "#,
+    );
+}
+
+#[test]
+fn fully_bound_parameters_do_not_hide_observable_extra_arguments() {
+    assert_true(
+        r#"
+        function f(a,b,c) {return this.x+a*100+b*10+c;}
+        Object.defineProperty(f,'length',{value:0});
+        const g=f.bind({x:5},1).bind(null,2,3,4).bind(null,5).bind(null,6);
+        function rest(a,...tail){return tail.join();}
+        function all(a){return arguments.length;}
+        const apply=new Proxy(f,{apply(t,r,args){return args.length;}});
+        g(7)===128 && rest.bind(null,1,2).bind(null,3)(4)==='2,3,4' &&
+        all.bind(null,1,2).bind(null,3)(4)===4 &&
+        apply.bind(null,1,2,3).bind(null,4)(5)===5
+    "#,
+    );
+}
+
+#[test]
+fn scans_resume_at_the_first_non_numeric_element_without_replaying_getters() {
+    assert_true(
+        r#"
+        function scan(a,n){var x=0; for(var i=0;i<n;i++) x+=a[i]; return x;}
+        function dot(a,b){var x=0; for(var i=0;i<a.length;i++) x+=a[i]*b[i]; return x;}
+        function smooth(a,k){var x=0; for(var i=0;i<a.length;i++) x=x*k+a[i]; return x;}
+        var hits=0, a=[1,2,3,4,5];
+        if (scan(a,3.25)!==10 || dot(a,a)!==55 || smooth(a,0.5)!==8.0625) throw 'numbers';
+        if (scan([1,2,3,'x',4],5)!=='6x4') throw 'string';
+        var obj={valueOf(){hits++; a[4]=9; return 2;}};
+        a[3]=obj;
+        if(scan(a,5)!==17 || hits!==1) throw 'coercion';
+        Object.defineProperty(a,1,{get(){hits++;return 8;}});
+        if(scan(a,3)!==12 || hits!==2) throw 'accessor';
+        var b=[2,3]; Object.setPrototypeOf(b,{2:7});
+        var p=new Proxy([2,3,4],{get(t,k){hits++;return t[k];}});
+        dot([1,2,3],b)===29 && scan(p,3)===9 && hits===5
+    "#,
+    );
+}
+
+#[test]
+fn numeric_tables_respect_fractional_keys_and_replaced_functions() {
+    assert_true(
+        r#"
+        function f(x) {
+            if(x===1)return 10; if(x===2)return 20;
+            if(x===3)return 30; if(x===4)return 40; return -1;
+        }
+        function use(){var s=0;for(var i=0;i<1000;i++)s+=f(i%5);return s;}
+        if(use()!==19800 || f('1')!==-1 || f(1.25)!==-1 || f(NaN)!==-1) throw 'table';
+        var hits=0;
+        f=function(x){hits++;return x;};
+        use()===2000 && hits===1000
+    "#,
+    );
+}
+
+#[test]
+fn conditional_loops_and_scans_keep_progress_across_watchdog_polls() {
+    let mut realm = Realm::new(Limits {
+        wall_clock: Some(std::time::Duration::from_secs(10)),
+        steps: 10_000_000,
+        ..Limits::default()
+    });
+    let result = realm
+        .evaluate(
+            r#"
+        function f(n) {
+            var x=0;
+            for(var i=0;i<n;i++) { if(x<100) x+=2; else x-=1; }
+            return x;
+        }
+        function sum(a) { var x=0; for(var i=0;i<a.length;i++) x+=a[i]; return x; }
+        var data=[];
+        for(var k=0;k<2048;k++) data.push(k);
+        f(100001)===100 && sum(data)===2096128
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Boolean(true));
+}

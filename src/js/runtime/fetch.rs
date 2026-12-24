@@ -6,7 +6,7 @@ pub(super) use body::BodyRead;
 
 use std::{collections::VecDeque, sync::mpsc::TryRecvError};
 
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 use ureq::http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod};
 use url::Url;
 
@@ -15,7 +15,8 @@ use super::{
     properties::Attributes,
 };
 use crate::browser::fetch::{
-    Credentials, FetchBudgetGuard, FetchContext, FetchRequest, FetchResponse, FetchTask, Redirect,
+    Credentials, FetchBudgetGuard, FetchContext, FetchEvent, FetchRequest, FetchResponse,
+    FetchTask, Redirect,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +88,7 @@ pub(super) struct BodyBytes {
 #[derive(Default)]
 pub(super) struct RetainedBodies {
     stream_budget: Option<std::sync::Arc<crate::browser::fetch::FetchBudget>>,
-    pub objects: std::collections::HashMap<ObjectId, BodyLease>,
+    pub objects: crate::hash::HashMap<ObjectId, BodyLease>,
     strings: Vec<(std::sync::Weak<[u16]>, BodyLease)>,
 }
 
@@ -120,12 +121,15 @@ struct Queued {
     promise: ObjectId,
     url: Url,
     request: FetchRequest,
+    opaque: bool,
     signal: Option<ObjectId>,
     bytes: usize,
 }
 
 struct Pending {
-    task: FetchTask,
+    _task: FetchTask,
+    events: std::sync::mpsc::Receiver<FetchEvent>,
+    stream: Option<ObjectId>,
     signal: Option<ObjectId>,
 }
 
@@ -147,6 +151,9 @@ impl Host {
         }
         for (&promise, pending) in &self.pending {
             mark.object(promise);
+            if let Some(stream) = pending.stream {
+                mark.object(stream);
+            }
             if let Some(signal) = pending.signal {
                 mark.object(signal);
             }
@@ -377,7 +384,7 @@ impl Realm {
     pub(super) fn install_fetch(&mut self, transport: FetchContext) {
         self.fetch = Some(Host {
             transport,
-            pending: IndexMap::new(),
+            pending: IndexMap::default(),
             queued: VecDeque::new(),
             queued_bytes: 0,
             requests_left: 256,
@@ -449,38 +456,83 @@ impl Realm {
         };
         let promises = host.pending.keys().copied().collect::<Vec<_>>();
         for promise in promises {
-            let host = self.fetch.as_mut().unwrap();
-            let Some(pending) = host.pending.get(&promise) else {
-                continue;
-            };
-            let signal = pending.signal;
-            let result = match pending.task.receiver.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Empty) => continue,
-                Err(TryRecvError::Disconnected) => Err("Fetch worker stopped"),
-            };
-            host.pending.shift_remove(&promise);
-            self.reset_budget();
-            let result = result
-                .map_err(|message| Fault::from(type_error(message)))
-                .and_then(|response| self.fetch_response(response, signal));
-            if let Err(fault) = self.settle_host_promise(promise, result) {
-                errors.push(self.public_error(fault));
+            // Drain at most one channel capacity per request and turn.
+            // Recheck after every checkpoint since JS can abort or cancel.
+            for _ in 0..8 {
+                let host = self.fetch.as_mut().unwrap();
+                let Some(pending) = host.pending.get(&promise) else {
+                    break;
+                };
+                let signal = pending.signal;
+                let stream = pending.stream;
+                let event = match pending.events.try_recv() {
+                    Ok(event) => event,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        FetchEvent::Complete(Err("Fetch worker stopped"))
+                    }
+                };
+                self.reset_budget();
+                let result = match event {
+                    FetchEvent::Headers(response) => {
+                        let result = self.network_stream(signal).and_then(|id| {
+                            self.fetch.as_mut().unwrap().pending[&promise].stream = Some(id);
+                            self.network_response(response, signal, Some(id))
+                        });
+                        if result.is_err() {
+                            self.fetch.as_mut().unwrap().pending.shift_remove(&promise);
+                        }
+                        self.settle_host_promise(promise, result)
+                    }
+                    FetchEvent::Chunk(bytes, lease) => {
+                        self.network_chunk(stream.unwrap(), bytes, std::sync::Arc::new(lease))
+                    }
+                    FetchEvent::Complete(result) => {
+                        self.fetch.as_mut().unwrap().pending.shift_remove(&promise);
+                        let result = result.map_err(|message| Fault::from(type_error(message)));
+                        if let Some(id) = stream {
+                            match result {
+                                Ok(_) => self.close_stream(id),
+                                Err(fault) => self
+                                    .rejection_reason(fault)
+                                    .and_then(|r| self.error_stream(id, r)),
+                            }
+                        } else {
+                            let result =
+                                result.and_then(|response| self.fetch_response(response, signal));
+                            self.settle_host_promise(promise, result)
+                        }
+                    }
+                };
+                if let Err(fault) = result {
+                    self.fetch.as_mut().unwrap().pending.shift_remove(&promise);
+                    if let Some(id) = stream
+                        && let Ok(reason) = self.rejection_reason(fault.clone())
+                    {
+                        let _ = self.error_stream(id, reason);
+                    }
+                    errors.push(self.public_error(fault));
+                }
+                errors.extend(self.microtask_checkpoint());
+                changed = true;
             }
-            errors.extend(self.microtask_checkpoint());
-            changed = true;
         }
         while let Some(host) = self.fetch.as_mut()
             && host.pending.len() < ACTIVE_REQUESTS
             && let Some(entry) = host.queued.pop_front()
         {
             host.queued_bytes -= entry.bytes;
-            match host.transport.start(entry.url, entry.request) {
-                Ok(task) => {
+            match host
+                .transport
+                .stream(entry.url, entry.request, entry.opaque)
+            {
+                Ok((task, events)) => {
                     host.pending.insert(
                         entry.promise,
                         Pending {
-                            task,
+                            _task: task,
+                            events,
+                            stream: None,
                             signal: entry.signal,
                         },
                     );
@@ -504,12 +556,19 @@ impl Realm {
         )
     }
 
+    pub(super) fn cancel_network_stream(&mut self, stream: ObjectId) {
+        if let Some(host) = &mut self.fetch {
+            host.pending
+                .retain(|_, pending| pending.stream != Some(stream));
+        }
+    }
+
     pub(super) fn abort_fetches(&mut self, signal: ObjectId, reason: &Value) {
         let Some(host) = &mut self.fetch else { return };
         let mut aborted = Vec::new();
         host.pending.retain(|promise, pending| {
             if pending.signal == Some(signal) {
-                aborted.push(*promise);
+                aborted.push((*promise, pending.stream));
                 false
             } else {
                 true
@@ -518,14 +577,18 @@ impl Realm {
         host.queued.retain(|entry| {
             if entry.signal == Some(signal) {
                 host.queued_bytes -= entry.bytes;
-                aborted.push(entry.promise);
+                aborted.push((entry.promise, None));
                 false
             } else {
                 true
             }
         });
-        for promise in aborted {
-            self.settle(promise, reason.clone(), true);
+        for (promise, stream) in aborted {
+            if let Some(stream) = stream {
+                let _ = self.error_stream(stream, reason.clone());
+            } else {
+                self.settle(promise, reason.clone(), true);
+            }
         }
     }
 
@@ -755,12 +818,13 @@ impl Realm {
         let signal = option(self, "signal")?;
         let signal = self.signal_id(signal)?;
         let mode = option(self, "mode")?;
-        let same_origin_only = if matches!(mode, Value::Undefined) {
-            false
+        let (same_origin_only, opaque) = if matches!(mode, Value::Undefined) {
+            (false, false)
         } else {
             match self.as_string(mode)?.to_string_lossy().as_str() {
-                "same-origin" => true,
-                "cors" => false,
+                "same-origin" => (true, false),
+                "cors" => (false, false),
+                "no-cors" => (false, true),
                 _ => return Err(type_error("Invalid or unsupported fetch mode").into()),
             }
         };
@@ -828,6 +892,22 @@ impl Realm {
             }
             Some(bytes)
         };
+        if opaque {
+            if !matches!(
+                method,
+                HttpMethod::GET | HttpMethod::HEAD | HttpMethod::POST
+            ) || !matches!(redirect, Redirect::Follow)
+            {
+                return Err(type_error("Invalid no-cors request").into());
+            }
+            let mut safe = HeaderMap::new();
+            for (name, value) in &headers {
+                if allowed_no_cors(&safe, name, value, true) {
+                    safe.append(name, value.clone());
+                }
+            }
+            headers = safe;
+        }
         if address
             .get(..5)
             .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
@@ -855,6 +935,10 @@ impl Realm {
                 .map_err(|_| type_error("Invalid data URL payload"))?;
             if bytes.len() > crate::browser::fetch::FETCH_BODY_LIMIT {
                 return Err(type_error("Fetch body limit exceeded").into());
+            }
+            if opaque {
+                let response = self.fetch_response(FetchResponse::opaque(), signal);
+                return self.settle_host_promise(promise, response);
             }
             let budget = host
                 .transport
@@ -887,6 +971,9 @@ impl Realm {
             (url.host_str() == Some(host.as_str())).then_some(url)
         });
         if let Some(extension) = local {
+            if opaque {
+                return Err(type_error("Unsupported no-cors scheme").into());
+            }
             if let Some(reason) = self.abort_reason(signal) {
                 return Err(Fault::Throw(reason));
             }
@@ -948,8 +1035,19 @@ impl Realm {
         }
         host.requests_left -= 1;
         if host.pending.len() < ACTIVE_REQUESTS && host.queued.is_empty() {
-            let task = host.transport.start(url, request).map_err(type_error)?;
-            host.pending.insert(promise, Pending { task, signal });
+            let (task, events) = host
+                .transport
+                .stream(url, request, opaque)
+                .map_err(type_error)?;
+            host.pending.insert(
+                promise,
+                Pending {
+                    _task: task,
+                    events,
+                    stream: None,
+                    signal,
+                },
+            );
         } else {
             let bytes = url.as_str().len()
                 + request.body.as_ref().map_or(0, Vec::len)
@@ -966,6 +1064,7 @@ impl Realm {
                 promise,
                 url,
                 request,
+                opaque,
                 signal,
                 bytes,
             });
@@ -1050,6 +1149,20 @@ impl Realm {
         if address.contains(|ch: char| ch.is_control()) {
             return Err(type_error("Invalid Request URL").into());
         }
+        let address = if let Some(base) = self.worker_base_url() {
+            let url = if let Some(dom) = &self.dom {
+                dom.resolve_document_url(&address)
+            } else {
+                base.join(&address)
+            }
+            .map_err(|_| type_error("Invalid Request URL"))?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(type_error("Request URL contains credentials").into());
+            }
+            url.to_string()
+        } else {
+            address
+        };
         let option = |realm: &mut Realm, name: &str| realm.request_option(&init, inherited, name);
         let body = option(self, "body")?;
         let method = option(self, "method")?;
@@ -1496,7 +1609,7 @@ impl Realm {
     /// budget when the original Response or root object becomes unreachable.
     pub(super) fn retain_fetch_value(&mut self, value: &Value, budget: BodyLease) {
         let mut pending = vec![value.clone()];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         while let Some(value) = pending.pop() {
             match value {
                 Value::String(text) => {
@@ -1513,7 +1626,8 @@ impl Realm {
                     // JSON has data properties only. Inspect slots without
                     // invoking getters or following unrelated prototypes.
                     if matches!(object.kind, ObjectKind::Ordinary | ObjectKind::Array(_)) {
-                        for (key, value) in object.properties.iter() {
+                        pending.extend_from_slice(object.properties.dense_values());
+                        for (key, value) in object.properties.stored_entries() {
                             if let Some(key) = key.as_string() {
                                 self.fetch_bodies
                                     .strings
@@ -1558,7 +1672,7 @@ impl Realm {
         Ok(body)
     }
 
-    pub(super) fn wasm_response_bytes(&mut self, receiver: Value) -> RuntimeResult<Vec<u8>> {
+    pub(super) fn wasm_response_buffer(&mut self, receiver: Value) -> RuntimeResult<Value> {
         let invalid =
             || type_error("WebAssembly streaming requires a successful application/wasm Response");
         let Value::Object(id) = receiver else {
@@ -1585,7 +1699,7 @@ impl Realm {
         {
             return Err(invalid().into());
         }
-        self.consume_response_body(receiver).map(|body| body.bytes)
+        self.fetch_native(Method::ArrayBuffer, receiver, vec![])
     }
 }
 

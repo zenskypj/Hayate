@@ -1,4 +1,4 @@
-use indexmap::IndexSet;
+use crate::hash::IndexSet;
 
 use super::{
     Error, ErrorKind, Fault, Native, ObjectId, ObjectKind, Realm, RuntimeResult, Value,

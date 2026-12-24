@@ -106,6 +106,7 @@ impl BoxPaint {
             _ => Pattern::Solid,
         };
         let (outer, inner) = match style {
+            _ if self.native_border => (color, color),
             BorderStyle::Groove | BorderStyle::Ridge | BorderStyle::Inset | BorderStyle::Outset => {
                 let dark = matches!(side, 0 | 3)
                     == matches!(style, BorderStyle::Inset | BorderStyle::Groove);

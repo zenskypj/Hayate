@@ -1,4 +1,5 @@
-use std::{collections::HashSet, sync::Arc};
+use crate::hash::HashSet;
+use std::sync::Arc;
 
 use encoding_rs::Encoding;
 use url::Url;
@@ -28,7 +29,7 @@ impl Load<'_> {
         secure: bool,
     ) -> Option<StylesheetResource> {
         let mut imports = Imports {
-            active: HashSet::new(),
+            active: HashSet::default(),
             secure,
         };
         let sheet = self.fetch_stylesheet(address, encoding, &mut imports)?;
@@ -46,7 +47,7 @@ impl Load<'_> {
         secure: bool,
     ) -> Option<StylesheetResource> {
         let mut imports = Imports {
-            active: HashSet::new(),
+            active: HashSet::default(),
             secure,
         };
         let sheet = self.expand_stylesheet(text, base, encoding, &mut imports)?;
@@ -216,8 +217,9 @@ impl Load<'_> {
     /// Fetch distinct linked sheets concurrently. The caller installs them in DOM order.
     pub(super) fn parallel_stylesheets(
         &self,
+        _document: &crate::html::Document,
         pending: &[(crate::html::NodeId, super::AssetSource)],
-        sheets: &mut std::collections::HashMap<Url, Option<StylesheetResource>>,
+        sheets: &mut crate::hash::HashMap<Url, Option<StylesheetResource>>,
         encoding: &'static Encoding,
         secure: bool,
     ) {
@@ -229,7 +231,7 @@ impl Load<'_> {
         {
             return;
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let urls: Vec<_> = pending
             .iter()
             .filter_map(|(_, source)| {
@@ -300,6 +302,21 @@ impl Load<'_> {
                 {
                     workers.push(worker);
                 }
+            }
+            // The document thread owns the Pango map used by layout. Use
+            // only time we would otherwise spend joining remote CSS loads.
+            #[cfg(any(target_os = "linux", windows))]
+            if network.interactive
+                && !workers.is_empty()
+                && urls
+                    .iter()
+                    .any(|url| matches!(url.scheme(), "http" | "https"))
+            {
+                crate::raster::prepare_language_fonts(_document, || {
+                    cancel.load(Ordering::Relaxed)
+                        || std::time::Instant::now() >= deadline
+                        || workers.iter().all(|worker| worker.is_finished())
+                });
             }
             for worker in workers {
                 if let Ok(results) = worker.join() {

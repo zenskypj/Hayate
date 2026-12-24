@@ -778,6 +778,12 @@ impl Realm {
                 .set(name.units(), value.units())
                 .map_err(|error| self.storage_error(error));
         }
+        if let ObjectKind::DomCollection(super::dom::Collection::Options(select, false)) =
+            self.objects[id.0].kind
+            && is_ascii(name.units(), "length")
+        {
+            return self.resize_select_options(select, value);
+        }
         // An inherited integer-indexed exotic must intercept even invalid
         // numeric keys. A proxy must see the actual receiver in its set trap.
         let owner = self.find_property_owner(id, &name, true)?;
@@ -870,7 +876,7 @@ impl Realm {
             self.objects[object.0].kind,
             ObjectKind::Dataset(_) | ObjectKind::DomAttributes(_)
         ) {
-            let mut live = indexmap::IndexSet::<PropertyKey>::from_iter(
+            let mut live = crate::hash::IndexSet::<PropertyKey>::from_iter(
                 self.attribute_keys(object, enumerable_only),
             );
             self.charge(live.len())?;
@@ -908,7 +914,8 @@ impl Realm {
                 entry
                     .descriptors
                     .keys()
-                    .filter(|key| !entry.properties.contains_key(*key)),
+                    .filter(|key| !entry.properties.contains_key(*key))
+                    .map(std::borrow::Cow::Borrowed),
             )
             .filter(|name| {
                 !enumerable_only
@@ -916,7 +923,7 @@ impl Realm {
                         .own_attributes(object, name)
                         .is_some_and(|desc| desc.enumerable)
             })
-            .cloned()
+            .map(std::borrow::Cow::into_owned)
             .collect::<Vec<_>>();
         let indexed = match &entry.kind {
             ObjectKind::Boxed(Value::String(text)) => text.units().len(),
@@ -956,7 +963,7 @@ impl Realm {
                 self.global_binding(object, &key).is_some().then_some(key)
             }));
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         keys.retain(|key| seen.insert(key.clone()));
         if matches!(entry.kind, ObjectKind::ModuleNamespace { .. }) {
             // Module exports are ordered by UTF-16 code units, even when
@@ -1528,6 +1535,16 @@ impl Realm {
                     } else {
                         enumerable.is_some()
                     }));
+                }
+                if !matches!(method, Method::Describe)
+                    && let Value::Object(id) = target
+                    && matches!(self.objects[id.0].kind, ObjectKind::Ordinary)
+                    && self.objects[id.0].descriptors.is_empty()
+                    && self.global_scope_of(id).is_none()
+                {
+                    return Ok(Value::Boolean(
+                        self.objects[id.0].properties.contains_key(&name),
+                    ));
                 }
                 let own = match &target {
                     Value::Object(id) => self.own_attributes_for_reflection(*id, &name)?,

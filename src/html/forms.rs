@@ -1,8 +1,5 @@
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use crate::hash::{HashMap, HashSet};
+use std::{borrow::Cow, sync::Arc};
 
 pub(crate) mod multipart;
 mod validation;
@@ -235,10 +232,19 @@ pub(crate) fn listed_controls(doc: &Document, form: NodeId) -> impl Iterator<Ite
         .filter(|name| form_in_tree(doc, root, name) == Some(form));
     doc.walk(root).filter_map(move |(id, node)| {
         if node.namespace() != Some(Namespace::Html)
-            || !matches!(
-                node.name(),
-                Some("button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea")
-            )
+            || !node.platform.as_ref().is_some_and(|s| s.form_associated)
+                && !matches!(
+                    node.name(),
+                    Some(
+                        "button"
+                            | "fieldset"
+                            | "input"
+                            | "object"
+                            | "output"
+                            | "select"
+                            | "textarea"
+                    )
+                )
             || is_image_submitter(node)
         {
             return None;
@@ -367,16 +373,32 @@ impl Document {
     }
 }
 
+/// The text of an option, without scripts and with collapsed white space.
+pub(crate) fn option_text(doc: &Document, option: NodeId) -> String {
+    let mut text = String::new();
+    let mut pending = vec![option];
+    while let Some(id) = pending.pop() {
+        let node = doc.node(id);
+        match &node.kind {
+            super::NodeKind::Text(value) => text.push_str(value),
+            _ if node.name() != Some("script") => pending.extend(node.children.iter().rev()),
+            _ => {}
+        }
+    }
+    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The select element whose list contains this option.
+pub(crate) fn option_select(doc: &Document, option: NodeId) -> Option<NodeId> {
+    ancestors(doc, option)
+        .find(|&id| is_html(doc.node(id), "select"))
+        .filter(|&select| option_iter(doc, select).any(|id| id == option))
+}
+
 pub(crate) fn option_value(doc: &Document, option: NodeId) -> String {
-    doc.node(option).attribute("value").map_or_else(
-        || {
-            doc.text_content(option)
-                .split_ascii_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        },
-        str::to_owned,
-    )
+    doc.node(option)
+        .attribute("value")
+        .map_or_else(|| option_text(doc, option), str::to_owned)
 }
 
 pub(crate) fn initially_selected(
@@ -426,7 +448,118 @@ pub(crate) fn input_size(node: &Node) -> u32 {
         .unwrap_or(DEFAULT_INPUT_SIZE)
 }
 
-fn select_display_size(node: &Node) -> u32 {
+pub(crate) fn is_range(node: &Node) -> bool {
+    is_html(node, "input") && input_type(node.attribute("type")) == "range"
+}
+
+/// The minimum and maximum of a slider, with the defaults of HTML.
+pub(crate) fn range_limits(node: &Node) -> [f64; 2] {
+    let number = |name| {
+        node.attribute(name)
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+    };
+    let min = number("min").unwrap_or(0.0);
+    [min, number("max").unwrap_or(100.0).max(min)]
+}
+
+/// The value an arrow or paging key gives a slider, before it is limited and
+/// aligned to its steps. `backwards` reverses the horizontal arrows.
+pub(crate) fn range_key(node: &Node, value: f64, key: &str, backwards: bool) -> Option<f64> {
+    let [min, max] = range_limits(node);
+    let step = node.attribute("step").map(str::trim);
+    let step = if step.is_some_and(|step| step.eq_ignore_ascii_case("any")) {
+        (max - min) / 100.0
+    } else {
+        step.and_then(|step| step.parse::<f64>().ok())
+            .filter(|step| step.is_finite() && *step > 0.0)
+            .unwrap_or(1.0)
+    };
+    let page = ((max - min) / 10.0).max(step);
+    let along = if backwards { -step } else { step };
+    Some(match key {
+        "ArrowRight" => value + along,
+        "ArrowLeft" => value - along,
+        "ArrowUp" => value + step,
+        "ArrowDown" => value - step,
+        "PageUp" => value + page,
+        "PageDown" => value - page,
+        "Home" => min,
+        "End" => max,
+        _ => return None,
+    })
+}
+
+/// Controls that the space bar presses while they have the focus.
+pub(crate) fn pressed_by_space(doc: &Document, id: NodeId) -> bool {
+    let node = doc.node(id);
+    is_html(node, "button")
+        || is_html(node, "select")
+        || details_for_summary(doc, id).is_some()
+        || match input(node) {
+            Some(Input::Checkbox | Input::Radio | Input::File) => true,
+            Some(Input::Other) => !is_range(node),
+            _ => false,
+        }
+}
+
+/// The radio button an arrow key moves to: the next enabled one of the same
+/// group, wrapping around at its ends.
+pub(crate) fn arrow_radio(doc: &Document, id: NodeId, key: &str) -> Option<NodeId> {
+    let forward = match key {
+        "ArrowRight" | "ArrowDown" => true,
+        "ArrowLeft" | "ArrowUp" => false,
+        _ => return None,
+    };
+    if input(doc.node(id)) != Some(Input::Radio) {
+        return None;
+    }
+    let name = doc.node(id).attribute("name").filter(|n| !n.is_empty())?;
+    let form = owner(doc, id);
+    let group: Vec<_> = doc
+        .walk(tree_root(doc, id))
+        .filter(|&(other, node)| {
+            input(node) == Some(Input::Radio)
+                && node.attribute("name") == Some(name)
+                && owner(doc, other) == form
+                && (other == id || !disabled(doc, other))
+        })
+        .map(|(other, _)| other)
+        .collect();
+    let index = group.iter().position(|&other| other == id)?;
+    let step = if forward { 1 } else { group.len() - 1 };
+    Some(group[(index + step) % group.len()]).filter(|&next| next != id)
+}
+
+/// The option an arrow key chooses in a closed drop-down list.
+pub(crate) fn arrow_option(
+    doc: &Document,
+    select: NodeId,
+    current: Option<NodeId>,
+    key: &str,
+) -> Option<NodeId> {
+    if !is_dropdown(doc.node(select)) {
+        return None;
+    }
+    let options: Vec<_> = select_options(doc, select)
+        .into_iter()
+        .filter(|&option| Some(option) == current || !option_disabled(doc, option, select))
+        .collect();
+    let index = options.iter().position(|&option| Some(option) == current);
+    let next = match key {
+        "ArrowDown" | "ArrowRight" => index.map_or(0, |index| index + 1),
+        "ArrowUp" | "ArrowLeft" => index?.checked_sub(1)?,
+        "Home" => 0,
+        "End" => options.len().checked_sub(1)?,
+        _ => return None,
+    };
+    options
+        .get(next)
+        .copied()
+        .filter(|&option| Some(option) != current)
+}
+
+pub(crate) fn select_display_size(node: &Node) -> u32 {
     size_attribute(node).unwrap_or(if node.attribute("multiple").is_some() {
         4
     } else {
@@ -444,15 +577,7 @@ pub(crate) fn option_label(doc: &Document, option: NodeId) -> String {
     doc.node(option)
         .attribute("label")
         .filter(|value| !value.is_empty())
-        .map_or_else(
-            || {
-                doc.text_content(option)
-                    .split_ascii_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            },
-            str::to_owned,
-        )
+        .map_or_else(|| option_text(doc, option), str::to_owned)
 }
 
 #[derive(Default)]
@@ -782,9 +907,12 @@ impl FormState {
         encoding: &str,
     ) -> Vec<(String, FormEntry)> {
         let mut entries = Vec::new();
-        for (id, node) in doc.walk(Document::ROOT) {
+        for (id, node) in doc.walk(tree_root(doc, form)) {
             let kind = input(node);
-            if !(kind.is_some() || is_html(node, "select") || is_html(node, "button"))
+            if !(kind.is_some()
+                || is_html(node, "select")
+                || is_html(node, "button")
+                || node.platform.as_ref().is_some_and(|s| s.form_associated))
                 || owner(doc, id) != Some(form)
                 || disabled(doc, id)
                 || ancestors(doc, id).any(|parent| is_html(doc.node(parent), "datalist"))
@@ -809,6 +937,12 @@ impl FormState {
                 continue;
             }
 
+            if let Some(state) = node.platform.as_ref().filter(|s| s.form_associated) {
+                if let Some(value) = &state.form_value {
+                    entries.push((name.to_owned(), FormEntry::Text(value.clone())));
+                }
+                continue;
+            }
             if is_html(node, "select") {
                 let options = select_options(doc, id);
                 for option in self.selection(doc, id, &options) {

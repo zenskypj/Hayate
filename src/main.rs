@@ -4,6 +4,16 @@
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+// Keep short-lived resource workers from retaining a private arena each.
+// jemalloc reads this pointer before main. Explicit _RJEM_MALLOC_CONF
+// settings (including those supplied by the desktop launcher) take priority.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+// SAFETY: this executable owns the prefixed configuration symbol. Its
+// pointer refers to an immutable, NUL-terminated string for the process lifetime.
+#[unsafe(export_name = "_rjem_malloc_conf")]
+static ALLOCATOR_DEFAULTS: &std::ffi::c_char =
+    unsafe { &*c"narenas:2,dirty_decay_ms:100,muzzy_decay_ms:0,tcache_max:4096".as_ptr() };
+
 use std::{
     env,
     ffi::OsStr,
@@ -313,9 +323,20 @@ fn render_url(
     let mut measure = RasterMeasurer::new()?;
     let mut settled = None;
     for _ in 0..5 {
-        if run_page_tasks(page.scripts(), std::time::Duration::from_secs(5)) {
-            page.sync_script_url();
-            network.refresh_assets(&mut page, &cancel);
+        // An import() needs the loader. Return to the same wait afterwards, so
+        // timers that were already due soon still run before the capture.
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let remaining = limit.saturating_duration_since(std::time::Instant::now());
+            let changed = run_page_tasks(page.scripts(), remaining);
+            let importing = page.scripts().has_pending_module_imports();
+            if changed || importing {
+                page.sync_script_url();
+                network.refresh_assets(&mut page, &cancel);
+            }
+            if !importing || remaining.is_zero() {
+                break;
+            }
         }
         let stop = std::time::Instant::now() + std::time::Duration::from_millis(350);
         while let Some(remaining) = stop.checked_duration_since(std::time::Instant::now()) {
@@ -449,7 +470,7 @@ fn run_page_tasks(page: &mut ScriptPage, limit: std::time::Duration) -> bool {
         std::thread::sleep(delay);
         changed |= page.poll_fetch();
         changed |= page.poll_timer();
-        if page.needs_script_resources() {
+        if page.needs_script_resources() || page.has_pending_module_imports() {
             break;
         }
     }

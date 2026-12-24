@@ -1,4 +1,5 @@
-use std::{collections::HashMap, ops::Range};
+use crate::hash::HashMap;
+use std::ops::Range;
 
 use super::{Error, ErrorKind, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, Value};
 
@@ -20,7 +21,7 @@ impl<'a> Parser<'a> {
         Self {
             input: input.units(),
             offset: 0,
-            records: track_source.then(HashMap::new),
+            records: track_source.then(HashMap::default),
         }
     }
 

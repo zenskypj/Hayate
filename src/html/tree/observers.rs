@@ -1,7 +1,5 @@
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::Arc,
-};
+use crate::hash::HashMap;
+use std::{collections::BTreeSet, sync::Arc};
 
 use super::{AttributeNamespace, Document, NodeId};
 
@@ -198,7 +196,7 @@ impl Document {
         let Some(state) = self.observers.as_ref() else {
             return;
         };
-        let mut interested = HashMap::<ObserverKey, bool>::new();
+        let mut interested = HashMap::<ObserverKey, bool>::default();
         for node in std::iter::successors(Some(target), |&id| self.dom_parent(id)) {
             for registration in state.registrations.get(&node).into_iter().flatten() {
                 if (node == target || registration.options.subtree)

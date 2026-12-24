@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::hash::{HashMap, HashSet};
 
 use super::{Error, ErrorKind, NodeId, ObjectKind, Realm, RuntimeResult, Value};
 use crate::{
@@ -35,7 +35,7 @@ impl BoxGeometry {
 
 pub(super) struct Measurement {
     cascade: crate::css::LayoutCascade,
-    text: RasterMeasurer,
+    pub(super) text: RasterMeasurer,
 }
 
 pub(super) struct Geometry {
@@ -46,6 +46,10 @@ pub(super) struct Geometry {
     pub(super) scroll_width: f64,
     boxes: HashMap<NodeId, BoxGeometry>,
     grid_tracks: HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
+    /// Every box of the elements that lines or columns break into several.
+    pub(super) pieces: HashMap<NodeId, Vec<Rect>>,
+    /// Painted runs of each text node, kept once a script asks for them.
+    pub(super) texts: Option<HashMap<NodeId, Vec<super::text_geometry::TextRun>>>,
     // Only retain the hit-test scene when a script actually requests it.
     hit_scene: Option<(u64, LayoutPage)>,
 }
@@ -125,7 +129,7 @@ impl Realm {
         Ok(true)
     }
 
-    fn geometry_for(&self, node: NodeId) -> Option<&Geometry> {
+    pub(super) fn geometry_for(&self, node: NodeId) -> Option<&Geometry> {
         let dom = self.dom.as_ref()?;
         if let Some(frame) = &dom.frame_layout
             && dom.document.owner_document(node) == Some(frame.root)
@@ -155,14 +159,45 @@ impl Realm {
         layout: &LayoutPage,
         viewport: Viewport,
     ) -> Geometry {
-        let mut boxes = HashMap::<NodeId, BoxGeometry>::new();
-        let mut inline = HashMap::<NodeId, Rect>::new();
-        let mut clips = HashMap::<NodeId, Rect>::new();
+        let mut boxes = HashMap::<NodeId, BoxGeometry>::default();
+        let mut inline = HashMap::<NodeId, Rect>::default();
+        // Inline elements whose boxes the layout describes itself.
+        let mut outlined = HashSet::<NodeId>::default();
+        let mut clips = HashMap::<NodeId, Rect>::default();
+        let mut pieces = HashMap::<NodeId, Vec<Rect>>::default();
         for (rect, fragment) in layout.fragments() {
             let Some(node) = fragment.node else {
                 continue;
             };
             match &fragment.kind {
+                FragmentKind::Box(paint) if paint.inline_box => {
+                    // One rectangle per line. Outer elements without a box
+                    // of their own cover those inside them.
+                    if paint.generated {
+                        continue;
+                    }
+                    let mut target = Some(node);
+                    while let Some(node) = target {
+                        let own = Some(node) == fragment.node;
+                        if boxes.contains_key(&node) || document.node(node).name().is_none() {
+                            break;
+                        }
+                        if !own && outlined.contains(&node) {
+                            break;
+                        }
+                        if own {
+                            outlined.insert(node);
+                        }
+                        inline
+                            .entry(node)
+                            .and_modify(|area| {
+                                add_to_line(&mut pieces, node, *area, rect);
+                                *area = union(*area, rect);
+                            })
+                            .or_insert(rect);
+                        target = document.dom_parent(node);
+                    }
+                }
                 FragmentKind::Box(paint)
                     if !paint.generated && (rect.width > 0.0 || rect.height > 0.0) =>
                 {
@@ -177,7 +212,13 @@ impl Realm {
                     };
                     boxes
                         .entry(node)
-                        .and_modify(|entry| entry.border = union(entry.border, rect))
+                        .and_modify(|entry| {
+                            pieces
+                                .entry(node)
+                                .or_insert_with(|| vec![entry.border])
+                                .push(rect);
+                            entry.border = union(entry.border, rect);
+                        })
                         .or_insert_with(|| {
                             if paint.clip {
                                 clips.insert(node, paint.overflow_clip(rect));
@@ -218,12 +259,18 @@ impl Realm {
                     };
                     let mut parent = document.dom_parent(node);
                     while let Some(node) = parent {
-                        if boxes.contains_key(&node) || document.node(node).name().is_none() {
+                        if boxes.contains_key(&node)
+                            || outlined.contains(&node)
+                            || document.node(node).name().is_none()
+                        {
                             break;
                         }
                         inline
                             .entry(node)
-                            .and_modify(|area| *area = union(*area, rect))
+                            .and_modify(|area| {
+                                add_to_line(&mut pieces, node, *area, rect);
+                                *area = union(*area, rect);
+                            })
                             .or_insert(rect);
                         parent = document.dom_parent(node);
                     }
@@ -240,7 +287,7 @@ impl Realm {
         // Scrollable overflow for every box: the deepest content that spills
         // out of the box, relative to its border box. `overflow: visible`
         // boxes still report it even though they do not scroll themselves.
-        let mut extents: HashMap<NodeId, [f64; 2]> = HashMap::new();
+        let mut extents: HashMap<NodeId, [f64; 2]> = HashMap::default();
         for (mut rect, fragment) in layout.fragments() {
             if matches!(&fragment.kind, FragmentKind::Box(paint) if paint.viewport_fixed) {
                 continue;
@@ -316,6 +363,8 @@ impl Realm {
             scroll_width: layout.viewport_scroll.width,
             boxes,
             grid_tracks: layout.grid_tracks.clone(),
+            pieces,
+            texts: None,
             hit_scene: None,
         }
     }
@@ -358,7 +407,7 @@ impl Realm {
         Ok(self.cached_node_geometry(node))
     }
 
-    fn measure_geometry(&mut self, viewport: Viewport) -> RuntimeResult<LayoutPage> {
+    pub(super) fn measure_geometry(&mut self, viewport: Viewport) -> RuntimeResult<LayoutPage> {
         if self.trace_enabled {
             eprintln!(
                 "KAZE_LAYOUT geometry revision={}",
@@ -378,6 +427,14 @@ impl Realm {
         let cascade = measure
             .cascade
             .prepare(&dom.document, viewport, &dom.css_resources);
+        // Reading a position also settles the styles that later changes in
+        // this task start their transitions from.
+        let clock = dom.animation_start.map(|start| start.elapsed().as_secs_f64());
+        cascade.animation_time = clock;
+        cascade.transitions = clock.map(|_| std::rc::Rc::clone(&dom.css_transitions));
+        if clock.is_some() {
+            dom.css_transitions.borrow_mut().begin_frame();
+        }
         let layout = crate::layout::layout_with_cascade(
             &dom.document,
             &dom.css_resources,
@@ -388,6 +445,13 @@ impl Realm {
             false,
             false,
         );
+        if clock.is_some() {
+            dom.css_transitions.borrow_mut().end_frame();
+        }
+        dom.geometry_moving = cascade
+            .pending_animation
+            .get()
+            .then(std::time::Instant::now);
         if cascade.has_container_queries && dom.animation_start.is_none() {
             let key = (dom.document.revision, dom.forms.revision, viewport);
             *dom.query_containers.get_mut() = Some((key, cascade.containers.clone()));
@@ -477,7 +541,29 @@ impl Realm {
     }
 }
 
-fn union(a: Rect, b: Rect) -> Rect {
+/// Collect the line boxes of an inline element from its contents in order.
+/// `area` holds everything seen before `rect`.
+fn add_to_line(
+    pieces: &mut HashMap<NodeId, Vec<Rect>>,
+    node: NodeId,
+    area: Rect,
+    rect: Rect,
+) {
+    let same_line = |line: &Rect| {
+        let shared = line.bottom().min(rect.bottom()) - line.y.max(rect.y);
+        shared > 0.5 * line.height.min(rect.height)
+    };
+    if let Some(lines) = pieces.get_mut(&node) {
+        match lines.last_mut() {
+            Some(line) if same_line(line) => *line = union(*line, rect),
+            _ => lines.push(rect),
+        }
+    } else if !same_line(&area) {
+        pieces.insert(node, vec![area, rect]);
+    }
+}
+
+pub(super) fn union(a: Rect, b: Rect) -> Rect {
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);
     Rect {
@@ -556,7 +642,7 @@ impl Realm {
             layout.node_at(x, y).into_iter().collect()
         };
         let mut result = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::default();
         for mut id in hits {
             while dom.document.node(id).name().is_none() {
                 let Some(parent) = dom.tree_parent(id, true) else {

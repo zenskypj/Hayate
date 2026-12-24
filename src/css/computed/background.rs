@@ -8,10 +8,10 @@ use std::{
 use super::{
     Color, Component, ComputedStyle, Length, LinearGradient, PaintImage, PaintSize, Token, Units,
     color_space::{self, FloatColor},
+    gradient,
     ident, non_space,
     paint_image::{self, Repeat},
     serialized,
-    values::linear_gradient,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,16 +50,23 @@ struct Source {
     gradient: Option<LinearGradient>,
 }
 
-fn image(value: &Component, current: Color) -> Option<Source> {
+fn image(
+    value: &Component,
+    current: Color,
+    precise: Option<&FloatColor>,
+    units: Units,
+) -> Option<Source> {
     if let Some(url) = paint_image::source(value) {
         Some(Source {
             url,
             gradient: None,
         })
     } else {
+        let chosen = gradient::image_set(value);
+        let value = chosen.as_ref().unwrap_or(value);
         Some(Source {
             url: None,
-            gradient: Some(linear_gradient(value, current)?),
+            gradient: Some(gradient::parse_precise(value, current, precise, units)?),
         })
     }
 }
@@ -135,7 +142,7 @@ fn shorthand(
         while i < layer.len() {
             let item = layer[i];
             i += 1;
-            if let Some(value) = image(item, current) {
+            if let Some(value) = image(item, current, style.precise_color.as_deref(), units) {
                 if source.replace(value).is_some() {
                     return None;
                 }
@@ -245,6 +252,7 @@ impl ComputedStyle {
             Some(Layer {
                 image: PaintImage {
                     source: source.url.clone(),
+                    gradient: None,
                     position: at(&b.positions, i, [Length::ZERO; 2]),
                     size: at(&b.sizes, i, PaintSize::Dimensions([super::Size::Auto; 2])),
                     repeat: at(&b.repeats, i, [Repeat::Repeat; 2]),
@@ -373,7 +381,11 @@ impl ComputedStyle {
                 }};
             }
             match name {
-                "background-image" => list!(images, |v| image(single(&v)?, self.color)),
+                "background-image" => {
+                    let precise = self.precise_color.clone();
+                    let color = self.color;
+                    list!(images, |v| image(single(&v)?, color, precise.as_deref(), units))
+                }
                 "background-size" => list!(sizes, |v| paint_image::dimensions(&v, units)),
                 "background-position" => list!(positions, |v| paint_image::position(&v, units)),
                 "background-repeat" => list!(repeats, |v| paint_image::repeat(&v)),

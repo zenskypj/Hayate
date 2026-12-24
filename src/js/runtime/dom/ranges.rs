@@ -48,6 +48,20 @@ impl Realm {
             };
             return self.dom_value(result);
         }
+        if (20..=25).contains(&operation) {
+            let extra = arguments.get(2..).unwrap_or_default();
+            return self.svg_native(operation - 20, arg(1), extra);
+        }
+        // The client rectangles of part of a text node.
+        if operation == 14 {
+            let node = self.node_id(&arg(1))?;
+            let [start, end] = [
+                super::super::to_u32(self.as_number(arg(2))?) as usize,
+                super::super::to_u32(self.as_number(arg(3))?) as usize,
+            ];
+            let rects = self.text_client_rects(node, start, end)?;
+            return self.rect_list(rects);
+        }
         if matches!(operation, 0 | 1 | 7 | 8) {
             let node = self.node_id(&arg(1))?;
             if operation == 8

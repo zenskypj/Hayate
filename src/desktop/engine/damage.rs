@@ -1,6 +1,7 @@
 //! One tightly packed ARGB32 rectangle relative to an acknowledged snapshot.
 //! Compare final pixels (including alpha), never infer damage from DOM bounds.
 use super::{Tile, invalid, tile_size};
+use crate::raster::{Frame, Painted, RasterError};
 use std::io::{self, Read, Write};
 
 pub(super) const CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -182,11 +183,50 @@ impl Damage {
 #[derive(Default)]
 pub(super) struct PaintCache {
     previous: Option<(super::PaintRequest, Tile)>,
+    painted: Option<Painted>,
     spare: Vec<u8>,
 }
 
 impl PaintCache {
-    pub(super) fn take_buffer(&mut self, request: &super::PaintRequest) -> Vec<u8> {
+    /// Paint `request`, reusing the last tile when only animations moved.
+    pub(super) fn paint(
+        &mut self,
+        request: &super::PaintRequest,
+        frame: &Frame,
+        scale: f64,
+    ) -> Result<Tile, RasterError> {
+        let mut spare = self.take_buffer(request);
+        let painted = self.painted.take();
+        let current = frame.painted(painted.as_ref());
+        let tile = if let Some((last, old)) = &self.previous
+            && let Some(painted) = painted
+            && (last.width, last.height, last.zoom, last.dpi)
+                == (request.width, request.height, request.zoom, request.dpi)
+            && (last.left, last.top) == (request.left, request.top)
+            && let Some(tile) =
+                frame.repaint_tile(&painted, &current, old, scale, request.left, &mut spare)
+        {
+            tile
+        } else {
+            frame.tile_from(
+                [request.width, request.height],
+                scale,
+                [request.left, request.top],
+                spare,
+                &current,
+            )
+        }?;
+        // Published next, so it describes the previous tile of the next paint.
+        self.painted = Some(current);
+        Ok(tile)
+    }
+
+    pub(super) fn has_buffer(&self, request: &super::PaintRequest) -> bool {
+        !self.spare.is_empty()
+            && tile_size(request.width, request.height, request.top).ok() == Some(self.spare.len())
+    }
+
+    fn take_buffer(&mut self, request: &super::PaintRequest) -> Vec<u8> {
         let spare = std::mem::take(&mut self.spare);
         if tile_size(request.width, request.height, request.top).ok() == Some(spare.len()) {
             spare

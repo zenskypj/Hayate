@@ -7,6 +7,7 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
 pub mod fonts;
+mod hash;
 pub mod html;
 pub mod js;
 pub mod layout;

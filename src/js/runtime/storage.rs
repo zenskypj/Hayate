@@ -30,6 +30,22 @@ impl Realm {
         let backend = self.storage_builtin("database", Method::Database, 1);
         self.call(install, Value::Undefined, vec![Value::Object(backend)])
             .expect("IndexedDB standard library installs");
+        if self
+            .indexed_area
+            .as_ref()
+            .is_some_and(Area::indexed_allowed)
+            && self
+                .worker_base_url()
+                .as_ref()
+                .and_then(crate::browser::permissions::secure_origin)
+                .is_some()
+        {
+            let install = self
+                .evaluate_builtin(&super::scripts::CACHE_STORAGE)
+                .expect("Cache Storage");
+            self.call(install, Value::Undefined, vec![Value::Object(backend)])
+                .expect("install Cache Storage");
+        }
         self.limits = limits;
         self.reset_budget();
     }
@@ -67,7 +83,41 @@ impl Realm {
             self.charge(1 + data.len() / 16)?;
             return Graph::decode(self, &data);
         }
+        use base64::{Engine, engine::general_purpose::STANDARD};
         let operation = match command.as_str() {
+            "cache-encode" => {
+                let Value::Object(id) = arg(1) else {
+                    return Err(Error::new(ErrorKind::Type, "Expected bytes").into());
+                };
+                let bytes = self
+                    .buffer_source(id)
+                    .ok_or_else(|| Error::new(ErrorKind::Type, "Expected bytes"))?;
+                let data = STANDARD.encode(bytes);
+                self.charge(1 + data.len() / 16)?;
+                return Ok(Value::String(data.as_str().into()));
+            }
+            "cache-decode" => {
+                let data = self.as_string(arg(1))?.to_string_lossy();
+                self.charge(1 + data.len() / 16)?;
+                let bytes = STANDARD
+                    .decode(data)
+                    .map_err(|_| Error::new(ErrorKind::Type, "Invalid cached bytes"))?;
+                return self.byte_array(bytes);
+            }
+            "cache-opaque" => {
+                return self.fetch_response(crate::browser::fetch::FetchResponse::opaque(), None);
+            }
+            "cache-read" => Operation::CacheRead,
+            "cache-write" => {
+                let generation = if arg(1).nullish() {
+                    None
+                } else {
+                    Some(self.as_string(arg(1))?.to_string_lossy())
+                };
+                let data = self.as_string(arg(2))?.to_string_lossy();
+                self.charge(1 + data.len() / 16)?;
+                Operation::CacheWrite(generation, data)
+            }
             "names" => Operation::List,
             "read" => Operation::Read(self.as_string(arg(1))?.units().to_vec()),
             "write" | "delete" => {
@@ -149,6 +199,29 @@ impl Realm {
 
     pub(super) fn install_storage(&mut self, areas: Option<(Area, Area)>) {
         self.install_indexed_db(areas.as_ref().map(|(local, _)| local.clone()));
+        let secure = self
+            .worker_base_url()
+            .as_ref()
+            .and_then(crate::browser::permissions::secure_origin)
+            .is_some();
+        let limits = self.limits;
+        self.limits = super::Limits::default();
+        let install = self
+            .evaluate_builtin(&super::scripts::PLATFORM)
+            .expect("platform library");
+        let position = self.function_builtin(
+            "position",
+            0,
+            Native::History(super::history::Method::Position),
+        );
+        self.call(
+            install,
+            Value::Undefined,
+            vec![Value::Boolean(secure), Value::Object(position)],
+        )
+        .expect("install platform library");
+        self.limits = limits;
+        self.reset_budget();
         let proto = self.builtin(ObjectKind::Ordinary);
         let constructor = self.storage_builtin("Storage", Method::Constructor, 0);
         self.link_constructor(constructor, proto);

@@ -74,7 +74,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="also run non-default suites")
     parser.add_argument("--timeout", type=int, default=30, help="seconds per suite")
     parser.add_argument("--callback-timeout", type=int, choices=range(1, 11), default=2,
-                        help="top-level callback budget in seconds (browser default 2)")
+                        help="top-level callback budget in seconds (diagnostic default 2, browser default 6)")
     parser.add_argument("--measure", type=int, default=0, metavar="ITERATIONS",
                         help="also run the 20 default suites together for a headless measurement")
     parser.add_argument("--measure-timeout", type=int, default=600, help="seconds for the combined run")

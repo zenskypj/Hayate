@@ -119,7 +119,8 @@ fn escape_pattern_text(text: &JsString) -> JsString {
 // Keep the same UCD version as the identifier tables. Do not pass names
 // directly to the backend, which also accepts loose Unicode aliases.
 fn property_class(name: &str, invert: bool) -> Option<String> {
-    use std::{collections::HashMap, sync::OnceLock};
+    use crate::hash::HashMap;
+    use std::sync::OnceLock;
     static CLASSES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     let classes = CLASSES.get_or_init(|| {
         include_str!("regexp_unicode.txt")

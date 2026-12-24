@@ -4,7 +4,7 @@ mod preload;
 
 use super::{agent_page, find};
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -618,12 +618,33 @@ pub(super) fn start(
 impl Session {
     const HIDDEN_LAYOUT_IDLE: Duration = Duration::from_secs(4);
 
-    fn decoration_deadline(&self) -> Option<Instant> {
-        self.paint_animation
-            .then_some(self.last_image_frame)
-            .flatten()
-            .zip(self.refresh_period)
-            .map(|(last, period)| last + period)
+    /// When visible animated content next needs a repaint without a layout.
+    fn motion_deadline(&self) -> Option<Instant> {
+        if !self.has_motion {
+            return None;
+        }
+        let (painted, period) = self.last_image_frame.zip(self.refresh_period)?;
+        let layout = self.layout.as_ref()?;
+        let viewport = Rect {
+            x: self.viewport_left,
+            y: self.viewport_offset,
+            width: self.viewport.width,
+            height: self.viewport.height,
+        };
+        let mut visible = self.visible_motion.borrow_mut();
+        if visible.as_ref().is_none_or(|(area, _)| *area != viewport) {
+            *visible = Some((viewport, layout.visible_motion(viewport)));
+        }
+        visible.as_ref()?.1.next_frame(painted, period)
+    }
+
+    /// Call after changing the fragments of the current layout.
+    fn motion_changed(&mut self) {
+        self.has_motion = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.has_motion());
+        *self.visible_motion.get_mut() = None;
     }
 
     fn next_script_poll(&self) -> Option<Duration> {
@@ -651,17 +672,13 @@ impl Session {
                 .then_some(Duration::ZERO),
             page.next_timer_delay(),
             page.next_embedded_task_delay(),
-            self.decoration_deadline()
+            self.motion_deadline()
                 .map(|next| next.saturating_duration_since(Instant::now())),
             page.animation_frame_delay().map(|delay| {
                 self.next_layout.map_or(delay, |next| {
                     delay.max(next.saturating_duration_since(Instant::now()))
                 })
             }),
-            self.refresh_period
-                .and(self.last_image_frame)
-                .and_then(|painted| page.next_image_frame(painted))
-                .map(|next| next.saturating_duration_since(Instant::now())),
             self.script_redraw
                 .is_none()
                 .then(|| page.intersection_sample_delay())
@@ -684,7 +701,7 @@ impl Session {
             return;
         }
         self.layout_trim_at = None;
-        if self.loading || self.editing.is_some() || self.scrollbar_drag.is_some() {
+        if self.loading || self.user_editing() || self.scrollbar_drag.is_some() {
             self.layout_trim_at = Some(Instant::now() + Self::HIDDEN_LAYOUT_IDLE);
             return;
         }
@@ -750,20 +767,12 @@ impl Session {
             return;
         }
         self.last_page_turn = started;
-        let decoration_due = self
-            .decoration_deadline()
-            .is_some_and(|time| time <= started);
+        let motion_due = self.motion_deadline().is_some_and(|time| time <= started);
         let Some(page) = &mut self.page else { return };
         #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
         let file_video_frame = page.poll_file_video(&self.network);
         let animation_due = page.animation_frame_delay() == Some(Duration::ZERO)
             && self.next_layout.is_none_or(|next| next <= started);
-        let image_due = decoration_due
-            || self
-                .refresh_period
-                .and(self.last_image_frame)
-                .and_then(|painted| page.next_image_frame(painted))
-                .is_some_and(|next| next <= Instant::now());
         let (images_changed, images_finished, painted) = page.poll_images();
         let mut changed = page.scripts().poll_fetch();
         if !crate::js::input::pending() {
@@ -804,11 +813,12 @@ impl Session {
                 && page.repaint_bitmaps(layout)
             {
                 let frame = Frame::new(Arc::clone(layout));
+                self.motion_changed();
                 self.emit(Some(frame), None, false);
             } else {
                 self.render(None, false);
             }
-        } else if image_due && let Some(layout) = &self.layout {
+        } else if motion_due && let Some(layout) = &self.layout {
             self.emit(Some(Frame::new(Arc::clone(layout))), None, false);
         }
         #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
@@ -916,6 +926,19 @@ impl Session {
         let Some(page) = self.page.as_mut() else {
             return false;
         };
+        if let Some(url) = page.scripts().take_window_open() {
+            self.new_tab = Some(NewTab {
+                url,
+                source: page.url().clone(),
+                foreground: true,
+            });
+            self.emit(None, None, true);
+            return false;
+        }
+        if page.scripts().take_print_request() {
+            self.print_pdf();
+            return false;
+        }
         let navigation = page.scripts().take_navigation();
         match page.take_scripted_form_submission(&self.network.preferences()) {
             Ok(Some(submission)) => {
@@ -1270,6 +1293,12 @@ impl Session {
             Command::RefreshPeriod(micros) => {
                 if micros == 0 {
                     session.preload = Default::default();
+                    if let Some(page) = session.page.as_mut().filter(|page| page.is_flight()) {
+                        let _ = page
+                            .scripts()
+                            .evaluate("window.dispatchEvent(new Event('blur'))");
+                        session.script_redraw = Some(Instant::now());
+                    }
                 }
                 session.refresh_period =
                     (micros != 0).then(|| Duration::from_micros(micros.clamp(1_000, 100_000)));
@@ -1583,8 +1612,10 @@ struct Session {
     agent_snapshot: Option<(u64, agent_page::Snapshot)>,
     agent_signal: Option<agent_page::Signal>,
     scroll_regions: HashMap<NodeId, [f64; 2]>,
+    frame_regions: Option<(u64, Vec<(Rect, [bool; 2])>)>,
     autoscroll: bool,
     scrollbar_drag: Option<ScrollbarDrag>,
+    range_moved: bool,
     scroll_delta: [f64; 2],
     viewport_offset: f64,
     viewport_left: f64,
@@ -1603,6 +1634,12 @@ struct Session {
     pending_jump: Option<Jump>,
     expanded_media: Option<(u64, NodeId, f64)>,
     editing: Option<(NodeId, bool)>,
+    /// The page focus that `sync_editing` last saw.
+    seen_focus: Option<NodeId>,
+    /// The document whose `autofocus` attribute has been handled.
+    autofocus_document: Option<u64>,
+    /// The field that a script, not the user, opened for typing.
+    script_focus: Option<NodeId>,
     script_redraw: Option<Instant>,
     last_page_turn: Instant,
     trim_at: Option<Instant>,
@@ -1613,7 +1650,8 @@ struct Session {
     hover_redraw: Option<Instant>,
     initial_script_navigation: bool,
     next_layout: Option<Instant>,
-    paint_animation: bool,
+    has_motion: bool,
+    visible_motion: std::cell::RefCell<Option<(Rect, crate::layout::Motion<'static>)>>,
     refresh_period: Option<Duration>,
     last_image_frame: Option<Instant>,
     hovered_link: Option<String>,
@@ -1669,7 +1707,7 @@ enum Jump {
 impl Session {
     fn can_discard(&mut self) -> bool {
         !self.loading
-            && self.editing.is_none()
+            && !self.user_editing()
             && !crate::audio::active()
             && self.pending_install.is_none()
             && self.pending_file_picker.is_none()
@@ -1700,9 +1738,11 @@ impl Session {
             translation: Default::default(),
             agent_snapshot: None,
             agent_signal: None,
-            scroll_regions: HashMap::new(),
+            scroll_regions: HashMap::default(),
+            frame_regions: None,
             autoscroll: false,
             scrollbar_drag: None,
+            range_moved: false,
             scroll_delta: [0.; 2],
             viewport_offset: 0.0,
             viewport_left: 0.0,
@@ -1724,6 +1764,9 @@ impl Session {
             pending_jump: None,
             expanded_media: None,
             editing: None,
+            seen_focus: None,
+            autofocus_document: None,
+            script_focus: None,
             script_redraw: None,
             last_page_turn: Instant::now(),
             trim_at: None,
@@ -1734,7 +1777,8 @@ impl Session {
             hover_redraw: None,
             initial_script_navigation: false,
             next_layout: None,
-            paint_animation: false,
+            has_motion: false,
+            visible_motion: Default::default(),
             refresh_period: None,
             last_image_frame: None,
             hovered_link: None,
@@ -2141,6 +2185,9 @@ impl Session {
                     self.initial_script_navigation = page.scripts().has_navigation();
                     self.script_redraw = None;
                     self.page = Some(page);
+                    self.editing = None;
+                    self.seen_focus = None;
+                    self.script_focus = None;
                     self.resize_assets_due = None;
                 }
                 Ok(BrowseResult::Download(download)) => {
@@ -2191,7 +2238,13 @@ impl Session {
         let loaded = Entry {
             local,
             left: self.viewport_left,
-            url: page.url().clone(),
+            // Reload and history traversal retry the original destination while
+            // the error document itself keeps its isolated internal URL.
+            url: if page.is_flight() {
+                seed.url
+            } else {
+                page.url().clone()
+            },
             scroll: target_scroll.unwrap_or(0.0),
             posted: page.was_posted(),
             document: self.document,
@@ -2310,18 +2363,31 @@ impl Session {
         self.emit(None, None, false);
     }
 
-    // Setup uses continuous input for the paper bird, the cursor and sliders.
+    // Setup and Flight use continuous pointer input.
     // Other documents retain the existing click and text selection paths.
-    fn setup_pointer(&mut self, name: &str, point: (f64, f64), held: bool) -> bool {
-        let Some(page) = self.page.as_mut().filter(|page| page.is_setup()) else {
+    fn internal_pointer(&mut self, name: &str, point: (f64, f64), held: bool) -> bool {
+        let Some(page) = self
+            .page
+            .as_mut()
+            .filter(|page| page.is_setup() || page.is_flight())
+        else {
             return false;
         };
+        if page.is_flight() && name == "pointermove" {
+            return false;
+        }
         let doc = page.document();
         let Some(mut id) = self
             .layout
             .as_ref()
             .and_then(|layout| layout.node_at(point.0, point.1))
-            .or_else(|| doc.element_by_id("onboarding"))
+            .or_else(|| {
+                doc.element_by_id(if page.is_flight() {
+                    "flight"
+                } else {
+                    "onboarding"
+                })
+            })
         else {
             return false;
         };
@@ -2330,6 +2396,9 @@ impl Session {
                 return false;
             };
             id = parent;
+        }
+        if page.is_flight() && name == "pointerdown" && doc.element_by_id("flight") != Some(id) {
+            return false;
         }
         let position = [point.0 - self.viewport_left, point.1 - self.viewport_offset];
         page.scripts().pointer_event(id, name, position, held);
@@ -2346,7 +2415,7 @@ impl Session {
                 let _ = page.scripts().focus_element(None);
             }
         }
-        if self.setup_pointer("pointerdown", point, true) {
+        if self.internal_pointer("pointerdown", point, true) {
             self.selection_start = Some(SelectionStart::Pointer);
             return;
         }
@@ -2447,10 +2516,16 @@ impl Session {
             }
             return;
         }
+        if let SelectionStart::Point(origin) = start
+            && let Some(range) = self.range_at(origin)
+        {
+            self.slide_range(range, point.0, released);
+            return;
+        }
         let start = match start {
             SelectionStart::Pointer => {
                 if released {
-                    self.setup_pointer("pointerup", point, false);
+                    self.internal_pointer("pointerup", point, false);
                     self.selection_start = None;
                 }
                 return;
@@ -2467,6 +2542,50 @@ impl Session {
         if let Some(end) = find::TextPosition::hit(layout, point, false) {
             self.update_selection(find::TextSelection::between(layout, start, end));
             self.emit(None, None, false);
+        }
+    }
+
+    fn range_at(&self, point: (f64, f64)) -> Option<NodeId> {
+        let page = self.page.as_ref()?;
+        let node = self.layout.as_ref()?.node_at(point.0, point.1)?;
+        let doc = page.document();
+        (forms::is_range(doc.node(node)) && !forms::disabled(doc, node)).then_some(node)
+    }
+
+    /// Set a slider from a horizontal position in the page. The change event
+    /// follows once, when the pointer is released.
+    fn slide_range(&mut self, id: NodeId, x: f64, released: bool) {
+        const THUMB: f64 = 16.0;
+        let (Some(page), Some(layout)) = (&mut self.page, &self.layout) else {
+            return;
+        };
+        let Some(rect) = layout
+            .fragments()
+            .find(|(_, fragment)| fragment.node == Some(id))
+            .map(|(rect, _)| rect)
+        else {
+            return;
+        };
+        let track = (rect.width - THUMB).max(1.0);
+        let mut position = ((x - rect.x - THUMB / 2.0) / track).clamp(0.0, 1.0);
+        let doc = page.document();
+        let rtl = std::iter::once(id)
+            .chain(forms::ancestors(doc, id))
+            .find_map(|node| doc.node(node).attribute("dir"))
+            .is_some_and(|dir| dir.eq_ignore_ascii_case("rtl"));
+        if rtl {
+            position = 1.0 - position;
+        }
+        let moved = page.scripts().slide_range(id, position).unwrap_or(false);
+        if moved {
+            self.range_moved = true;
+        }
+        let page = self.page.as_mut().unwrap();
+        if released && std::mem::take(&mut self.range_moved) {
+            let _ = page.scripts().change_control(id);
+        }
+        if moved || released {
+            self.render(None, false);
         }
     }
 
@@ -2748,10 +2867,20 @@ impl Session {
                 self.emit(None, None, true);
                 self.script_redraw = Some(Instant::now());
             } else {
+                let action = if page.is_flight()
+                    && self
+                        .history
+                        .get(self.current)
+                        .is_some_and(|entry| entry.url == url)
+                {
+                    HistoryAction::Replace
+                } else {
+                    HistoryAction::Push(None)
+                };
                 self.load_target(
                     url,
                     Navigation::Link(source, download),
-                    HistoryAction::Push(None),
+                    action,
                     scroll,
                     cancel,
                 );
@@ -2761,8 +2890,16 @@ impl Session {
         if !default && self.poll_navigation(scroll, cancel) {
             return;
         }
-        let page = self.page.as_mut().unwrap();
         self.autoscroll = start_autoscroll;
+        if default
+            && !input.middle
+            && let Some([x, y]) = input.viewport_point
+            && let point = (x + self.viewport_left, y + scroll)
+            && self.range_at(point) == Some(target)
+        {
+            self.slide_range(target, point.0, true);
+        }
+        let page = self.page.as_mut().unwrap();
         if default && !input.middle {
             let doc = page.document();
             let mut control = std::iter::once(target)
@@ -2934,8 +3071,8 @@ impl Session {
         }
         let held = matches!(self.selection_start, Some(SelectionStart::Pointer));
         match point {
-            Some(pos) => self.setup_pointer("pointermove", pos, held),
-            None => self.setup_pointer("pointerleave", (-1.0, -1.0), held),
+            Some(pos) => self.internal_pointer("pointermove", pos, held),
+            None => self.internal_pointer("pointerleave", (-1.0, -1.0), held),
         };
         let (link, cursor) = point
             .zip(self.page.as_ref().zip(self.layout.as_deref()))
@@ -3012,6 +3149,7 @@ impl Session {
             });
         }
         let frame = Frame::new(Arc::clone(layout));
+        *self.visible_motion.get_mut() = None;
         if let Some(page) = &mut self.page {
             page.prioritize_visible_frames(layout, self.viewport, self.viewport_offset);
             page.prioritize_images(
@@ -3256,7 +3394,7 @@ impl Session {
                             .into(),
                         );
                     }
-                    if self.editing.is_some() {
+                    if self.user_editing() {
                         return Outcome::Handoff(
                             crate::ui!(
                                 "ページ上で編集中の入力を終えてから再開してください。",
@@ -3359,7 +3497,62 @@ impl Session {
         }
     }
 
+    /// A field that only a script focused does not count until it is changed.
+    fn user_editing(&self) -> bool {
+        self.editing
+            .is_some_and(|(id, changed)| changed || self.script_focus != Some(id))
+    }
+
+    /// Typing goes to the field that has the page focus, also when a script
+    /// moved the focus there.
+    fn sync_editing(&mut self) {
+        if self.loading {
+            return;
+        }
+        if self.autofocus_document.replace(self.document) != Some(self.document) {
+            self.autofocus();
+        }
+        let Some(page) = &self.page else { return };
+        let focus = page.forms().focused(page.document());
+        let moved = focus != self.seen_focus;
+        self.seen_focus = focus;
+        let current = self.editing.map(|(id, _)| id);
+        if current == focus {
+            return;
+        }
+        let field = focus.filter(|&id| page.editable_value(id).is_some());
+        if current.is_some() && !moved {
+            return;
+        }
+        if current.is_none() && field.is_none() {
+            return;
+        }
+        if matches!(self.editing, Some((_, true))) {
+            self.script_redraw.get_or_insert_with(Instant::now);
+        }
+        self.finish_edit();
+        self.editing = field.map(|id| (id, false));
+        self.script_focus = field;
+    }
+
+    fn autofocus(&mut self) {
+        let Some(page) = &mut self.page else { return };
+        let doc = page.document();
+        if page.forms().focused(doc).is_some() || page.url().fragment().is_some() {
+            return;
+        }
+        let target = doc
+            .walk(crate::html::Document::ROOT)
+            .find(|&(id, node)| node.attribute("autofocus").is_some() && forms::focusable(doc, id))
+            .map(|(id, _)| id);
+        if target.is_some() {
+            let _ = page.scripts().focus_element(target);
+            self.script_redraw.get_or_insert_with(Instant::now);
+        }
+    }
+
     fn finish_edit(&mut self) {
+        self.script_focus = None;
         if let Some((id, true)) = self.editing.take()
             && let Some(page) = self.page.as_mut()
         {
@@ -3500,6 +3693,7 @@ impl Session {
         }
         let Some(page) = &mut self.page else { return };
         page.autosave_settings();
+        page.save_flight_score();
         if self.committed {
             // Include images decoded while the document was being parsed.
             page.poll_images();
@@ -3594,9 +3788,6 @@ impl Session {
             [self.viewport_left, self.viewport_offset] = position;
             page.scripts().set_viewport_position(position);
             layout.position_viewport(self.viewport, position);
-            self.paint_animation = layout.fragments().any(|(_, fragment)| {
-                matches!(&fragment.kind, crate::layout::FragmentKind::Box(paint) if paint.animation.is_some())
-            });
             let layout = Arc::new(layout);
             let frame = Frame::new(Arc::clone(&layout));
             page.prioritize_visible_frames(&layout, self.viewport, self.viewport_offset);
@@ -3642,7 +3833,10 @@ impl Session {
             ),
         );
         match frame {
-            Ok((frame, offset)) => self.emit(Some(frame), offset, done),
+            Ok((frame, offset)) => {
+                self.motion_changed();
+                self.emit(Some(frame), offset, done);
+            }
             Err(error) => {
                 self.status = error.to_string();
                 self.emit(None, None, done);
@@ -3714,13 +3908,25 @@ impl Session {
                 Some((rect, message))
             });
         self.loading &= !done;
+        self.sync_editing();
         if let Some(frame) = &frame {
             self.last_image_frame = Some(frame.time());
             if self.refresh_period.is_none() {
                 self.layout_trim_at = Some(Instant::now() + Self::HIDDEN_LAYOUT_IDLE);
             }
         }
-        let scroll_regions = frame.as_ref().map(|_| frame_scroll_regions(&self.layout));
+        // Repaints of an unchanged layout keep its regions.
+        let scroll_regions = frame.as_ref().map(|_| {
+            if self
+                .frame_regions
+                .as_ref()
+                .is_none_or(|(generation, _)| *generation != self.layout_generation)
+            {
+                let regions = frame_scroll_regions(&self.layout);
+                self.frame_regions = Some((self.layout_generation, regions));
+            }
+            self.frame_regions.as_ref().unwrap().1.clone()
+        });
         let _ = self.sender.send(View {
             diagnostics: crate::diagnostics::drain(),
             translated: self
@@ -3923,18 +4129,9 @@ fn can_fill_credential(
 }
 
 fn frame_scroll_regions(layout: &Option<Arc<LayoutPage>>) -> Vec<(Rect, [bool; 2])> {
-    layout.as_ref().map_or_else(Vec::new, |layout| {
-        layout
-            .fragments()
-            .filter_map(|(rect, fragment)| {
-                let FragmentKind::Box(paint) = &fragment.kind else {
-                    return None;
-                };
-                let axes = paint.user_scroll_max().map(|maximum| maximum > 0.0);
-                (axes != [false; 2]).then_some((rect, axes))
-            })
-            .collect()
-    })
+    layout
+        .as_ref()
+        .map_or_else(Vec::new, |layout| layout.scroll_areas())
 }
 
 fn page_status(page: &Page) -> String {
@@ -4069,25 +4266,113 @@ mod history_tests {
         net::TcpListener,
     };
 
+    // A page whose moving parts start 3,000 pixels below the top.
+    fn moving_page(style: &str, body: &str) -> Session {
+        crate::fonts::initialize();
+        let (sender, _) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        session.viewport = Viewport {
+            width: 360.,
+            height: 240.,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let html = format!(
+            "<!doctype html><style>body{{margin:0}}@keyframes pulse{{from{{opacity:.2}}to{{opacity:1}}}}@keyframes slide{{from{{transform:translateX(-900px)}}to{{transform:translateX(0px)}}}}{style}</style><div style='height:3000px'></div>{body}<div style='height:3000px'></div>"
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read(&mut [0; 4096]).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                html.len()
+            )
+            .unwrap();
+        });
+        session.handle(Command::RefreshPeriod(16_667));
+        session.navigate(Action::Address(origin, None), 0., &AtomicBool::new(false));
+        server.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while session.page.as_ref().unwrap().has_pending_images() {
+            session.poll_scripts();
+            assert!(Instant::now() < until, "images did not load");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        session.render(None, true);
+        session
+    }
+
+    fn scroll_to(session: &mut Session, top: f64) {
+        session.handle(Command::ViewportOffset {
+            position: [0., top],
+            version: session.version,
+            document: session.document,
+        });
+        assert_eq!(session.viewport_offset, top);
+    }
+
+    const PULSE: &str = ".p::before{content:'';display:block;width:40px;height:40px;background:#f00;animation:pulse 1s infinite}";
+    const GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==";
+
     #[test]
     fn decoration_clock_tracks_refresh_and_stops_when_hidden() {
-        let (sender, _views) = mpsc::channel();
-        let mut session = Session::new(sender, Network::default(), 100);
-        let last = Instant::now();
-        session.last_image_frame = Some(last);
-        session.paint_animation = true;
+        let mut session = moving_page(PULSE, "<div class=p></div>");
+        scroll_to(&mut session, 2_900.);
+        let last = session.last_image_frame.unwrap();
         for micros in [16_667, 8_333] {
             session.handle(Command::RefreshPeriod(micros));
             assert_eq!(
-                session.decoration_deadline(),
+                session.motion_deadline(),
                 Some(last + Duration::from_micros(micros))
             );
         }
         session.handle(Command::RefreshPeriod(0));
-        assert_eq!(session.decoration_deadline(), None);
-        session.paint_animation = false;
-        session.handle(Command::RefreshPeriod(8_333));
-        assert_eq!(session.decoration_deadline(), None);
+        assert_eq!(session.motion_deadline(), None);
+    }
+
+    #[test]
+    fn only_visible_animations_request_frames() {
+        let image = format!("<img width=40 height=40 style='display:block' src='{GIF}'>");
+        let background = format!("<div style='height:40px;background-image:url({GIF})'></div>");
+        let slide = PULSE.replace("pulse", "slide");
+        for (name, style, body) in [
+            ("pseudo-element", PULSE, "<div class=p></div>"),
+            ("moving into view", slide.as_str(), "<div class=p></div>"),
+            ("image", "", image.as_str()),
+            ("background", "", background.as_str()),
+        ] {
+            let mut session = moving_page(style, body);
+            assert!(session.has_motion, "{name}");
+            assert_eq!(session.motion_deadline(), None, "{name} below the view");
+            scroll_to(&mut session, 2_900.);
+            assert!(session.motion_deadline().is_some(), "{name} in view");
+            scroll_to(&mut session, 5_000.);
+            assert_eq!(session.motion_deadline(), None, "{name} above the view");
+        }
+    }
+
+    #[test]
+    fn animations_that_paint_nothing_do_not_request_frames() {
+        let clipped = format!(
+            "<div style='height:20px;overflow:hidden'><div style='height:60px'></div><img width=40 height=40 src='{GIF}'></div>"
+        );
+        let hidden = format!("<img width=40 height=40 style='visibility:hidden' src='{GIF}'>");
+        let transparent = format!("<img width=40 height=40 style='opacity:0' src='{GIF}'>");
+        let parent = "<div style='opacity:0'><div class=p></div></div>";
+        let empty = PULSE.replace("background:#f00;", "");
+        for (style, body) in [
+            ("", clipped.as_str()),
+            ("", hidden.as_str()),
+            ("", transparent.as_str()),
+            (PULSE, parent),
+            (empty.as_str(), "<div class=p></div>"),
+        ] {
+            let mut session = moving_page(style, body);
+            assert!(session.has_motion, "{body}");
+            scroll_to(&mut session, 2_900.);
+            assert_eq!(session.motion_deadline(), None, "{body}");
+        }
     }
 
     #[test]
@@ -4640,6 +4925,56 @@ mod history_tests {
     }
 
     #[test]
+    fn flight_offline_retry_and_settings() {
+        crate::fonts::initialize();
+        let (sender, _views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let cancel = AtomicBool::new(false);
+        session.navigate(
+            Action::Address("hayate:settings?section=games".into(), None),
+            0.,
+            &cancel,
+        );
+        let settings = session.page.as_ref().unwrap();
+        assert!(
+            settings
+                .document()
+                .element_by_id("setting-group-flight")
+                .is_some()
+        );
+
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = format!("http://{}/?a=1&b=2", socket.local_addr().unwrap());
+        drop(socket);
+        session.navigate(Action::Address(target.clone(), None), 0., &cancel);
+        let game = session.page.as_mut().unwrap();
+        assert!(game.is_flight());
+        assert_eq!(session.history[session.current].url.as_str(), target);
+        assert_eq!(
+            game.scripts()
+                .evaluate("document.querySelector('aside a').getAttribute('href')")
+                .unwrap(),
+            Value::String(target.as_str().into())
+        );
+        let canvas = game.document().element_by_id("flight").unwrap();
+        let (rect, _) = session
+            .layout
+            .as_ref()
+            .unwrap()
+            .fragments()
+            .find(|(_, fragment)| fragment.node == Some(canvas))
+            .unwrap();
+        let point = (rect.x + 20., rect.y + 20.);
+        session.begin_selection(point);
+        assert!(session.page.as_ref().unwrap().next_timer_delay().is_some());
+        session.extend_selection(point, true);
+        session.handle(Command::RefreshPeriod(0));
+        assert!(session.page.as_ref().unwrap().next_timer_delay().is_none());
+        session.navigate(Action::Back, 0., &cancel);
+        assert_eq!(session.address, "hayate:settings?section=games");
+    }
+
+    #[test]
     fn setup_pointer_drags_the_logo_and_width_slider() {
         crate::fonts::initialize();
         let network = Network::default();
@@ -4752,12 +5087,10 @@ mod history_tests {
                 .unwrap()
                 .fragments()
                 .find_map(|(rect, fragment)| {
-                    let crate::layout::FragmentKind::Text(text) = &fragment.kind else {
+                    let crate::layout::FragmentKind::Box(paint) = &fragment.kind else {
                         return None;
                     };
-                    text.text
-                        .starts_with("Manual")
-                        .then_some((rect, text.background))
+                    paint.inline_box.then_some((rect, paint.background))
                 })
                 .unwrap()
         };
@@ -4872,6 +5205,31 @@ mod history_tests {
         assert_eq!(
             eval(&mut session, "scrollX + scrollY"),
             crate::js::Value::Number(0.)
+        );
+    }
+
+    #[test]
+    fn scroll_regions_follow_transformed_popups() {
+        let document = crate::html::parse(
+            "<!doctype html><style>body{margin:0}</style>
+            <div style='position:absolute;left:0;top:0;transform:translate(100px,50px)'>
+            <div style='width:200px;height:100px;overflow-y:auto'><div style='height:900px'></div></div></div>",
+        );
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let viewport = crate::css::Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        let layout = crate::layout::layout(&document, viewport, &mut measure);
+        let area = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        assert_eq!(
+            frame_scroll_regions(&Some(Arc::new(layout))),
+            [(area, [false, true])]
         );
     }
 

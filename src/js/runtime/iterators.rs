@@ -1275,7 +1275,8 @@ impl Iterator {
             return Ok(None);
         }
         let mut result = Vec::with_capacity(length as usize);
-        for (index, (key, value)) in array.properties.iter().enumerate() {
+        result.extend_from_slice(array.properties.dense_values());
+        for (index, (key, value)) in array.properties.stored_entries().enumerate() {
             if super::array_index(key.units()) != Some(index as u32) {
                 return Ok(None);
             }

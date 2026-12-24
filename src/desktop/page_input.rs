@@ -10,6 +10,7 @@ pub(super) struct Input {
     context: *mut Widget,
     committed: Box<RefCell<String>>,
     pub edited: Cell<bool>,
+    active: Cell<bool>,
     held: HashSet<String>,
 }
 
@@ -35,7 +36,16 @@ impl Input {
             );
             gtk_im_context_set_client_window(self.context, gtk_widget_get_window(canvas));
             gtk_im_context_set_use_preedit(self.context, 0);
-            gtk_im_context_focus_in(self.context);
+            // A script may focus a field while the user types elsewhere, such
+            // as in the address bar. The IME stays there until the page gets keys.
+            if gtk_widget_has_focus(canvas) != 0 {
+                self.activate();
+            }
+        }
+    }
+    fn activate(&self) {
+        if !self.context.is_null() && !self.active.replace(true) {
+            unsafe { gtk_im_context_focus_in(self.context) }
         }
     }
     pub fn position(&self, rect: Rect, scale: f64, scroll: [f64; 2]) {
@@ -60,6 +70,7 @@ impl Input {
         }
         self.committed.borrow_mut().clear();
         self.edited.set(false);
+        self.active.set(false);
         self.held.clear();
     }
     pub fn flush(&self, tab: &Tab) {
@@ -209,6 +220,7 @@ pub(super) fn handle(
         && !modifiers.alt
         && !tab.input.context.is_null()
     {
+        tab.input.activate();
         let consumed = unsafe { gtk_im_context_filter_keypress(tab.input.context, event) } != 0;
         let committed = tab.input.committed.take();
         if !committed.is_empty() {
