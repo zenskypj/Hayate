@@ -2,7 +2,7 @@
 <html lang="ja">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hayate v0.5.0 — Super Fast!</title>
+<title>Hayate v0.5.1 — Super Fast!</title>
 <link rel="icon" href="assets/v050/mark.png">
 <link rel="stylesheet" href="assets/v040/contact.css">
 <style>
@@ -115,88 +115,15 @@ section{padding:50px 0}.tabs{width:100%;font-size:clamp(10px,3vw,14px);gap:0}.ta
 #memory details{margin-top:28px;font-size:13px}
 .cpu .stats{font-size:16px}
 }
-.before-open[hidden] { display:none }
-.countdown:not([hidden]) {
-  display:inline-flex; flex-wrap:wrap; align-items:center; justify-content:center;
-  gap:.65rem 1.25rem; max-width:92%; margin-top:1.35rem; padding:.75rem 1.15rem;
-  background:linear-gradient(155deg,#292e39,#12151c 55%); border:1px solid #525865;
-  border-radius:14px; box-shadow:inset 0 1px #ffffff20,0 8px 24px #0006;
-  color:#fff; font-size:.88rem; font-weight:650;
-}
-a.countdown:hover { border-color:#ff8477 }
-.countdown time { display:block; color:#bbc4d6; font:500 .75rem/1.7 monospace }
-.digits:not(:empty) {
-  width:min(11.8rem,100%); flex:none; padding:.48rem .7rem; border-radius:6px;
-  background:#060f2a; box-shadow:inset 0 2px 8px #000,0 1px #ffffff24;
-}
-.digits svg {
-  display:block; width:100%; height:auto; color:var(--lemon); fill:none; stroke:currentColor; stroke-width:3.2;
-  stroke-linecap:butt; filter:drop-shadow(0 0 4px #eeff6433);
-}
-@media(prefers-reduced-motion:no-preference) {
-  .digits svg { animation:pulse-clock 1s ease-in-out infinite }
-  @keyframes pulse-clock { 50% { opacity:.82 } }
-}
-.seal:not([hidden]) {
-  position:relative; display:grid; place-items:center; padding:5rem 0;
-  pointer-events:none; background:#05081244; border-radius:18px;
-}
-/* Align the two chains to the panel corners even when cards wrap or stack. */
-.chains { position:absolute; inset:0; container-type:size; overflow:hidden; border-radius:inherit }
-.chains::before,.chains::after {
-  content:""; position:absolute; left:50%; top:50%; width:200%; height:24px;
-  background:url(assets/v050/chain.svg) repeat-x center / auto 100%;
-  filter:drop-shadow(0 4px 3px #000);
-  --angle:var(--fallback-angle,15deg);
-  transform:translate(-50%,-50%) rotate(var(--angle));
-}
-.chains::after { transform:translate(-50%,-50%) rotate(calc(-1 * var(--angle))) }
-@supports (transform:rotate(atan2(1cqh,1cqw))) {
-  .chains::before,.chains::after { --angle:atan2(100cqh,100cqw); width:calc(100% + 100cqh) }
-}
-.seal .countdown {
-  position:relative; margin:0; width:min(17rem,92%); flex-direction:column; padding:1rem 1.35rem;
-  border:2px solid #a69570; box-shadow:inset 0 1px #fff4,0 9px 24px #000b;
-  background:linear-gradient(150deg,#383b42,#151820 70%);
-}
-.seal .countdown::before {
-  content:""; position:absolute; bottom:100%; width:42px; height:26px;
-  border:9px solid #a9b4c7; border-bottom:0; border-radius:40px 40px 0 0;
-  box-shadow:inset 0 2px 3px #fff8,0 -2px 4px #0008;
-}
-.seal .countdown::after {
-  content:""; position:absolute; top:0; left:50%; transform:translate(-50%,-50%);
-  width:42px; height:6px; border-radius:2px; background:#e4b15b;
-}
-.seal time { display:inline-block; margin-left:.25em }
-
-.hero .countdown{max-width:100%;gap:14px;background:#071f62;border-color:#ffffff42;box-shadow:0 9px 24px #03156a44}
-.countdown time{color:#e1efff}
-.seal{margin:28px 0 12px}
-.seal:not([hidden]){padding:56px 0 30px}
-.seal .countdown{gap:10px}
-.seal time{display:block;margin:0}
-.seal .countdown>span{text-align:center}
-@media(max-width:760px){
-.hero .countdown{padding:10px 12px;gap:8px;justify-content:space-between;width:min(370px,100%);font-size:12px}
-.hero .digits{width:48%;padding:6px}
-.hero time{font-size:clamp(9px,2.6vw,11px)}
-}
 @media(max-width:1000px){nav{gap:15px}}
 footer{flex-wrap:wrap}
 #availability{font-size:clamp(12px,3.65vw,15px)}
 .release-panel{position:relative;isolation:isolate;margin:26px 0}
 .release-panel .downloads{margin:0}
-.downloads a[aria-disabled]{background:#172e73;color:#b3ccff;cursor:default;filter:blur(1px);opacity:.68}
-.downloads a[aria-disabled] span,.downloads a[aria-disabled]:after{color:inherit}
-.release-panel .seal:not([hidden]){position:absolute;inset:0;margin:0;padding:32px 0 0;background:#00164466;pointer-events:none}
-.release-panel canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5;border-radius:18px}
 .stable-strip{display:flex;align-items:center;gap:18px;flex-wrap:wrap;border:1px solid #ffffff66;border-radius:18px;padding:18px 24px;background:#08279566}
 .stable-strip div{margin-right:auto}
 .stable-strip span{display:block;font-size:13px;color:#deebff}
-.stable{background:var(--lemon);color:#0b2263;padding:11px 21px;border-radius:36px;font-size:15px;text-align:center}
-.live .stable{background:white}
-.hero .unlocked{display:flex;align-items:center;justify-content:center;color:var(--lemon);background:#071f62;border-radius:14px;max-width:100%;margin-top:1.35rem}
+.stable{background:white;color:#0b2263;padding:11px 21px;border-radius:36px;font-size:15px;text-align:center}
 @media(max-width:760px){
 .stable-strip{justify-content:center;gap:12px;padding:18px;text-align:center}
 .stable-strip div{width:100%}
@@ -210,7 +137,6 @@ footer{flex-wrap:wrap}
 .bird{top:48%;transform:translateY(-50%) rotate(-4deg);width:min(56%,83dvh)}
 h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px)}
 .lead{margin-bottom:min(3dvh,28px)}
-.hero .countdown{margin-top:min(2.6dvh,24px)}
 @media(max-width:760px) and (orientation:portrait){
  .sky header{height:clamp(54px,9dvh,78px)}
  .hero{padding:1dvh 0 3dvh}
@@ -229,13 +155,8 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
  .actions{gap:16px}
  .actions>*{font-size:13px}
  .actions .pill{padding:7px 14px}
- .hero .countdown{padding:6px 10px;font-size:12px;gap:10px;width:min(340px,100%);justify-content:space-between}
- .hero .digits{width:49%;padding:5px}
- .hero time{font-size:10px}
 }
 @media(max-height:380px) and (orientation:landscape){
- .hero .countdown{width:min(300px,100%);margin-top:6px;padding:4px 9px}
- .hero .digits{width:44%}
  .hero .lead{line-height:1.3}
  .hero h1{font-size:14dvh}
 }
@@ -308,13 +229,18 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 <header class="wrap"><a class="brand" href="#"><img src="assets/v050/mark.png" alt="">Hayate</a>
 <nav><a href="#speed">速度比較</a><a href="#pv">PV</a><a href="#memory">メモリ</a><a href="#layout">互換性</a><a href="#contact">ご意見</a><a class="pill" href="#download">ダウンロード ↓</a></nav></header>
 <div class="wrap hero">
-<div class="version">Hayate Browser　v0.5.0</div>
+<div class="version">Hayate Browser　v0.5.1</div>
 <div class="headline"><img class="bird" src="assets/v050/mark.png" alt=""><h1>Super <i>Fast!</i></h1></div>
 <div class="lead">シンプルさはそのままに、もっと速く。</div>
 <div class="actions"><a class="pill" href="#speed">速さを比べる <span>↓</span></a><button class="play" id="watch">PVを見る（46秒）</button></div>
-<a hidden class="countdown before-open" href="#download"><span>v0.5.0 公開まで<time datetime="2026-12-24T22:00:00+09:00">2026.12.24 22:00 JST</time></span><span class="digits" role="timer"></span></a>
 </div></div>
 <main>
+<section class="tint" aria-labelledby="search-update"><div class="wrap">
+<div class="label">Windows・Linux　v0.5.1</div>
+<h2 id="search-update">Google 検索の結果を、すぐ下に。</h2>
+<p>「AI による概要」の読み込み表示が何度も縦に並び、検索結果が画面のずっと下に押し出される問題を修正しました。重複する表示は先頭の1組にまとめ、概要の本文が届くと通常どおり表示します。</p>
+<a class="pill" href="#download">PC 版 v0.5.1 をダウンロード ↓</a>
+</div></section>
 <section class="wrap" id="speed">
 <div class="row"><div><div class="label">v0.4.0 → v0.5.0</div><h2>表示まで、何秒？</h2></div>
 <div class="tabs" role="group" aria-label="比較するサイト"></div></div>
@@ -370,23 +296,22 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 </div></section>
 <section class="end" id="download"><div class="wrap">
 <div class="label">Hayate Browser</div><h2>ダウンロード</h2>
-<p id="availability" aria-live="polite">PC 版 v0.5.0 ／ Android 版 v0.5.0-mobile.4</p>
+<p id="availability" aria-live="polite">PC 版 v0.5.1 ／ Android 版 v0.5.0-mobile.4</p>
 <div class="release-panel">
 <div class="downloads">
-<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/HayateBrowser-0.5.0-Windows-x64.exe"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg><b>Windows</b><span>v0.5.0 · インストーラー · x64</span></a>
-<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/HayateBrowser-0.5.0-x86_64.AppImage"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 1C9 1 10 8 9 11 7 15 2 19 5 24l2-2c1-6 5-8 5-10q4 3 8 0c0 2 4 4 5 10l2 2c3-5-2-9-4-13-1-3 0-10-7-10M10 26q6 3 12 0l1 3q-7 3-14 0Z"/><path d="M6 22c-1 2-5 1-4 4 1 2-2 3 2 3l6 2c5 0-1-10-4-9m20 0c1 2 5 1 4 4-1 2 2 3-2 3l-6 2c-5 0 1-10 4-9"/><g fill="white"><ellipse cx="13.5" cy="8" rx="1.7" ry="2.4"/><ellipse cx="18.5" cy="8" rx="1.7" ry="2.4"/><path d="M12 11q4-4 8 0l-4 2Z"/></g><circle cx="14" cy="8" r=".9"/><circle cx="18" cy="8" r=".9"/></svg><b>Linux</b><span>v0.5.0 · AppImage · x86-64</span></a>
-<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/hayate-browser_0.5.0_amd64.deb"><svg aria-hidden="true" viewBox="0 0 32 32"><defs><mask id="ubuntu-gaps"><rect width="32" height="32" fill="white"/><g transform="rotate(0 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(120 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(240 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g></mask></defs><circle cx="16" cy="16" r="10.5" stroke="currentColor" stroke-width="5" fill="none" mask="url(#ubuntu-gaps)"/><circle cx="3" cy="16" r="2.9"/><circle cx="22.5" cy="4.74" r="2.9"/><circle cx="22.5" cy="27.26" r="2.9"/></svg><b>Ubuntu 24.04 / Debian 13</b><span>v0.5.0 · .deb · amd64</span></a>
+<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/HayateBrowser-0.5.1-Windows-x64.exe"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg><b>Windows</b><span>v0.5.1 · インストーラー · x64</span></a>
+<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/HayateBrowser-0.5.1-x86_64.AppImage"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 1C9 1 10 8 9 11 7 15 2 19 5 24l2-2c1-6 5-8 5-10q4 3 8 0c0 2 4 4 5 10l2 2c3-5-2-9-4-13-1-3 0-10-7-10M10 26q6 3 12 0l1 3q-7 3-14 0Z"/><path d="M6 22c-1 2-5 1-4 4 1 2-2 3 2 3l6 2c5 0-1-10-4-9m20 0c1 2 5 1 4 4-1 2 2 3-2 3l-6 2c-5 0 1-10 4-9"/><g fill="white"><ellipse cx="13.5" cy="8" rx="1.7" ry="2.4"/><ellipse cx="18.5" cy="8" rx="1.7" ry="2.4"/><path d="M12 11q4-4 8 0l-4 2Z"/></g><circle cx="14" cy="8" r=".9"/><circle cx="18" cy="8" r=".9"/></svg><b>Linux</b><span>v0.5.1 · AppImage · x86-64</span></a>
+<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/hayate-browser_0.5.1_amd64.deb"><svg aria-hidden="true" viewBox="0 0 32 32"><defs><mask id="ubuntu-gaps"><rect width="32" height="32" fill="white"/><g transform="rotate(0 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(120 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(240 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g></mask></defs><circle cx="16" cy="16" r="10.5" stroke="currentColor" stroke-width="5" fill="none" mask="url(#ubuntu-gaps)"/><circle cx="3" cy="16" r="2.9"/><circle cx="22.5" cy="4.74" r="2.9"/><circle cx="22.5" cy="27.26" r="2.9"/></svg><b>Ubuntu 24.04 / Debian 13</b><span>v0.5.1 · .deb · amd64</span></a>
 <a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/HayateBrowser-0.5.0-mobile.4-Android-debug.apk"><svg aria-hidden="true" viewBox="0 0 32 32"><path fill-rule="evenodd" d="M1 23a15 15 0 0 1 30 0Zm7-6a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0m13 0a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0"/><path stroke="currentColor" stroke-linecap="round" stroke-width="1.8" d="M9 11 5 4m18 7 4-7"/></svg><b>Android 8.0+</b><span>v0.5.0-mobile.4 · デバッグ APK · <wbr>arm64 / x86_64</span></a>
 </div>
-<div class="seal before-open" hidden><div class="chains" aria-hidden="true"></div><div class="countdown"><span>v0.5.0 公開まで<time datetime="2026-12-24T22:00:00+09:00">2026.12.24 22:00 JST</time></span><span class="digits" role="timer"></span></div></div>
 </div>
 <div class="stable-strip">
 <div><strong>旧バージョン</strong><span>Windows・Linux・Android</span></div>
-<a class="stable" href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.4">v0.4.4 をダウンロード ↗</a>
+<a class="stable" href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.0">v0.5.0 をダウンロード ↗</a>
 </div>
 <noscript><a href="https://github.com/zenskypj/Hayate/releases">GitHub で配布ファイルを見る ↗</a></noscript>
 <p>Windows 版は未署名です。Linux 版の実行には Landlock が必要です。</p>
-<div class="links"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.0">リリースノート ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS">PC 版 SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
+<div class="links"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.1">リリースノート ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/SHA256SUMS">PC 版 SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
 </div></section>
   <section id="contact" class="wrap" aria-labelledby="contact-title">
     <div class="label">Hayate Browser</div>
@@ -517,148 +442,6 @@ sites.forEach(([name,item,a,b,time],i)=>{
  $('.tabs').append(btn);
 });
 $('.tabs button').click();
-</script>
-<script>
-function burst(panel){
- if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
- const canvas=document.createElement('canvas');
- canvas.setAttribute('aria-hidden','true');
- const w=panel.clientWidth,h=panel.clientHeight,scale=Math.min(devicePixelRatio,2);
- if(!w||!h)return;
- canvas.width=w*scale;canvas.height=h*scale;
- const ctx=canvas.getContext('2d');
- if(!ctx)return;
- ctx.scale(scale,scale);
- panel.append(canvas);
- const rnd=Math.random, tau=2*Math.PI;
- const particles=Array.from({length:112},(_,i)=>{
-   const angle=rnd()*tau,dist=Math.sqrt(rnd());
-   return {angle,x:Math.cos(angle)*dist*w*.73,y:Math.sin(angle)*dist*h*.76,
-     r:Math.min(w,h)*(.14+rnd()*.32),spin:rnd()*9-4,life:1.1+rnd()*1.25};
- });
- const clouds=['#435878','#8093b5','#c9daf3','#ffffff'].map(color=>{
-   const img=document.createElement('canvas');img.width=img.height=160;
-   const c=img.getContext('2d'),g=c.createRadialGradient(72,60,5,80,80,80);
-   g.addColorStop(0,color);g.addColorStop(.5,color+'b0');g.addColorStop(1,color+'00');
-   c.fillStyle=g;c.fillRect(0,0,160,160);return img;
- });
- const start=performance.now();
- function frame(now){
-   const t=(now-start)/1000;
-   if(t>2.4){canvas.remove();return}
-   ctx.clearRect(0,0,w,h);
-   for(let i=0;i<particles.length;i++){
-     const p=particles[i],smoke=i<68,age=t/p.life;
-     if(age>=1)continue;
-     const travel=1-Math.exp(-t*(smoke?6:3));
-     ctx.save();
-     ctx.translate(w/2+p.x*travel,h/2+p.y*travel+(smoke?-h*.44*age*age:h*t*t*.65));
-     ctx.rotate(p.angle+t*p.spin);
-     if(smoke){
-       const r=p.r*(.42+travel*.65+age*.55);
-       ctx.globalAlpha=.88*(1-age)**1.6;
-       ctx.drawImage(clouds[Math.floor(i/17)],-r,-r,r*2,r*2);
-     }else{
-       ctx.globalAlpha=Math.max(0,1-t);
-       ctx.fillStyle=['#eeff64','#f9fafc','#142958','#ffb53d'][i%4];
-       if(i%3===0){
-         ctx.lineWidth=4;ctx.strokeStyle='#27354c';
-         ctx.beginPath();ctx.ellipse(0,0,11,5,0,0,tau);ctx.stroke();
-         ctx.translate(0,-1);ctx.strokeStyle='#ced9ee';ctx.lineWidth=2;ctx.stroke();
-       }else{
-         ctx.fillRect(-10,-1,12+p.r*.16,2+i%3);
-       }
-     }
-     ctx.restore();
-   }
-   if(t<.42){
-     const r=Math.max(w,h)*(.13+t),g=ctx.createRadialGradient(w/2,h/2,0,w/2,h/2,r);
-     g.addColorStop(0,'#fff');g.addColorStop(.32,'#fff689');g.addColorStop(.6,'#ff852bb0');g.addColorStop(1,'#ff702000');
-     ctx.globalAlpha=1-t/.42;ctx.fillStyle=g;ctx.fillRect(0,0,w,h);ctx.globalAlpha=1;
-   }
-   requestAnimationFrame(frame);
- }
- frame(start);
-}
-// Keep the download gate independent of the interactive browser demo.
-;(() => {
-  const opens = Date.parse(document.querySelector('.countdown time').dateTime)
-  const displays = document.querySelectorAll('.digits')
-  const panels = document.querySelectorAll('.before-open')
-  const segments = ['M2 2H14', 'M15 3V15', 'M15 17V29', 'M2 30H14',
-    'M1 17V29', 'M1 3V15', 'M2 16H14']
-  const masks = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111]
-  let timeout,waiting=false,opened=false
-
-  function digit() {
-    return segments.map(path =>
-      `<path d="${path}"/>`).join('')
-  }
-
-  function tick() {
-    clearTimeout(timeout)
-    const left = opens - Date.now()
-    if(opened)return
-    if (left <= 0) {
-      opened=true
-      const hero=document.querySelector('.hero .countdown')
-      if(waiting){
-        hero.style.width=hero.offsetWidth+'px'
-        hero.style.height=hero.offsetHeight+'px'
-        hero.className='countdown unlocked'
-        hero.textContent='v0.5.0 をダウンロード ↓'
-      }else hero.hidden=true
-      document.querySelector('.seal').hidden=true
-      document.getElementById('download').classList.add('live')
-      if(waiting && left > -5000)burst(document.querySelector('.release-panel'))
-      return
-    }
-    waiting=true
-    panels.forEach(el => el.hidden = false)
-    const seconds = Math.ceil(left / 1000)
-    const h = Math.floor(seconds / 3600)
-    const m = Math.floor(seconds / 60) % 60
-    const s = seconds % 60
-    const value = [h, m, s].map(n => String(n).padStart(2, '0')).join(':')
-    for (const display of displays) {
-      display.setAttribute('aria-label', `残り${h}時間${m}分${s}秒`)
-      if (display.dataset.value?.length !== value.length) {
-        let x = 2
-        const shapes = [...value].map(char => {
-          const colon = char === ':'
-          const shape = colon ? '<path d="M2 9v3M2 21v3"/>' : digit()
-          const group = `<g transform="translate(${x} 0)">${shape}</g>`
-          x += colon ? 10 : 22
-          return group
-        }).join('')
-        display.innerHTML = `<svg aria-hidden="true" viewBox="0 0 ${x - 2} 32">${shapes}</svg>`
-      }
-      // Update only the segments of digits that changed.
-      const groups = display.firstElementChild.children
-      for (let i = 0; i < value.length; i++) {
-        if (value[i] === ':' || display.dataset.value?.[i] === value[i]) continue
-        const bars = groups[i].children
-        for (let bit = 0; bit < bars.length; bit++) {
-          bars[bit].setAttribute('opacity', masks[value[i]] & (1 << bit) ? 1 : .09)
-        }
-      }
-      display.dataset.value = value
-    }
-    timeout = setTimeout(tick, left % 1000 || 1000)
-  }
-
-  // Recheck wall time before hit handling if a background tab throttled its timer.
-  for(const type of ['pointerdown','click','focusin']){
-    document.addEventListener(type,()=>{if(!opened && Date.now()>=opens)tick()},true)
-  }
-  tick()
-  window.addEventListener('pageshow', tick)
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) clearTimeout(timeout)
-    else tick()
-  })
-})()
-
 </script>
 <script src="assets/v040/browsers.js"></script>
 <script src="assets/v040/search-engines.js"></script>
