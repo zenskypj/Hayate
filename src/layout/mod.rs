@@ -3,6 +3,8 @@ mod columns;
 mod flex;
 mod floats;
 mod geometry;
+pub(crate) use grid::UsedGridAxis;
+
 mod grid;
 mod inline;
 mod lists;
@@ -244,7 +246,7 @@ struct Engine<'a, M> {
     measuring_height: Option<NodeId>,
     subgrids: HashMap<NodeId, grid::InheritedGrid>,
     collapsed_tables: HashMap<NodeId, table::collapse::Collapsed>,
-    grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
+    grid_tracks: HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
     viewport_positions: HashMap<NodeId, [Option<f64>; 2]>,
     nested_positions: HashMap<NodeId, (NodeId, usize)>,
     list_numbers: HashMap<NodeId, i64>,
@@ -1005,7 +1007,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let height = f64::from(crate::html::canvas::dimension(node, false));
                 self.intrinsic_replaced(width, raster_dimensions((width, height)).1, &style)
             }
-            NodeKind::Element { name, .. } if name == "img" => {
+            NodeKind::Element { name, .. }
+                if name == "img" || forms::is_image_submitter(self.document.node(id)) =>
+            {
                 if let Some((image_width, image_height)) = self
                     .image_dimensions(id)
                     .or_else(|| style.contained_size(0).map(|w| (w, 0.0)))
@@ -1702,7 +1706,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .as_ref()
                 .map(|image| raster_dimensions((f64::from(image.width), f64::from(image.height))))
                 .or_else(|| Some(raster_dimensions((300.0, 150.0))))
-        } else if node.name() == Some("img") {
+        } else if node.name() == Some("img") || forms::is_image_submitter(node) {
             self.image_dimensions(id)
                 .or_else(|| style.contained_size(0).map(|w| (w, 0.0)))
                 .map(raster_dimensions)
@@ -1845,7 +1849,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height,
                 fragments: vec![Fragment {
                     node: Some(id),
-                    pointer_events: style.pointer_events && style.visible,
+                    pointer_events: !style.inert() && style.pointer_events && style.visible,
                     cursor: style.cursor,
                     rect: Rect {
                         width: contents.width,
@@ -1864,7 +1868,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         },
                         position: style.object_position,
                         visible: style.visible,
-                        selectable: style.user_select != crate::css::UserSelect::None,
+                        selectable: !style.inert()
+                            && style.user_select != crate::css::UserSelect::None,
                     }),
                     children: Vec::new(),
                 }],
@@ -1874,7 +1879,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 height: contents.height.unwrap_or(0.0),
                 fragments: Vec::new(),
             }
-        } else if node.name() == Some("img") {
+        } else if node.name() == Some("img") || forms::is_image_submitter(node) {
             // Sized images can produce a box long before lazy loading begins.
             // Their alternative text wraps inside that box like ordinary text.
             let mut line = inline::Inline::new(contents.width, Rc::clone(&style));
@@ -2270,7 +2275,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         }
         let mut fragment = Fragment {
             node: Some(id),
-            pointer_events: style.pointer_events && style.visible,
+            pointer_events: !style.inert() && style.pointer_events && style.visible,
             cursor: style.cursor,
             rect: Rect {
                 width,
@@ -2391,6 +2396,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     }],
                 };
             }
+            Input::Checkbox if self.forms.indeterminate.contains(&id) => "−".to_owned(),
             Input::Checkbox if self.forms.checked(self.document, id) => "✓".to_owned(),
             Input::Checkbox | Input::Radio | Input::Hidden => String::new(),
             Input::Password if !value.is_empty() => "•".repeat(value.chars().take(2048).count()),
@@ -2552,6 +2558,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         baseline,
                         font_bounds: [metrics.ascent, metrics.descent],
                         underline: false,
+                        line_through: false,
+                        decoration: Default::default(),
                         searchable: false,
                         selectable: false,
                         search_space_before: false,
@@ -2686,6 +2694,8 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 baseline,
                 font_bounds: [metrics.ascent, metrics.descent],
                 underline: false,
+                line_through: false,
+                decoration: Default::default(),
                 searchable: false,
                 selectable: false,
                 search_space_before: false,

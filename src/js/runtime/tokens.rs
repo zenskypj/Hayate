@@ -6,11 +6,17 @@ use super::{
 };
 use crate::html::NodeId;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Iteration {
-    Keys,
-    Values,
-    Entries,
+pub(super) type TokenSource = (NodeId, &'static str);
+
+pub(super) fn reflected(node: &crate::html::Node, property: &str) -> Option<&'static str> {
+    use crate::html::Namespace::*;
+    Some(match (node.namespace()?, node.name()?, property) {
+        (Html, "a" | "area" | "link", "relList") | (Svg | MathMl, "a", "relList") => "rel",
+        (Html, "link", "sizes") => "sizes",
+        (Html, "output", "htmlFor") => "for",
+        (Html, "iframe", "sandbox") => "sandbox",
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,26 +34,9 @@ pub(super) enum Method {
     Toggle,
     Replace,
     Supports,
-    ForEach,
-    Iterate(Iteration),
-    Next,
 }
-
-#[derive(Debug)]
-pub(super) struct TokenIterator {
-    list: ObjectId,
-    index: usize,
-    kind: Iteration,
-}
-
-impl TokenIterator {
-    pub(super) fn trace(&self, mark: &mut super::gc::Mark) {
-        mark.object(self.list);
-    }
-}
-
 impl Realm {
-    pub(super) fn install_tokens(&mut self, element: ObjectId) -> [ObjectId; 2] {
+    pub(super) fn install_tokens(&mut self, element: ObjectId) -> ObjectId {
         let prototype = self.builtin(ObjectKind::Ordinary);
         let tag = self.symbol_key(super::symbols::WellKnown::ToStringTag);
         self.objects[prototype.0]
@@ -56,8 +45,6 @@ impl Realm {
         self.objects[prototype.0]
             .descriptors
             .insert(tag, Attributes::data(false, false, true));
-        let iterator = self.builtin(ObjectKind::Ordinary);
-        self.objects[iterator.0].prototype = self.intrinsics.iterator_prototype;
         for (name, proto) in [("DOMTokenList", prototype), ("Element", element)] {
             let constructor = self.token_function(name, 0, Method::Constructor);
             self.link_constructor(constructor, proto);
@@ -85,34 +72,32 @@ impl Realm {
         }
         let stringify = self.token_function("toString", 0, Method::Value);
         self.install_builtin_method(prototype, "toString", stringify);
-        for (owner, name, len, method) in [
-            (prototype, "item", 1, Method::Item),
-            (prototype, "contains", 1, Method::Contains),
-            (prototype, "add", 0, Method::Add),
-            (prototype, "remove", 0, Method::Remove),
-            (prototype, "toggle", 1, Method::Toggle),
-            (prototype, "replace", 2, Method::Replace),
-            (prototype, "supports", 1, Method::Supports),
-            (prototype, "forEach", 1, Method::ForEach),
-            (prototype, "keys", 0, Method::Iterate(Iteration::Keys)),
-            (prototype, "values", 0, Method::Iterate(Iteration::Values)),
-            (prototype, "entries", 0, Method::Iterate(Iteration::Entries)),
-            (iterator, "next", 0, Method::Next),
+        for (name, len, method) in [
+            ("item", 1, Method::Item),
+            ("contains", 1, Method::Contains),
+            ("add", 0, Method::Add),
+            ("remove", 0, Method::Remove),
+            ("toggle", 1, Method::Toggle),
+            ("replace", 2, Method::Replace),
+            ("supports", 1, Method::Supports),
         ] {
             let function = self.token_function(name, len, method);
-            let object = &mut self.objects[owner.0];
-            object
-                .properties
-                .insert(name.into(), Value::Object(function));
-            object.descriptors.insert(
-                name.into(),
-                Attributes::data(true, owner == prototype, true),
-            );
-            if owner == prototype && name == "values" {
+            self.install_builtin_method(prototype, name, function);
+            self.objects[prototype.0]
+                .descriptors
+                .insert(name.into(), Attributes::data(true, true, true));
+        }
+        let array = self.intrinsics.array_prototype.unwrap();
+        for name in ["keys", "values", "entries", "forEach"] {
+            let Some(Value::Object(function)) = self.own_property(array, &name.into()) else {
+                unreachable!()
+            };
+            self.install_builtin_method(prototype, name, function);
+            if name == "values" {
                 self.install_iterator_alias(prototype, function);
             }
         }
-        [prototype, iterator]
+        prototype
     }
 
     fn token_function(&mut self, name: &str, len: u16, method: Method) -> ObjectId {
@@ -130,18 +115,18 @@ impl Realm {
         id
     }
 
-    pub(super) fn class_attribute(&self, node: NodeId) -> &str {
+    pub(super) fn token_attribute(&self, node: TokenSource) -> &str {
         self.dom
             .as_ref()
             .unwrap()
             .document
-            .node(node)
-            .attribute("class")
+            .node(node.0)
+            .attribute(node.1)
             .unwrap_or_default()
     }
 
-    pub(super) fn token_at(&self, node: NodeId, index: usize) -> Option<Value> {
-        let raw = self.class_attribute(node);
+    pub(super) fn token_at(&self, node: TokenSource, index: usize) -> Option<Value> {
+        let raw = self.token_attribute(node);
         if index >= raw.len() {
             return None;
         }
@@ -149,69 +134,29 @@ impl Realm {
         parts.get_index(index).map(|text| string(text))
     }
 
-    pub(super) fn token_count(&self, node: NodeId) -> usize {
-        ordered(self.class_attribute(node)).len()
+    pub(super) fn token_count(&self, node: TokenSource) -> usize {
+        ordered(self.token_attribute(node)).len()
     }
 
-    fn class_list(&mut self, node: NodeId) -> RuntimeResult<Value> {
-        if let Some(&id) = self.dom.as_ref().unwrap().class_lists.get(&node) {
+    pub(super) fn token_list(&mut self, node: TokenSource) -> RuntimeResult<Value> {
+        if let Some(&id) = self.dom.as_ref().unwrap().token_lists.get(&node) {
             return Ok(Value::Object(id));
         }
         let id = self.object(ObjectKind::DomTokenList(node))?;
         let dom = self.dom.as_mut().unwrap();
-        self.objects[id.0].prototype = Some(dom.token_prototypes[0]);
-        dom.class_lists.insert(node, id);
+        self.objects[id.0].prototype = Some(dom.token_prototype);
+        dom.token_lists.insert(node, id);
         Ok(Value::Object(id))
     }
 
-    fn update_class(&mut self, node: NodeId, value: String) -> RuntimeResult<Value> {
+    fn update_tokens(&mut self, node: TokenSource, value: String) -> RuntimeResult<Value> {
         self.allocate()?;
         self.dom
             .as_mut()
             .unwrap()
             .document
-            .set_attribute(node, "class".into(), Some(value));
+            .set_attribute(node.0, node.1.into(), Some(value));
         Ok(Value::Undefined)
-    }
-
-    pub(super) fn new_token_iterator(
-        &mut self,
-        list: ObjectId,
-        kind: Iteration,
-    ) -> RuntimeResult<ObjectId> {
-        let id = self.object(ObjectKind::TokenIterator(TokenIterator {
-            list,
-            index: 0,
-            kind,
-        }))?;
-        self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().token_prototypes[1]);
-        Ok(id)
-    }
-
-    pub(super) fn token_iterator_next(&mut self, id: ObjectId) -> RuntimeResult<Option<Value>> {
-        let ObjectKind::TokenIterator(TokenIterator { list, index, kind }) =
-            self.objects[id.0].kind
-        else {
-            return Err(type_error("incompatible DOMTokenList iterator receiver"));
-        };
-        let ObjectKind::DomTokenList(node) = self.objects[list.0].kind else {
-            unreachable!()
-        };
-        self.charge(1 + self.class_attribute(node).len() / 8)?;
-        let Some(token) = self.token_at(node, index) else {
-            return Ok(None);
-        };
-        let value = match kind {
-            Iteration::Keys => Value::Number(index as f64),
-            Iteration::Values => token,
-            Iteration::Entries => {
-                self.array_values([Value::Number(index as f64), token].into_iter())?
-            }
-        };
-        if let ObjectKind::TokenIterator(iterator) = &mut self.objects[id.0].kind {
-            iterator.index += 1;
-        }
-        Ok(Some(value))
     }
 
     pub(super) fn token_native(
@@ -242,52 +187,72 @@ impl Realm {
                 return Err(type_error("expected an element"));
             }
             if matches!(method, Method::GetClass) {
-                return self.class_list(node);
+                return self.token_list((node, "class"));
             }
             let text = self.token_text(first(args)?)?;
-            return self.update_class(node, text);
-        }
-        if matches!(method, Method::Next) {
-            let value = self.token_iterator_next(id)?;
-            let result = self.object(ObjectKind::Ordinary)?;
-            self.set_property(result, "done".into(), Value::Boolean(value.is_none()))?;
-            self.set_property(result, "value".into(), value.unwrap_or(Value::Undefined))?;
-            return Ok(Value::Object(result));
+            return self.update_tokens((node, "class"), text);
         }
         let ObjectKind::DomTokenList(node) = self.objects[id.0].kind else {
             return Err(type_error("expected a DOMTokenList"));
         };
         match method {
             Method::Length => {
-                self.charge(1 + self.class_attribute(node).len() / 8)?;
+                self.charge(1 + self.token_attribute(node).len() / 8)?;
                 Ok(Value::Number(self.token_count(node) as f64))
             }
             Method::Value => {
-                self.charge(1 + self.class_attribute(node).len() / 8)?;
-                Ok(string(self.class_attribute(node)))
+                self.charge(1 + self.token_attribute(node).len() / 8)?;
+                Ok(string(self.token_attribute(node)))
             }
             Method::SetValue => {
                 let value = self.token_text(first(args)?)?;
-                self.update_class(node, value)
+                self.update_tokens(node, value)
             }
             Method::Item => {
                 let index = to_u32(self.as_number(first(args)?)?) as usize;
-                self.charge(1 + self.class_attribute(node).len() / 8)?;
+                self.charge(1 + self.token_attribute(node).len() / 8)?;
                 Ok(self.token_at(node, index).unwrap_or(Value::Null))
             }
             Method::Contains => {
                 let text = self.token_text(first(args)?)?;
-                self.charge(1 + self.class_attribute(node).len() / 8)?;
+                self.charge(1 + self.token_attribute(node).len() / 8)?;
                 Ok(Value::Boolean(
-                    split(self.class_attribute(node)).any(|token| token == text),
+                    split(self.token_attribute(node)).any(|token| token == text),
                 ))
             }
             Method::Supports => {
-                self.token_text(first(args)?)?;
-                Err(type_error("class has no predefined supported tokens"))
+                let value = self.token_text(first(args)?)?.to_ascii_lowercase();
+                let supported = match node.1 {
+                    "rel" => {
+                        matches!(value.as_str(), "noopener" | "noreferrer" | "opener")
+                            || self.dom.as_ref().unwrap().document.node(node.0).name()
+                                == Some("link")
+                                && matches!(
+                                    value.as_str(),
+                                    "stylesheet" | "preload" | "modulepreload" | "icon"
+                                )
+                    }
+                    "sandbox" => matches!(
+                        value.as_str(),
+                        "allow-forms"
+                            | "allow-modals"
+                            | "allow-pointer-lock"
+                            | "allow-popups"
+                            | "allow-same-origin"
+                            | "allow-scripts"
+                            | "allow-top-navigation"
+                            | "allow-downloads"
+                            | "allow-popups-to-escape-sandbox"
+                            | "allow-top-navigation-by-user-activation"
+                    ),
+                    _ => {
+                        return Err(type_error(
+                            "This attribute has no predefined supported tokens",
+                        ));
+                    }
+                };
+                Ok(Value::Boolean(supported))
             }
-            Method::Iterate(kind) => self.new_token_iterator(id, kind).map(Value::Object),
-            Method::ForEach => self.token_for_each(id, node, args),
             Method::Add | Method::Remove | Method::Toggle | Method::Replace => {
                 self.change_tokens(node, method, args)
             }
@@ -295,37 +260,9 @@ impl Realm {
         }
     }
 
-    fn token_for_each(
-        &mut self,
-        id: ObjectId,
-        node: NodeId,
-        args: Vec<Value>,
-    ) -> RuntimeResult<Value> {
-        let mut args = args.into_iter();
-        let callback = args.next().unwrap_or(Value::Undefined);
-        if !self.callable(&callback) {
-            return Err(type_error("expected a callback"));
-        }
-        let this = args.next().unwrap_or(Value::Undefined);
-        let mut index = 0;
-        loop {
-            self.charge(1 + self.class_attribute(node).len() / 8)?;
-            let Some(token) = self.token_at(node, index) else {
-                break;
-            };
-            self.call(
-                callback.clone(),
-                this.clone(),
-                vec![token, Value::Number(index as f64), Value::Object(id)],
-            )?;
-            index += 1;
-        }
-        Ok(Value::Undefined)
-    }
-
     fn change_tokens(
         &mut self,
-        node: NodeId,
+        node: TokenSource,
         method: Method,
         args: Vec<Value>,
     ) -> RuntimeResult<Value> {
@@ -378,8 +315,8 @@ impl Realm {
                 self.dom_exception(name.into(), message.into())?,
             ));
         }
-        self.charge(1 + self.class_attribute(node).len() / 8)?;
-        let mut set = ordered(self.class_attribute(node));
+        self.charge(1 + self.token_attribute(node).len() / 8)?;
+        let mut set = ordered(self.token_attribute(node));
         let result = match method {
             Method::Add => {
                 set.extend(names.iter().map(String::as_str));
@@ -425,12 +362,12 @@ impl Realm {
                 .as_ref()
                 .unwrap()
                 .document
-                .node(node)
-                .attribute("class")
+                .node(node.0)
+                .attribute(node.1)
                 .is_some()
         {
             let value = set.into_iter().collect::<Vec<_>>().join(" ");
-            self.update_class(node, value)?;
+            self.update_tokens(node, value)?;
         }
         Ok(result)
     }

@@ -19,3 +19,23 @@
         }));
     });
 })();
+
+// The upstream testdriver performs visibility and hit testing first.
+// Complete its promise only after the headless page processes the input.
+window.addEventListener("DOMContentLoaded", function () {
+    if (!window.test_driver_internal) return;
+    const pending = new Map();
+    let serial = 0;
+    window.__hayateFinishClick = function (id) {
+        const resolve = pending.get(id);
+        pending.delete(id);
+        if (resolve) resolve();
+    };
+    window.test_driver_internal.click = function (element, point) {
+        if (element.ownerDocument !== document) return Promise.reject(new Error("Unsupported frame"));
+        return new Promise(function (resolve) {
+            pending.set(++serial, resolve);
+            console.log("__HAYATE_WPT_CLICK__" + JSON.stringify([serial, point.x, point.y, window.scrollX, window.scrollY]));
+        });
+    };
+});

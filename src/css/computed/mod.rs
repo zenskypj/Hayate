@@ -3,16 +3,20 @@ mod animation;
 pub(super) mod aspect;
 pub use aspect::AspectRatio;
 mod background;
+pub(super) mod borders;
 pub(crate) use animation::PaintAnimation;
 pub(crate) use background::BackgroundBox;
 mod transition;
 pub(crate) use transition::TransitionState;
 pub(super) mod contain;
+pub(super) mod decorations;
+pub(crate) use decorations::{Decoration, LineStyle};
 mod filter;
 pub(super) mod flex;
 pub(super) mod font;
-mod grid;
+pub(super) mod grid;
 mod keywords;
+mod markers;
 mod math_serialization;
 pub(crate) use filter::ColorFilter;
 mod paint_image;
@@ -153,7 +157,7 @@ keywords!(TextOverflow: "clip" => Clip, "ellipsis" => Ellipsis);
 keywords!(OverflowWrap: "normal" => Normal, "break-word" => BreakWord, "anywhere" => Anywhere);
 keywords!(WordBreak: "normal" => Normal, "break-word" => BreakWord, "break-all" => BreakAll,
     "keep-all" => KeepAll, "keep-hangul" => KeepHangul, "manual" => Manual, "auto-phrase" => AutoPhrase);
-keywords!(UserSelect: "auto" => Auto, "none" => None, "text" => Text, "all" => All);
+keywords!(UserSelect: "contain" => Contain, "auto" => Auto, "none" => None, "text" => Text, "all" => All);
 keywords!(Cursor: "auto" => Auto, "default" => Default, "pointer" => Pointer, "text" => Text,
     "vertical-text" => VerticalText, "crosshair" => Crosshair, "move" => Move, "grab" => Grab,
     "grabbing" => Grabbing, "not-allowed" => NotAllowed, "no-drop" => NoDrop, "wait" => Wait,
@@ -489,6 +493,8 @@ pub struct ComputedStyle {
     pub(crate) user_select: UserSelect,
     pub(crate) cursor: Cursor,
     pub underline: bool,
+    pub line_through: bool,
+    pub(crate) decoration: Decoration,
     pub width: Size,
     pub height: Size,
     pub min_width: Size,
@@ -628,6 +634,8 @@ impl Default for ComputedStyle {
             user_select: UserSelect::Auto,
             cursor: Cursor::Auto,
             underline: false,
+            line_through: false,
+            decoration: Decoration::default(),
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -1175,6 +1183,7 @@ impl Cascade {
             })
             .unwrap_or_else(|| parent.font.language.clone());
         result.font.features = result.typography.font_features();
+        result.resolve_decoration();
         result
     }
 }
@@ -1230,6 +1239,16 @@ impl ComputedStyle {
 
     pub(crate) fn break_anywhere(&self) -> bool {
         self.typography.get("line-break") == Some("anywhere")
+    }
+    pub(crate) fn inert(&self) -> bool {
+        self.typography.get("interactivity") == Some("inert")
+    }
+    pub(crate) fn overflow_marker(&self) -> Option<String> {
+        let input = self.typography.get("text-overflow")?;
+        match super::syntax::group(input).pop()? {
+            Component::Token(Token::String(s)) => Some(s),
+            _ => None,
+        }
     }
     pub(crate) fn text_wrap_style(&self) -> &str {
         self.typography.get("text-wrap-style").unwrap_or("auto")
@@ -1332,6 +1351,8 @@ impl ComputedStyle {
             writing_mode: parent.writing_mode,
             right_to_left: parent.right_to_left,
             underline: parent.underline,
+            line_through: parent.line_through,
+            decoration: parent.decoration,
             visible: parent.visible,
             pointer_events: parent.pointer_events,
             border_spacing: parent.border_spacing,
@@ -1403,6 +1424,8 @@ impl ComputedStyle {
                 | ("contain-intrinsic-block-size", true) => "contain-intrinsic-width",
                 ("contain-intrinsic-block-size", false)
                 | ("contain-intrinsic-inline-size", true) => "contain-intrinsic-height",
+                ("overflow-block", true) | ("overflow-inline", false) => "overflow-x",
+                ("overflow-block", false) | ("overflow-inline", true) => "overflow-y",
                 ("inline-size", false) | ("block-size", true) => "width",
                 ("block-size", false) | ("inline-size", true) => "height",
                 ("min-inline-size", false) | ("min-block-size", true) => "min-width",
@@ -1469,7 +1492,20 @@ impl ComputedStyle {
                     return true;
                 }
             }
-            "text-overflow" => parsed!(text_overflow, TextOverflow),
+            "text-overflow" => {
+                let (kind, marker) = if let Some(s) = wide(false) {
+                    (s.text_overflow, s.typography.get(name).map(str::to_owned))
+                } else if let Some(v @ Component::Token(Token::String(_))) = first {
+                    (TextOverflow::Ellipsis, Some(math_serialization::raw(v)))
+                } else if let Some(k) = first.and_then(TextOverflow::parse) {
+                    (k, None)
+                } else {
+                    return false;
+                };
+                self.text_overflow = kind;
+                self.typography.store(name, marker);
+                return true;
+            }
             "line-clamp" => field!(line_clamp, false, first.and_then(clamp_lines)),
             "-webkit-line-clamp" => field!(legacy_line_clamp, false, first.and_then(clamp_lines)),
             "-webkit-box-orient" => field!(
@@ -1528,42 +1564,26 @@ impl ComputedStyle {
             }
 
             "list-style-type" => {
-                field!(list_style_type, true, first.and_then(ListStyleType::parse))
+                if let Some(source) = wide(true) {
+                    self.list_style_type = source.list_style_type;
+                    self.typography
+                        .store(name, source.typography.get(name).map(str::to_owned));
+                } else if let Some(v) = first
+                    && let Some(text) = markers::kind(v)
+                {
+                    let kind = ListStyleType::parse(v);
+                    self.list_style_type = kind.unwrap_or(ListStyleType::Decimal);
+                    self.typography.store(name, kind.is_none().then_some(text));
+                } else {
+                    return false;
+                }
+                return true;
             }
             "list-style-position" => field!(
                 list_style_position,
                 true,
                 first.and_then(ListStylePosition::parse)
             ),
-            "list-style" => {
-                if let Some(style) = wide(true) {
-                    self.list_style_type = style.list_style_type;
-                    self.list_style_position = style.list_style_position;
-                    return true;
-                }
-                let mut kind = None;
-                let mut position = None;
-                let mut none = false;
-                for value in &values {
-                    match (ListStyleType::parse(value), ListStylePosition::parse(value)) {
-                        (Some(ListStyleType::None), _) if !none => none = true,
-                        (Some(value), _) if value != ListStyleType::None && kind.is_none() => {
-                            kind = Some(value)
-                        }
-                        (_, Some(value)) if position.is_none() => position = Some(value),
-                        _ => return false,
-                    }
-                }
-                if !values.is_empty() {
-                    self.list_style_type = kind.unwrap_or(if none {
-                        ListStyleType::None
-                    } else {
-                        ListStyleType::Disc
-                    });
-                    self.list_style_position = position.unwrap_or(ListStylePosition::Outside);
-                    return true;
-                }
-            }
             "font" => {
                 if let Some(style) = wide(true) {
                     self.typography.reset_font(&style.typography);
@@ -2002,30 +2022,40 @@ impl ComputedStyle {
                 first.and_then(|value| {
                     if word.as_deref() == Some("normal") {
                         Some(LineHeight::Normal)
-                    } else if let Some(number) = number(value).filter(|value| *value >= 0.0) {
-                        Some(LineHeight::Factor(number))
+                    } else if let Some(n) = flex::factor(value, units) {
+                        Some(LineHeight::Factor(n))
                     } else {
-                        length(value, units)
-                            .map(|value| value.resolve(units.font))
-                            .filter(|value| *value >= 0.0)
-                            .map(LineHeight::Pixels)
+                        let px = length(value, units)?.resolve(units.font);
+                        (px >= 0. || matches!(value, Component::Function { .. }))
+                            .then_some(LineHeight::Pixels(px.max(0.)))
                     }
                 })
             ),
-            "text-decoration" | "text-decoration-line" => {
-                field!(
-                    underline,
-                    false,
-                    if word.as_deref() == Some("none") {
-                        Some(false)
-                    } else if values.iter().any(|value| ident(value)
-                        .is_some_and(|word| word.eq_ignore_ascii_case("underline")))
-                    {
-                        Some(true)
-                    } else {
-                        None
+            "vertical-align" | "list-style" | "text-decoration" | "text-emphasis" | "outline"
+            | "column-rule" | "columns" | "border-image" => {
+                let Some(parts) = decorations::expand(name, input) else {
+                    return false;
+                };
+                let mut next = self.clone();
+                for (key, part) in decorations::longhands(name).iter().zip(parts) {
+                    if !next.apply(key, &part, parent, initial, units) {
+                        return false;
                     }
-                )
+                }
+                *self = next;
+                return true;
+            }
+            "text-decoration-line" => {
+                if !self
+                    .typography
+                    .set(name, input, units, wide(false).map(|s| &s.typography))
+                {
+                    return false;
+                }
+                let lines = self.typography.get(name).unwrap_or("none");
+                self.underline = lines.split_whitespace().any(|v| v == "underline");
+                self.line_through = lines.split_whitespace().any(|v| v == "line-through");
+                return true;
             }
             "size" | "min-size" | "max-size" | "overscroll-behavior" => {
                 let (x, y) = match values.as_slice() {
@@ -2248,6 +2278,9 @@ impl ComputedStyle {
                     "" => indices.to_vec(),
                     _ => return false,
                 };
+                if targets.len() == 1 && !property.is_empty() && values.len() != 1 {
+                    return false;
+                }
                 let wide_border = wide(false).map(|style| style.border);
                 match property {
                     "" => {
@@ -2383,9 +2416,16 @@ impl ComputedStyle {
                 border_spacing,
                 true,
                 match values.as_slice() {
-                    [gap] => non_negative_length(gap, units).map(|gap| [gap; 2]),
+                    _ if values
+                        .iter()
+                        .any(|v| matches!(v, Component::Token(Token::Percentage(_)))) =>
+                        None,
+                    [gap] => non_negative_length(gap, units)
+                        .filter(|v| v.percent == 0.)
+                        .map(|gap| [gap; 2]),
                     [horizontal, vertical] => non_negative_length(horizontal, units)
                         .zip(non_negative_length(vertical, units))
+                        .filter(|(x, y)| x.percent == 0. && y.percent == 0.)
                         .map(|(x, y)| [x, y]),
                     _ => None,
                 }
@@ -2461,11 +2501,34 @@ impl ComputedStyle {
                     _ => None,
                 }
             ),
-            "vertical-align" => field!(
-                vertical_align,
-                false,
-                first.and_then(|v| VerticalAlign::parse(v, units))
-            ),
+            "alignment-baseline" | "baseline-shift" => {
+                if !self
+                    .typography
+                    .set(name, input, units, wide(false).map(|s| &s.typography))
+                {
+                    return false;
+                }
+                let align = self
+                    .typography
+                    .get("alignment-baseline")
+                    .unwrap_or("baseline");
+                let shift = self.typography.get("baseline-shift").unwrap_or("0px");
+                self.vertical_align = match shift {
+                    "0px" | "0%" => match align {
+                        "central" | "-webkit-baseline-middle" => VerticalAlign::BaselineMiddle,
+                        "middle" => VerticalAlign::Middle,
+                        "text-top" => VerticalAlign::TextTop,
+                        "text-bottom" => VerticalAlign::TextBottom,
+                        _ => VerticalAlign::Baseline,
+                    },
+                    "center" => VerticalAlign::BaselineMiddle,
+                    _ => super::syntax::group(shift)
+                        .first()
+                        .and_then(|v| VerticalAlign::parse(v, units))
+                        .unwrap_or(VerticalAlign::Baseline),
+                };
+                return true;
+            }
             "caption-side" => field!(caption_side, true, first.and_then(CaptionSide::parse)),
             "clip" => field!(
                 clip_rect,
@@ -2577,6 +2640,11 @@ impl ComputedStyle {
                 } else {
                     return false;
                 };
+                let text = match wide(false) {
+                    Some(s) => s.typography.get(name).map(str::to_owned),
+                    None => Some(grid::tracks_css(input, Some(units))),
+                };
+                self.typography.store(name, text);
                 if row {
                     (
                         self.grid_rows,
@@ -2595,67 +2663,62 @@ impl ComputedStyle {
                 return true;
             }
             "grid-template-areas" => field!(grid_areas, false, grid::areas(&values)),
-            "grid-template" => {
-                if let Some(style) = wide(false) {
-                    self.subgrid_rows = style.subgrid_rows;
-                    self.subgrid_columns = style.subgrid_columns;
-                    self.grid_rows.clone_from(&style.grid_rows);
-                    self.grid_columns.clone_from(&style.grid_columns);
-                    self.grid_row_lines.clone_from(&style.grid_row_lines);
-                    self.grid_column_lines.clone_from(&style.grid_column_lines);
-                    self.grid_row_repeat.clone_from(&style.grid_row_repeat);
-                    self.grid_column_repeat
-                        .clone_from(&style.grid_column_repeat);
-                    self.grid_areas.clone_from(&style.grid_areas);
-                    return true;
+            "grid-template" | "grid" => {
+                let Some(parts) = grid::template::expand(name, input) else {
+                    return false;
+                };
+                let mut next = self.clone();
+                for (key, part) in crate::css::cssom::group(name).iter().zip(parts) {
+                    if !next.apply(key, &part, parent, initial, units) {
+                        return false;
+                    }
                 }
-                if let [rows, columns] = values
-                    .split(|value| matches!(value, Component::Token(Token::Delim('/'))))
-                    .collect::<Vec<_>>()
-                    .as_slice()
-                    && let Some((row_tracks, row_repeat)) = grid::track_list(rows, units)
-                    && let Some((column_tracks, column_repeat)) = grid::track_list(columns, units)
-                {
-                    self.subgrid_rows = false;
-                    self.subgrid_columns = false;
-                    (self.grid_rows, self.grid_columns, self.grid_areas) =
-                        (row_tracks, column_tracks, GridAreas::default());
-                    self.grid_row_lines = grid::line_names(rows);
-                    self.grid_column_lines = grid::line_names(columns);
-                    self.grid_row_repeat = row_repeat;
-                    self.grid_column_repeat = column_repeat;
-                    return true;
-                }
-                if let Some((rows, columns, areas)) = grid::template(&values, units) {
-                    self.subgrid_rows = false;
-                    self.subgrid_columns = false;
-                    self.grid_row_lines.clear();
-                    self.grid_column_lines.clear();
-                    self.grid_row_repeat = None;
-                    self.grid_column_repeat = None;
-                    (self.grid_rows, self.grid_columns, self.grid_areas) = (rows, columns, areas);
-                    return true;
-                }
+                *self = next;
+                return true;
             }
-            "grid-auto-columns" => field!(auto_columns, false, grid::tracks(&values, units)),
-            "grid-auto-rows" => field!(auto_rows, false, grid::tracks(&values, units)),
-            "grid-column" => field!(grid_column, false, grid::placement(&values)),
-            "grid-row" => field!(grid_row, false, grid::placement(&values)),
+            "grid-auto-columns" | "grid-auto-rows" => {
+                let row = name == "grid-auto-rows";
+                let (tracks, text) = if let Some(s) = wide(false) {
+                    (
+                        if row {
+                            s.auto_rows.clone()
+                        } else {
+                            s.auto_columns.clone()
+                        },
+                        s.typography.get(name).map(str::to_owned),
+                    )
+                } else if let Some(tracks) = grid::auto_tracks(&values, units) {
+                    (tracks, Some(grid::tracks_css(input, Some(units))))
+                } else {
+                    return false;
+                };
+                if row {
+                    self.auto_rows = tracks
+                } else {
+                    self.auto_columns = tracks
+                }
+                self.typography.store(name, text);
+                return true;
+            }
+            "grid-column" => field!(grid_column, false, grid::placement(&values, units)),
+            "grid-row" => field!(grid_row, false, grid::placement(&values, units)),
             "grid-area" => {
                 if let Some(style) = wide(false) {
                     self.grid_row.clone_from(&style.grid_row);
                     self.grid_column.clone_from(&style.grid_column);
                     return true;
                 }
-                if let Some((row, column)) = grid::area(&values) {
+                if let Some((row, column)) = grid::area(&values, units) {
                     (self.grid_row, self.grid_column) = (row, column);
                     return true;
                 }
             }
-            "grid-column-start" => field!(grid_column.start, false, grid::line(&values)),
-            "grid-column-end" => field!(grid_column.end, false, grid::line(&values)),
-            "grid-row-start" => field!(grid_row.start, false, grid::line(&values)),
-            "grid-row-end" => field!(grid_row.end, false, grid::line(&values)),
+            "grid-column-start" => {
+                field!(grid_column.start, false, grid::resolve_line(&values, units))
+            }
+            "grid-column-end" => field!(grid_column.end, false, grid::resolve_line(&values, units)),
+            "grid-row-start" => field!(grid_row.start, false, grid::resolve_line(&values, units)),
+            "grid-row-end" => field!(grid_row.end, false, grid::resolve_line(&values, units)),
             "grid-auto-flow" => field!(grid_auto_flow, false, grid::auto_flow(&values)),
 
             "row-gap" | "grid-row-gap" => {
@@ -2724,32 +2787,34 @@ impl ComputedStyle {
                     }
                 })
             ),
-            "columns" => {
-                if let Some(style) = wide(false) {
-                    (self.column_count, self.column_width) =
-                        (style.column_count, style.column_width);
-                    return true;
+            "break-after" => {
+                if !self
+                    .typography
+                    .set(name, input, units, wide(false).map(|s| &s.typography))
+                {
+                    return false;
                 }
-                if let Some((count, width)) = columns(&values, units) {
-                    (self.column_count, self.column_width) = (count, width);
-                    return true;
-                }
+                self.keep_with_next_column =
+                    matches!(self.typography.get(name), Some("avoid" | "avoid-column"));
+                return true;
             }
-            "break-after" => field!(
-                keep_with_next_column,
-                false,
-                word.as_deref().and_then(|value| match value {
-                    "avoid" | "avoid-column" => Some(true),
-                    "auto" | "always" | "page" | "column" | "avoid-page" | "left" | "right"
-                    | "recto" | "verso" => Some(false),
-                    _ => None,
-                })
-            ),
-            "border" => field!(
-                border,
-                false,
-                border_shorthand(&values, units, self.color).map(|border| [border; 4])
-            ),
+            "border" => {
+                if let Some(style) = wide(false) {
+                    self.border = style.border;
+                    for key in borders::IMAGE {
+                        self.typography
+                            .store(key, style.typography.get(key).map(str::to_owned))
+                    }
+                } else if let Some(border) = border_shorthand(&values, units, self.color) {
+                    self.border = [border; 4];
+                    for key in borders::IMAGE {
+                        self.typography.store(key, None)
+                    }
+                } else {
+                    return false;
+                }
+                return true;
+            }
             "border-width" | "border-color" | "border-style" => {
                 if let Some(style) = wide(false) {
                     for (border, source) in self.border.iter_mut().zip(style.border) {
@@ -3039,10 +3104,6 @@ pub(super) fn supports_declaration(name: &str, value: &[Component]) -> bool {
     if has_variables {
         let initial_value = [Component::Token(Token::Ident("initial".into()))];
         return test.apply(name, &initial_value, &initial, &initial, units);
-    }
-    // These shorthands currently render only a subset of their layers or decorations.
-    if matches!(name, "text-decoration" | "text-decoration-line") && non_space(value).len() != 1 {
-        return false;
     }
     let resolved;
     let value = if contains_function(value, "env") {
@@ -3396,13 +3457,19 @@ fn border_shorthand(values: &[&Component], units: Units, current: Color) -> Opti
 }
 
 fn column_count(value: &Component) -> Option<usize> {
+    if matches!(value,Component::Token(Token::Number(n)) if !n.integer) {
+        return None;
+    }
     number(value)
         .filter(|value| *value >= 1.0 && value.fract() == 0.0)
         .map(|value| value as usize)
 }
 
 fn column_width(value: &Component, units: Units) -> Option<Length> {
-    length(value, units).filter(|length| length.percent == 0.0 && length.pixels > 0.0)
+    if matches!(value, Component::Token(Token::Percentage(_))) {
+        return None;
+    }
+    non_negative_length(value, units).filter(|length| length.percent == 0.0)
 }
 
 fn columns(values: &[&Component], units: Units) -> Option<(Option<usize>, Option<Length>)> {

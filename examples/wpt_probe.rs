@@ -39,7 +39,12 @@ fn probe(
     let harness = matches!(kind, "testharness" | "test262");
     let network = Network::default()
         .with_viewport(viewport)
+        .with_conformance_timeout(timeout)
         .with_conformance_test_ca(&std::fs::read(ca)?)?;
+    let network = match kind {
+        "testharness" | "reftest" | "crashtest" => network.with_wpt_allocations(),
+        _ => network,
+    };
     let cancel = AtomicBool::new(false);
     let mut page = network.load(address(url)?, &cancel)?;
     if page.status().is_some_and(|status| status >= 400) {
@@ -50,6 +55,18 @@ fn probe(
     let mut quiet_since = Instant::now();
     loop {
         for line in page.scripts().take_output() {
+            if kind == "testharness"
+                && let Some(command) = line.strip_prefix("__HAYATE_WPT_CLICK__")
+            {
+                let (serial, x, y, sx, sy): (u32, f64, f64, f64, f64) =
+                    serde_json::from_str(command)?;
+                if !(0.0..viewport.width).contains(&x) || !(0.0..viewport.height).contains(&y) {
+                    return Err("Click outside viewport".into());
+                }
+                page.click_at(&network, viewport, (x + sx, y + sy), &cancel, &mut measure)?;
+                page.scripts()
+                    .evaluate(&format!("window.__hayateFinishClick({serial})"))?;
+            }
             if harness && let Some(report) = line.strip_prefix(REPORT) {
                 let report = serde_json::from_str::<Value>(report)?;
                 if kind == "test262"

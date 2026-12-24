@@ -190,8 +190,7 @@ impl Realm {
             Method::FormData => {
                 let entries = super::form_data::decode(&bytes, mime)?;
                 self.charge(1 + entries.len())?;
-                let form = self.object(ObjectKind::FormData(entries))?;
-                self.objects[form.0].prototype = self.intrinsics.form_data_prototype;
+                let form = self.new_form_data(entries)?;
                 Value::Object(form)
             }
             Method::Text | Method::Json => {

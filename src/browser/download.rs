@@ -319,7 +319,7 @@ fn safe_name(value: &str) -> Option<String> {
     Some(name)
 }
 
-pub(super) fn filename(url: &Url, header: Option<String>, hint: Option<&str>) -> String {
+pub(crate) fn filename(url: &Url, header: Option<String>, hint: Option<&str>) -> String {
     header
         .as_deref()
         .and_then(safe_name)

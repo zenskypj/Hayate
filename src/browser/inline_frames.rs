@@ -798,9 +798,8 @@ impl Page {
                 forms::input(child.document().node(target)),
                 Some(forms::Input::Checkbox | forms::Input::Radio)
             )
-            && child.scripts().click(target).unwrap_or(false)
         {
-            let _ = child.scripts().toggle_control(target);
+            let _ = child.scripts().click(target);
         }
         true
     }
@@ -861,13 +860,6 @@ impl Page {
         let target = std::iter::successors(Some(node), |&id| child.document().node(id).parent)
             .find(|&id| child.document().node(id).name().is_some())
             .unwrap_or(node);
-        if !input.middle {
-            let doc = child.document();
-            let focused = std::iter::once(target)
-                .chain(forms::ancestors(doc, target))
-                .find(|&node| forms::focusable(doc, node));
-            let _ = child.scripts().focus_element(focused);
-        }
         if !child
             .scripts()
             .pointer_click(target, input)
@@ -889,22 +881,7 @@ impl Page {
                 if !input.middle {
                     let doc = child.document();
                     let elements = std::iter::successors(Some(target), |&id| doc.node(id).parent);
-                    let control = elements.clone().find_map(|id| {
-                        let node = doc.node(id);
-                        if forms::is_html(node, "label") {
-                            forms::label_control(doc, id)
-                        } else {
-                            forms::input(node).map(|_| id)
-                        }
-                    });
-                    if let Some(control) = control.filter(|&id| !forms::disabled(doc, id))
-                        && matches!(
-                            forms::input(doc.node(control)),
-                            Some(forms::Input::Checkbox | forms::Input::Radio)
-                        )
-                    {
-                        let _ = child.scripts().toggle_control(control);
-                    } else if let Some(details) = elements
+                    if let Some(details) = elements
                         .clone()
                         .find_map(|id| forms::details_for_summary(doc, id))
                     {

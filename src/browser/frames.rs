@@ -240,22 +240,27 @@ impl Page {
         measure: &mut impl TextMeasurer,
     ) -> Result<(), LoadError> {
         let (layout, _) = self.render_layout(viewport, measure, 1.0);
+        let [left, top] = layout.viewport_scroll.position;
+        let input = PointerClick {
+            viewport_point: Some([point.0 - left, point.1 - top]),
+            ..Default::default()
+        };
         let mut handled = false;
         if self.has_frames() {
             handled = self
-                .activate_frame(
-                    network,
-                    &layout,
-                    viewport,
-                    point,
-                    PointerClick::default(),
-                    cancel,
-                    measure,
-                )?
+                .activate_frame(network, &layout, viewport, point, input, cancel, measure)?
                 .is_some();
         }
         if !handled && let Some(id) = layout.node_at(point.0, point.1) {
-            let _ = self.scripts().click(id);
+            if self.scripts().pointer_click(id, input).unwrap_or(false) && self.link(id).is_none() {
+                let doc = self.document();
+                let details = std::iter::once(id)
+                    .chain(crate::html::forms::ancestors(doc, id))
+                    .find_map(|n| crate::html::forms::details_for_summary(doc, n));
+                if let Some(details) = details {
+                    self.scripts().toggle_details(details);
+                }
+            }
         }
         Ok(())
     }

@@ -6,7 +6,9 @@ use std::{
 
 pub(crate) mod multipart;
 mod validation;
+mod values;
 pub(crate) use validation::{Validity, will_validate};
+pub(crate) use values::{numeric_value, stepped_value, temporal_string};
 
 use super::{Document, Namespace, Node, NodeId};
 
@@ -98,10 +100,17 @@ pub(crate) fn read_write(doc: &Document, id: NodeId) -> bool {
             && !disabled(doc, id);
     }
 
+    content_editable(doc, id)
+}
+
+pub(crate) fn content_editable(doc: &Document, id: NodeId) -> bool {
     // Unrecognized contenteditable values inherit (including on detached
     // trees). A false state or a non-editable foreign element ends inheritance.
     for current in std::iter::once(id).chain(ancestors(doc, id)) {
         let node = doc.node(current);
+        if doc.design_mode.contains(&current) {
+            return true;
+        }
         match (node.namespace(), node.name()) {
             (Some(Namespace::Html), _) => {
                 if let Some(state) = node.attribute_ns(None, "contenteditable") {
@@ -342,6 +351,10 @@ pub(crate) fn option_disabled(doc: &Document, option: NodeId, select: NodeId) ->
 }
 
 impl Document {
+    pub(crate) fn reset_option(&mut self, node: NodeId) {
+        self.option_selectedness.remove(&node);
+    }
+
     pub(crate) fn option_selected(&self, node: NodeId) -> bool {
         self.option_selectedness.get(&node).map_or_else(
             || self.node(node).attribute("selected").is_some(),
@@ -444,6 +457,7 @@ pub(crate) fn option_label(doc: &Document, option: NodeId) -> String {
 
 #[derive(Default)]
 pub(crate) struct FormState {
+    pub(crate) image_clicks: HashMap<NodeId, [u32; 2]>,
     // Character offsets, independent of the platform widget toolkit.
     pub(crate) caret: Option<(NodeId, usize, usize)>,
     // Preserve JS offsets even when a UTF-16 boundary splits a surrogate pair.
@@ -451,6 +465,8 @@ pub(crate) struct FormState {
     pub(crate) text_alignments: HashMap<NodeId, crate::layout::TextAlignment>,
     values: HashMap<NodeId, String>,
     checked: HashMap<NodeId, bool>,
+    pub(crate) indeterminate: HashSet<NodeId>,
+    pub(crate) pointer_focus: bool,
     selections: HashMap<NodeId, Vec<NodeId>>,
     files: HashMap<NodeId, Vec<SelectedFile>>,
     pub(crate) custom_validity: HashMap<NodeId, String>,
@@ -466,6 +482,10 @@ pub(crate) struct FormState {
 pub(crate) fn focusable(doc: &Document, id: NodeId) -> bool {
     let node = doc.node(id);
     if node.attribute("hidden").is_some()
+        || std::iter::once(id).chain(ancestors(doc, id)).any(|id| {
+            let node = doc.node(id);
+            node.namespace() == Some(Namespace::Html) && node.attribute("inert").is_some()
+        })
         || !ancestors(doc, id).any(|parent| parent == Document::ROOT)
         || disabled(doc, id)
         || input(node) == Some(Input::Hidden)
@@ -611,6 +631,9 @@ impl FormState {
             Some(Input::Checkbox | Input::Radio) => {
                 Cow::Borrowed(node.attribute("value").unwrap_or("on"))
             }
+            _ if is_html(node, "input") => {
+                values::sanitize(node, node.attribute("value").unwrap_or(""))
+            }
             _ => Cow::Borrowed(node.attribute("value").unwrap_or("")),
         }
     }
@@ -624,8 +647,12 @@ impl FormState {
             return;
         }
         self.user_edited.remove(&id);
-        if matches!(input(doc.node(id)), Some(Input::Text | Input::Password)) {
-            value.retain(|ch| ch != '\r' && ch != '\n');
+        if is_html(doc.node(id), "input") {
+            match values::sanitize(doc.node(id), &value) {
+                Cow::Owned(clean) => value = clean,
+                Cow::Borrowed(clean) if clean != value => value = clean.to_owned(),
+                _ => {}
+            }
         }
         self.values.insert(id, value);
         self.revision += 1;
@@ -660,12 +687,52 @@ impl FormState {
         if let Some(value) = reflected_value {
             doc.set_attribute(id, "value".into(), Some(value));
         }
+        if old_type != new_type
+            && old_live
+            && new_live
+            && let Some(previous) = self.values.remove(&id)
+        {
+            self.set_value(doc, id, previous);
+        }
         if old_live != new_live || (new_type == "file" && old_type != new_type) {
             self.values.remove(&id);
             self.files.remove(&id);
             self.user_edited.remove(&id);
             self.revision += 1;
         }
+    }
+
+    pub(crate) fn reset_control(&mut self, id: NodeId) {
+        self.values.remove(&id);
+        self.checked.remove(&id);
+        self.selections.remove(&id);
+        self.files.remove(&id);
+        self.user_edited.remove(&id);
+        self.text_ranges.remove(&id);
+        if self.caret.is_some_and(|(node, _, _)| node == id) {
+            self.caret = None;
+        }
+        // Custom validity and the indeterminate flag are independent of defaults.
+        self.revision += 1;
+    }
+
+    pub(crate) fn radio_state(&self, doc: &Document, id: NodeId) -> (bool, bool) {
+        let node = doc.node(id);
+        let Some(name) = node.attribute("name").filter(|n| !n.is_empty()) else {
+            return (node.attribute("required").is_some(), self.checked(doc, id));
+        };
+        let form = owner(doc, id);
+        let (mut required, mut checked) = (false, false);
+        for (other, entry) in doc.walk(tree_root(doc, id)) {
+            if input(entry) == Some(Input::Radio)
+                && entry.attribute("name") == Some(name)
+                && owner(doc, other) == form
+            {
+                required |= entry.attribute("required").is_some();
+                checked |= self.checked(doc, other);
+            }
+        }
+        (required, checked)
     }
 
     pub(crate) fn checked(&self, doc: &Document, id: NodeId) -> bool {
@@ -727,13 +794,14 @@ impl FormState {
 
             let name = node.attribute("name").unwrap_or("");
             if is_image_submitter(node) && Some(id) == submitter {
-                for coordinate in ["x", "y"] {
+                let [x, y] = self.image_clicks.get(&id).copied().unwrap_or_default();
+                for (coordinate, value) in [("x", x), ("y", y)] {
                     let key = if name.is_empty() {
                         coordinate.into()
                     } else {
                         format!("{name}.{coordinate}")
                     };
-                    entries.push((key, FormEntry::Text("0".into())));
+                    entries.push((key, FormEntry::Text(value.to_string())));
                 }
                 continue;
             }

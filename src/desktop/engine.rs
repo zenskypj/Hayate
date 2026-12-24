@@ -57,6 +57,9 @@ pub(super) fn trace(event: &str, pid: u32, sequence: u64, bytes: usize) {
 
 const VIEW_LIMIT: usize = 256 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 24 * 1024 * 1024;
+// Desktop-to-worker requests can carry one base64 document and JSON framing.
+// Keep the smaller limit for messages from the sandbox.
+const REQUEST_LIMIT: usize = crate::pdf::INPUT_LIMIT.div_ceil(3) * 4 + 64 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_DOWNLOADS: usize = 16;
 
@@ -617,7 +620,7 @@ impl Client {
             .name("hayate-engine-send".into())
             .spawn(move || {
                 while let Ok(request) = outgoing.recv() {
-                    if write_packet(&mut output, &request, COMMAND_LIMIT).is_err() {
+                    if write_packet(&mut output, &request, REQUEST_LIMIT).is_err() {
                         if let Some(writer) = writer.upgrade() {
                             writer.close();
                         }
@@ -1094,7 +1097,7 @@ pub(super) fn check_installed_protocol() -> io::Result<()> {
             {
                 return Err(invalid("page engine did not enter its protocol"));
             }
-            stdin.write_all(&((COMMAND_LIMIT + 1) as u32).to_le_bytes())
+            stdin.write_all(&((REQUEST_LIMIT + 1) as u32).to_le_bytes())
         })();
         let _ = finished.send(checked);
     });
@@ -1232,7 +1235,7 @@ pub(super) fn run_worker(arguments: &[OsString]) -> io::Result<()> {
     let mut tabs = HashMap::<u64, WorkerTab>::new();
     let mut assigned = false;
     let mut input = BufReader::new(io::stdin().lock());
-    while let Some(request) = read_packet(&mut input, COMMAND_LIMIT)? {
+    while let Some(request) = read_packet(&mut input, REQUEST_LIMIT)? {
         match request {
             Request::StorageResult { id, value } => {
                 if let Ok(mut mail) = storage_mail.lock()

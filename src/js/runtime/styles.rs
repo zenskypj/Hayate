@@ -772,36 +772,29 @@ impl Realm {
             && matches!(style.display, Display::Grid | Display::InlineGrid)
         {
             let row = property == "grid-template-rows";
-            let (names, subgrid, explicit) = if row {
-                (&style.grid_row_lines, style.subgrid_rows, &style.grid_rows)
+            let subgrid = if row {
+                style.subgrid_rows
             } else {
-                (
-                    &style.grid_column_lines,
-                    style.subgrid_columns,
-                    &style.grid_columns,
-                )
+                style.subgrid_columns
             };
             if subgrid {
                 return Ok("subgrid".into());
             }
-            let sizes = self.grid_track_sizes(node, usize::from(row))?;
-            if sizes.is_empty()
-                || explicit.is_empty()
-                    && sizes == [0.0]
-                    && self
-                        .dom
-                        .as_ref()
-                        .unwrap()
-                        .document
-                        .node(node)
-                        .children
-                        .is_empty()
-            {
+            let crate::layout::UsedGridAxis {
+                leading,
+                sizes,
+                names,
+            } = self.used_grid_axis(node, usize::from(row))?;
+            if sizes.is_empty() {
                 return Ok("none".into());
             }
             let mut values = Vec::new();
             for index in 0..=sizes.len() {
-                if let Some(line) = names.get(index).filter(|line| !line.is_empty()) {
+                if let Some(line) = index
+                    .checked_sub(leading)
+                    .and_then(|line| names.get(line))
+                    .filter(|line| !line.is_empty())
+                {
                     values.push(format!("[{}]", line.join(" ")));
                 }
                 if let Some(size) = sizes.get(index) {

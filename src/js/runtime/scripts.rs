@@ -37,10 +37,23 @@ pub(super) static STREAMS: Builtin = Builtin::new(include_str!("streams_extras.j
 pub(super) static CLEAR_KEY: Builtin = Builtin::new(include_str!("clear_key.js"));
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(super) static MEDIA_SOURCE: Builtin = Builtin::new(include_str!("media_source.js"));
+pub(super) static EDITING: Builtin = Builtin::new(include_str!("editing.js"));
 pub(super) static DOM: Builtin = Builtin::new(include_str!("dom_extras.js"));
 pub(super) static CHARACTER_DATA: Builtin = Builtin::new(include_str!("dom_character_data.js"));
-pub(super) static XHR: Builtin = Builtin::new(include_str!("xml_http_request.js"));
-pub(super) static WORKER_XHR: Builtin = Builtin::new(include_str!("worker_xhr.js"));
+pub(super) static XHR: Builtin = Builtin::new(concat!(
+    "(() => {\n",
+    include_str!("xhr_decode.js"),
+    "\n",
+    include_str!("xml_http_request.js"),
+    "\n})();"
+));
+pub(super) static WORKER_XHR: Builtin = Builtin::new(concat!(
+    "(() => {\n",
+    include_str!("xhr_decode.js"),
+    "\n",
+    include_str!("worker_xhr.js"),
+    "\n})();"
+));
 pub(super) static SIGNALING: Builtin = Builtin::new(include_str!("rtc_signaling.js"));
 #[cfg(any(target_os = "linux", windows))]
 pub(super) static RTC: Builtin = Builtin::new(include_str!("rtc_data_bridge.js"));

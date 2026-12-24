@@ -109,6 +109,52 @@ def package_version():
     return version, file_version
 
 
+def associations():
+    # Advertise candidates in Default Apps and Open With. Windows owns UserChoice.
+    caps = r"Software\HayateBrowser\Capabilities"
+    classes = r"Software\Classes"
+    exe = r"$INSTDIR\bin\hayate.exe"
+    install = [
+        rf'  WriteRegStr HKCU "{caps}" "ApplicationName" "Hayate Browser"',
+        rf'  WriteRegStr HKCU "{caps}" "ApplicationDescription" "Browse the web and open local documents with Hayate."',
+        rf'  WriteRegStr HKCU "{caps}" "ApplicationIcon" "{exe},0"',
+        rf'  WriteRegStr HKCU "Software\RegisteredApplications" "Hayate Browser" "{caps}"',
+    ]
+    remove = [
+        r'  DeleteRegValue HKCU "Software\RegisteredApplications" "Hayate Browser"',
+        rf'  DeleteRegKey HKCU "{caps}"',
+        r'  DeleteRegKey /ifempty HKCU "Software\HayateBrowser"',
+    ]
+    groups = {
+        "URL": ("http", "https", "file"),
+        "HTML": (".html", ".htm", ".xhtml", ".xht"),
+        "Text": (".txt",),
+        "PDF": (".pdf",),
+        "Image": (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"),
+    }
+    for kind, names in groups.items():
+        progid = f"HayateBrowser.{kind}"
+        key = classes + "\\" + progid
+        install.extend([
+            rf'  WriteRegStr HKCU "{key}" "" "Hayate Browser {kind}"',
+            rf'  WriteRegStr HKCU "{key}\DefaultIcon" "" "{exe},0"',
+            rf"""  WriteRegStr HKCU "{key}\shell\open\command" "" '"{exe}" --browse "%1"'""",
+        ])
+        remove.append(rf'  DeleteRegKey HKCU "{key}"')
+        if kind == "URL":
+            install.append(rf'  WriteRegStr HKCU "{key}" "URL Protocol" ""')
+        for name in names:
+            group = "URLAssociations" if kind == "URL" else "FileAssociations"
+            install.append(rf'  WriteRegStr HKCU "{caps}\{group}" "{name}" "{progid}"')
+            if name.startswith("."):
+                choices = rf"{classes}\{name}\OpenWithProgids"
+                install.append(rf'  WriteRegStr HKCU "{choices}" "{progid}" ""')
+                remove.append(rf'  DeleteRegValue HKCU "{choices}" "{progid}"')
+                remove.append(rf'  DeleteRegKey /ifempty HKCU "{choices}"')
+    notify = """  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'"""
+    return "\n".join(install + [notify]), "\n".join(remove + [notify])
+
+
 def installer_script(payload, output):
     files = sorted(path.relative_to(payload) for path in payload.rglob("*") if path.is_file())
     directories = sorted({path.parent for path in files}, key=lambda path: (len(path.parts), path))
@@ -125,6 +171,7 @@ def installer_script(payload, output):
         uninstall.append('  RMDir "$INSTDIR\\' + str(directory).replace("/", "\\") + '"')
     sections = "\n".join(install)
     cleanup = "\n".join(uninstall)
+    register, unregister = associations()
 
     version, file_version = package_version()
 
@@ -215,6 +262,7 @@ sandbox_ready:
   Delete "$SMPROGRAMS\\Kaze Browser.lnk"
   CreateShortCut "$SMPROGRAMS\\Hayate Browser.lnk" "$INSTDIR\\bin\\hayate.exe"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayIcon" "$INSTDIR\\bin\\hayate.exe,0"
+{register}
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayName" "Hayate Browser"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser" "DisplayVersion" "{version}"
@@ -229,6 +277,7 @@ install_done:
 SectionEnd
 
 Section "Uninstall"
+{unregister}
   Delete "$SMPROGRAMS\\Hayate Browser.lnk"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KazeBrowser"
 {cleanup}

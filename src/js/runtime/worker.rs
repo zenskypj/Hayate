@@ -164,7 +164,7 @@ impl Workers {
     }
 }
 
-fn now_millis() -> f64 {
+pub(super) fn now_millis() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as f64)

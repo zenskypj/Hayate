@@ -88,7 +88,8 @@ pub(super) fn decode(bytes: &[u8], content_type: &str) -> Result<Vec<(String, En
             .ok_or_else(invalid)?;
         let entry = match filename {
             Some(name) => Entry::Blob {
-                bytes: data[..offset].to_vec(),
+                bytes: data[..offset].into(),
+                file: None,
                 mime: mime.to_ascii_lowercase(),
                 name,
                 modified: std::time::SystemTime::now()

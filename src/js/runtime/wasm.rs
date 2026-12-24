@@ -195,6 +195,32 @@ impl Realm {
                 let descriptor = input;
                 let initial = self.member_number(&descriptor, "initial")?.unwrap_or(0.0);
                 let maximum = self.member_number(&descriptor, "maximum")?;
+                if self.member_bool(&descriptor, "shared")?.unwrap_or(false) {
+                    let maximum = maximum.ok_or_else(|| {
+                        Error::new(ErrorKind::Type, "Shared memory requires maximum")
+                    })?;
+                    if !initial.is_finite()
+                        || !maximum.is_finite()
+                        || initial < 0.
+                        || maximum < initial
+                        || maximum > 65536.
+                    {
+                        return Err(
+                            Error::new(ErrorKind::Range, "Invalid shared memory size").into()
+                        );
+                    }
+                    let bytes = |pages: f64| {
+                        (pages as usize).checked_mul(65536).ok_or_else(|| {
+                            Error::new(ErrorKind::Range, "Memory size exceeds address space")
+                        })
+                    };
+                    let maximum = bytes(maximum)?;
+                    let buffer = self.wasm_shared_buffer(None, bytes(initial)?, maximum)?;
+                    return self.wasm_object(
+                        constructor,
+                        ObjectKind::WasmSharedMemory { buffer, maximum },
+                    );
+                }
                 let initial = initial.max(0.0).min(65_536.0) as u32;
                 let maximum =
                     maximum.map(|value| value.max(f64::from(initial)).min(65_536.0) as u32);
@@ -648,7 +674,9 @@ impl Realm {
         let argument = arguments.first().cloned().unwrap_or(Value::Undefined);
         match native {
             Native::WasmMemoryBuffer => {
-                let ObjectKind::WasmMemory { buffer, .. } = self.objects[id.0].kind else {
+                let (ObjectKind::WasmMemory { buffer, .. }
+                | ObjectKind::WasmSharedMemory { buffer, .. }) = self.objects[id.0].kind
+                else {
                     return Err(Error::new(
                         ErrorKind::Type,
                         "WebAssembly.Memory receiver required",
@@ -661,6 +689,18 @@ impl Realm {
             }
             Native::WasmMemoryGrow => {
                 let delta = u64::from(super::to_u32(self.as_number(argument)?));
+                if let ObjectKind::WasmSharedMemory { buffer, maximum } = self.objects[id.0].kind {
+                    let length = self.shared_memory_len(buffer);
+                    let new_length = (delta as usize)
+                        .checked_mul(65536)
+                        .and_then(|n| n.checked_add(length))
+                        .ok_or_else(|| {
+                            Error::new(ErrorKind::Range, "Memory size exceeds address space")
+                        })?;
+                    let buffer = self.wasm_shared_buffer(Some(buffer), new_length, maximum)?;
+                    self.objects[id.0].kind = ObjectKind::WasmSharedMemory { buffer, maximum };
+                    return Ok(Value::Number((length / 65536) as f64));
+                }
                 let ObjectKind::WasmMemory { memory, buffer } = self.objects[id.0].kind else {
                     return Err(Error::new(
                         ErrorKind::Type,

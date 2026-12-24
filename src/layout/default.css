@@ -46,6 +46,7 @@ bdo { unicode-bidi: isolate-override }
 pre[dir=auto i], textarea[dir=auto i] { unicode-bidi: plaintext }
 a[href] { color: #0000ee; text-decoration: underline }
 u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
 hr { unicode-bidi: isolate; color: gray; border: 1px inset; margin: .5em auto; overflow: hidden }
 ruby { display: ruby }
 rt { display: ruby-text; font-size: .5em; line-height: normal }
@@ -83,6 +84,7 @@ input, textarea, button {
 textarea { width: 13em }
 input:is([type="button" i], [type="reset" i], [type="image" i], [type="file" i],
          [type="range" i], [type="color" i]) { width: 13em }
+input[type="image" i] { width: auto; padding: 0; border: none; background: transparent }
 textarea { height: 3.5em }
 input[type="hidden" i] { display: none !important }
 input[type="checkbox" i] { width: 1.25em; padding: 0 2px }

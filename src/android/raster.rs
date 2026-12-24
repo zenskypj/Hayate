@@ -522,7 +522,7 @@ impl DisplayList {
                     self.float(t.font.word_spacing);
                     self.int(t.searchable as _);
                     self.int(t.search_space_before as _);
-                    self.int(t.underline as _);
+                    self.int(u32::from(t.underline) | (u32::from(t.line_through) << 1));
                     self.color(
                         t.gradient
                             .as_ref()

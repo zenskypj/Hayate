@@ -85,7 +85,9 @@ pub(super) fn inherited(name: &str) -> Option<bool> {
         | "hyphenate-limit-lines"
         | "text-fit" => true,
         _ => {
-            return super::keywords::inherited(name).or_else(|| keywords(name).map(|_| true));
+            return super::decorations::inherited(name)
+                .or_else(|| super::keywords::inherited(name))
+                .or_else(|| keywords(name).map(|_| true));
         }
     })
 }
@@ -154,6 +156,11 @@ impl Properties {
             }
         } else if let Some(source) = wide {
             self.store(name, source.get(name).map(str::to_owned));
+        } else if super::decorations::inherited(name).is_some() {
+            let Some(value) = super::decorations::extra(name, input, Some(units)) else {
+                return false;
+            };
+            self.store(name, Some(value));
         } else if name == "font-palette" {
             let values = non_space(input);
             let [value] = values.as_slice() else {
@@ -177,13 +184,34 @@ impl Properties {
                 return false;
             };
             self.store(name, Some(result));
+        } else if name == "caret-color" {
+            let values = non_space(input);
+            if !(1..=2).contains(&values.len()) {
+                return false;
+            }
+            let mut out = Vec::new();
+            for (index, v) in values.iter().enumerate() {
+                if ident(v).is_some_and(|s| s.eq_ignore_ascii_case("auto")) {
+                    if index == 0 && values.len() != 1 {
+                        return false;
+                    }
+                    if index == 0 {
+                        out.push("auto".to_owned())
+                    }
+                } else if let Some(color) = super::border_color(v, super::Color::BLACK) {
+                    out.push(color.map_or_else(|| "currentcolor".into(), super::serialized::color));
+                } else {
+                    return false;
+                }
+            }
+            self.store(name, Some(out.join(" ")));
         } else if name.ends_with("-color") {
             let values = non_space(input);
             let [value] = values.as_slice() else {
                 return false;
             };
             let result = match ident(value).map(str::to_ascii_lowercase).as_deref() {
-                Some("auto") if matches!(name, "accent-color" | "caret-color") => "auto".into(),
+                Some("auto") if matches!(name, "accent-color" | "outline-color") => "auto".into(),
                 Some("currentcolor") => "currentcolor".into(),
                 _ => {
                     let Some(color) = super::color(value, super::Color::BLACK) else {
@@ -472,6 +500,9 @@ fn alternates(values: &[&Component]) -> Option<String> {
 }
 
 pub(in crate::css) fn specified(name: &str, input: &[Component]) -> Option<String> {
+    if super::decorations::inherited(name).is_some() {
+        return super::decorations::extra(name, input, None);
+    }
     if super::keywords::inherited(name).is_some() {
         return super::keywords::specified(name, input);
     }

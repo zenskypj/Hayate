@@ -31,6 +31,13 @@ pub(crate) fn dimension(value: &str) -> Option<Dimension> {
     })
 }
 
+pub(crate) fn integer(value: &str) -> Option<i32> {
+    let value = value.trim_ascii_start();
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    value[..value.len() - digits.len() + end].parse().ok()
+}
+
 pub(crate) fn non_negative_integer(value: &str) -> Option<u32> {
     let value = value.trim_ascii_start();
     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);

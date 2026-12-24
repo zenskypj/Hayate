@@ -79,3 +79,44 @@ fn uri_functions_preserve_reserved_escapes_and_reject_invalid_encoding() {
         .unwrap();
     assert_eq!(result, hayate::js::Value::Boolean(true));
 }
+
+#[test]
+fn opaque_url_preserves_the_escaped_trailing_space_when_query_is_removed() {
+    assert_eq!(
+        Realm::default()
+            .evaluate(
+                r#"
+        const u = new URL('custom:path  ?a=1');
+        u.searchParams.delete('a');
+        const original = u.href;
+        u.href='another:value #fragment';
+        original==='custom:path %20' && u.pathname==='value%20'
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn search_params_consumes_iterators_before_record_members() {
+    assert_eq!(
+        Realm::default()
+            .evaluate(
+                r#"
+        let reads = 0;
+        const source = {
+            ignored: 123,
+            get [Symbol.iterator]() {
+                reads++;
+                return () => [['a','b'], ['a','c']][Symbol.iterator]();
+            }
+        };
+        const result = new URLSearchParams(source);
+        reads === 1 && result.toString() === 'a=b&a=c'
+    "#
+            )
+            .unwrap(),
+        Value::Boolean(true)
+    );
+}

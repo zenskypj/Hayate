@@ -16,8 +16,23 @@ fn grammar(name: &str) -> Option<(bool, Grammar)> {
     Some(match name {
         "table-layout" => (false, One("auto fixed")),
         "empty-cells" => (true, One("show hide")),
-        "column-span" => (false, One("none all")),
-        "break-before" => (
+        "column-span" => (false, One("none all auto")),
+        "column-fill" => (false, One("balance auto balance-all")),
+        "ruby-align" => (true, One("start center space-between space-around")),
+        "ruby-merge" => (true, One("separate merge auto")),
+        "ruby-position" => (true, One("over under alternate inter-character")),
+        "ruby-overhang" => (true, One("auto spaces none")),
+        "field-sizing" => (false, One("fixed content")),
+        "interactivity" => (true, One("auto inert")),
+        "scroll-axis-lock" => (false, One("auto none")),
+        "scroll-target-group" => (false, One("none auto")),
+        "box-decoration-break" => (false, One("slice clone")),
+        "text-decoration-line" => (
+            false,
+            Combination(&["underline", "overline", "line-through", "blink"]),
+        ),
+        "text-decoration-skip-spaces" => (true, Combination(&["start", "end"])),
+        "break-before" | "break-after" => (
             false,
             One(
                 "auto avoid always all avoid-page page left right recto verso avoid-column column avoid-region region",
@@ -36,10 +51,17 @@ fn grammar(name: &str) -> Option<(bool, Grammar)> {
             false,
             One("none non-scaling-stroke non-scaling-size non-rotation fixed-position"),
         ),
+        "appearance" => (
+            false,
+            One(
+                "none auto base-select menulist-button textfield button checkbox listbox menulist meter progress-bar push-button radio searchfield slider-horizontal square-button textarea",
+            ),
+        ),
+        "baseline-source" => (false, One("auto first last")),
         "alignment-baseline" => (
             false,
             One(
-                "auto baseline before-edge text-before-edge middle central after-edge text-after-edge ideographic alphabetic hanging mathematical text-top text-bottom",
+                "baseline middle central ideographic alphabetic hanging mathematical text-top text-bottom -webkit-baseline-middle",
             ),
         ),
         "dominant-baseline" => (
@@ -58,7 +80,7 @@ fn grammar(name: &str) -> Option<(bool, Grammar)> {
             One("auto optimizespeed optimizelegibility geometricprecision"),
         ),
         "scroll-behavior" => (false, One("auto smooth")),
-        "scroll-snap-stop" => (false, One("normal always")),
+        "scroll-snap-stop" => (false, One("normal always before")),
         "overscroll-behavior-x" | "overscroll-behavior-y" => (false, One("auto contain none")),
         "overflow-anchor" => (false, One("auto none")),
         "resize" => (false, One("none both horizontal vertical block inline")),
@@ -129,13 +151,21 @@ pub(super) fn specified(name: &str, input: &[Component]) -> Option<String> {
         .collect::<Option<Vec<_>>>()?;
     let first = words[0].as_str();
     let single = words.len() == 1;
+    if name == "ruby-overhang" && single && first == "none" {
+        return Some("spaces".into());
+    }
     match grammar {
         Grammar::One(group) => return (single && accepts(group, first)).then(|| first.into()),
         Grammar::Combination(groups) => {
             if single
                 && matches!(
                     (name, first),
-                    ("touch-action", "auto" | "none" | "manipulation")
+                    (
+                        "text-decoration-line",
+                        "none" | "spelling-error" | "grammar-error"
+                    ) | ("text-decoration-skip-spaces", "all" | "none")
+                        | ("text-emphasis-position", "auto")
+                        | ("touch-action", "auto" | "none" | "manipulation")
                         | ("position-visibility", "always")
                         | ("text-underline-position", "auto")
                         | ("contain", "none" | "strict" | "content")
@@ -152,6 +182,9 @@ pub(super) fn specified(name: &str, input: &[Component]) -> Option<String> {
             }
             if name == "text-emphasis-position" && ordered[0].is_none() {
                 return None;
+            }
+            if name == "text-emphasis-position" && ordered[1] == Some("right") {
+                ordered[1] = None
             }
             return Some(ordered.into_iter().flatten().collect::<Vec<_>>().join(" "));
         }
@@ -173,7 +206,7 @@ pub(super) fn specified(name: &str, input: &[Component]) -> Option<String> {
         }
         "scroll-snap-type" => {
             single && first == "none"
-                || accepts("x y block inline both", first)
+                || accepts("x y block inline both pair", first)
                     && (single || words.len() == 2 && accepts("mandatory proximity", &words[1]))
         }
         "paint-order" => {
@@ -185,5 +218,12 @@ pub(super) fn specified(name: &str, input: &[Component]) -> Option<String> {
         }
         _ => false,
     };
+    if valid
+        && words.len() == 2
+        && (name == "scroll-snap-align" && words[1] == first
+            || name == "scroll-snap-type" && words[1] == "proximity")
+    {
+        return Some(first.into());
+    }
     valid.then(|| words.join(" "))
 }

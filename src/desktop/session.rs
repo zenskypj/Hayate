@@ -30,6 +30,7 @@ use crate::{
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Action {
     Address(String, Option<f64>),
+    Local(Result<(Url, String), String>, bool),
     Link(Url, Url),
     InstallExtension(crate::browser::store::Listing, std::path::PathBuf),
     Back,
@@ -1543,6 +1544,7 @@ impl Session {
 
 #[derive(Clone)]
 struct Entry {
+    local: Option<Arc<str>>,
     url: Url,
     scroll: f64,
     left: f64,
@@ -1559,6 +1561,7 @@ enum HistoryAction {
 
 enum Navigation {
     Direct,
+    Local(Arc<str>),
     Link(Url, Option<String>),
     Form(Submission),
 }
@@ -1877,6 +1880,26 @@ impl Session {
                 );
                 return;
             }
+            Action::Local(result, reload) => {
+                match result {
+                    Ok((url, data)) => self.load_target(
+                        url,
+                        Navigation::Local(data.into()),
+                        if reload {
+                            HistoryAction::Replace
+                        } else {
+                            HistoryAction::Push(None)
+                        },
+                        scroll,
+                        cancel,
+                    ),
+                    Err(message) => {
+                        self.status = message;
+                        self.emit(None, None, true);
+                    }
+                }
+                return;
+            }
             Action::Address(input, offset) => {
                 let settings = self.network.preferences();
                 match crate::browser::resolve_address(&input, |term| settings.search_url(term)) {
@@ -1954,6 +1977,7 @@ impl Session {
     ) {
         let source = match navigation {
             Navigation::Direct => "direct",
+            Navigation::Local(_) => "local",
             Navigation::Link(..) => "link",
             Navigation::Form(_) => "form",
         };
@@ -2040,6 +2064,14 @@ impl Session {
             index,
             length,
         };
+        let local = match &navigation {
+            Navigation::Local(data) => Some(data.clone()),
+            _ if reuse => self
+                .history
+                .get(self.current)
+                .and_then(|entry| entry.local.clone()),
+            _ => stored.as_ref().and_then(|entry| entry.local.clone()),
+        };
         if reuse {
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -2067,7 +2099,13 @@ impl Session {
                 Navigation::Link(source, name) => {
                     network.browse(Browse::Link(url, &source, name), initial, cancel)
                 }
-                Navigation::Direct => network.browse(Browse::Address(url), initial, cancel),
+                Navigation::Direct | Navigation::Local(_) => {
+                    let target = match &local {
+                        Some(data) => Browse::Local(url, data),
+                        None => Browse::Address(url),
+                    };
+                    network.browse(target, initial, cancel)
+                }
             };
             if cancel.load(Ordering::Relaxed) {
                 self.restore_displayed_address();
@@ -2151,6 +2189,7 @@ impl Session {
         };
         self.jump_left = Some(self.viewport_left);
         let loaded = Entry {
+            local,
             left: self.viewport_left,
             url: page.url().clone(),
             scroll: target_scroll.unwrap_or(0.0),
@@ -2638,12 +2677,6 @@ impl Session {
             self.render(None, true);
             return;
         }
-        if !input.middle {
-            let focused = std::iter::once(target)
-                .chain(forms::ancestors(doc, target))
-                .find(|&id| forms::focusable(doc, id));
-            let _ = page.scripts().focus_element(focused);
-        }
         let pressed =
             !input.middle && matches!(self.selection_start, Some(SelectionStart::Pointer));
         if pressed {
@@ -2682,9 +2715,31 @@ impl Session {
         let start_autoscroll = input.middle && default && link.is_none();
         if default && let Some((url, hint, new_context)) = link {
             let source = page.script_url().clone();
+            // file: origins are opaque. The viewer's Save link can use the
+            // already granted bytes without reading a path from the page.
+            if hint.is_some()
+                && source.scheme() == "file"
+                && same_document(&url, &source)
+                && let Some(data) = self
+                    .history
+                    .get(self.current)
+                    .and_then(|entry| entry.local.as_ref())
+            {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                if self.network.preferences().modules.downloads
+                    && let Ok(bytes) = STANDARD.decode(data.as_bytes())
+                {
+                    let name = crate::browser::download::filename(&url, None, None);
+                    self.download = Some(Download::from_bytes(name, bytes));
+                }
+                self.emit(None, None, true);
+                return;
+            }
             let download = hint.filter(|_| url.origin() == source.origin());
             let modifier = input.control || input.meta || input.middle;
-            if download.is_none() && (modifier || new_context) {
+            if (download.is_none() && (modifier || new_context))
+                || (url.scheme() == "file" && !same_document(&source, &url))
+            {
                 self.new_tab = Some(NewTab {
                     url,
                     source,
@@ -2721,11 +2776,6 @@ impl Session {
                 });
             if let Some(label) = control.filter(|&id| forms::is_html(doc.node(id), "label")) {
                 control = forms::label_control(doc, label);
-                if let Some(id) = control.filter(|&id| !forms::disabled(doc, id))
-                    && !page.scripts().click(id).unwrap_or(false)
-                {
-                    control = None;
-                }
             }
             let doc = page.document();
             let details = control
@@ -2778,9 +2828,6 @@ impl Session {
                             page.scripts()
                                 .set_caret(control, caret.min(len), caret.min(len));
                         }
-                    }
-                    Some(Input::Checkbox | Input::Radio) => {
-                        let _ = page.scripts().toggle_control(control);
                     }
                     Some(Input::File) => {
                         self.file_picker = Some(FilePicker {

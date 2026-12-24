@@ -169,9 +169,32 @@ impl Realm {
                     )
                     .into());
                 }
+                if matches!(
+                    self.objects[view.buffer.0].kind,
+                    ObjectKind::DetachedArrayBuffer
+                ) {
+                    self.set_property(result, "read".into(), Value::Number(0.))?;
+                    self.set_property(result, "written".into(), Value::Number(0.))?;
+                    return Ok(Value::Object(result));
+                }
                 self.require_mutable_buffer(view.buffer)?;
-                self.require_attached_buffer(view.buffer)?;
-                let destination = self.byte_view_mut(view);
+                let current = self.current_view(view);
+                let mut temporary = Vec::new();
+                let shared = matches!(
+                    self.objects[view.buffer.0].kind,
+                    ObjectKind::SharedArrayBuffer(_)
+                );
+                let destination = if shared {
+                    temporary.resize(
+                        current
+                            .map_or(0, |v| v.byte_length())
+                            .min(source.units().len().saturating_mul(3)),
+                        0,
+                    );
+                    temporary.as_mut_slice()
+                } else {
+                    self.byte_view_mut(view)
+                };
                 let mut read = 0;
                 let mut written = 0;
                 for character in char::decode_utf16(source.units().iter().copied()) {
@@ -185,6 +208,9 @@ impl Realm {
                     written += bytes.len();
                     read += character.len_utf16();
                 }
+                if shared && let Some(view) = current {
+                    self.write_view_bytes(view, 0, &temporary[..written]);
+                }
                 self.set_property(result, "read".into(), Value::Number(read as f64))?;
                 self.set_property(result, "written".into(), Value::Number(written as f64))?;
                 Ok(Value::Object(result))
@@ -193,7 +219,7 @@ impl Realm {
                 if !matches!(&input, Value::Undefined)
                     && !matches!(&input, Value::Object(id) if matches!(
                         self.objects[id.0].kind,
-                        ObjectKind::ArrayBuffer(_) | ObjectKind::DetachedArrayBuffer
+                        ObjectKind::ArrayBuffer(_) | ObjectKind::SharedArrayBuffer(_) | ObjectKind::DetachedArrayBuffer
                             | ObjectKind::TypedArray(_) | ObjectKind::DataView(_)
                     ))
                 {
@@ -212,7 +238,7 @@ impl Realm {
                 };
                 let budget = self.fetch_value_budget(&input);
                 let bytes = match input {
-                    Value::Object(id) => self.buffer_source(id).unwrap_or_default().to_vec(),
+                    Value::Object(id) => self.decoder_bytes(id),
                     _ => Vec::new(),
                 };
                 self.charge(1 + bytes.len())?;

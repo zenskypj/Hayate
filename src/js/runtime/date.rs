@@ -70,6 +70,7 @@ impl Realm {
         let constructor = self.date_function("Date", 7, Method::Constructor);
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(constructor, prototype);
+        self.intrinsics.date_prototype = Some(prototype);
         self.define_global("Date", constructor);
         for (owner, name, length, method) in [
             (constructor, "now", 0, Method::Now),
@@ -212,7 +213,7 @@ impl Realm {
         Ok(Value::Object(date))
     }
 
-    fn date_value(&self, receiver: &Value) -> Option<f64> {
+    pub(super) fn date_value(&self, receiver: &Value) -> Option<f64> {
         let Value::Object(id) = receiver else {
             return None;
         };

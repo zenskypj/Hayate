@@ -324,13 +324,10 @@ page_action!(page_reload, Action::Reload);
 
 extern "C" fn open_link(_button: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
-        if let Some(link) = state.take_context().and_then(|popup| popup.link) {
-            state.add_tab(
-                Action::Link(link.url, link.source),
-                state.default_zoom,
-                None,
-                false,
-            );
+        if let Some(link) = state.take_context().and_then(|popup| popup.link)
+            && let Some(action) = state.link_action(link.url, link.source)
+        {
+            state.add_tab(action, state.default_zoom, None, false);
         }
         0
     });

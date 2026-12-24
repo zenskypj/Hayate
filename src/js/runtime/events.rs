@@ -1221,8 +1221,28 @@ impl Realm {
                         "event is already being dispatched",
                     )?));
                 }
+                let point = if super::is_ascii(state.name.units(), "click") {
+                    state.mouse.as_ref().and_then(|m| {
+                        match (
+                            &m[MouseField::ClientX as usize],
+                            &m[MouseField::ClientY as usize],
+                        ) {
+                            (Value::Number(x), Value::Number(y)) => Some([*x, *y]),
+                            _ => None,
+                        }
+                    })
+                } else {
+                    None
+                };
                 self.event_state_mut(event).trusted = false;
-                return self.dispatch(target, event, false).map(Value::Boolean);
+                let allowed = self.dispatch(target, event, false)?;
+                if allowed
+                    && let Some(point) = point
+                    && let ObjectKind::DomNode(node) = self.objects[target.0].kind
+                {
+                    self.activate_image_button(node, Some(point))?;
+                }
+                return Ok(Value::Boolean(allowed));
             }
             let name = self.as_string(arg(0))?;
             let callback = match arg(1) {
@@ -1655,10 +1675,10 @@ impl Realm {
                 Interface::InputEvent
             } else if matches!(
                 name,
-                "pointerdown" | "pointerup" | "pointermove" | "pointerleave"
+                "pointerdown" | "pointerup" | "pointermove" | "pointerleave" | "click" | "auxclick"
             ) {
                 Interface::PointerEvent
-            } else if matches!(name, "click" | "auxclick" | "mousedown" | "mouseup") {
+            } else if matches!(name, "mousedown" | "mouseup") {
                 Interface::MouseEvent
             } else {
                 Interface::Event
@@ -1671,6 +1691,7 @@ impl Realm {
                 "click"
                     | "auxclick"
                     | "submit"
+                    | "reset"
                     | "invalid"
                     | "keydown"
                     | "keypress"

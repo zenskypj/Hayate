@@ -287,7 +287,7 @@ fn cdata_sections_belong_to_xml_documents_and_clone_as_text() {
 }
 
 #[test]
-fn select_text_uses_utf16_and_does_not_focus_an_unrelated_control() {
+fn select_text_uses_utf16_and_focuses_the_selected_textarea() {
     assert_eq!(
         check(
             r#"
@@ -299,7 +299,7 @@ fn select_text_uses_utf16_and_does_not_focus_an_unrelated_control() {
             input.focus();
             area.select();
             input.selectionStart === null && input.selectionEnd === null &&
-            document.activeElement === input && area.selectionStart === 0 && area.selectionEnd === 3
+            document.activeElement === area && area.selectionStart === 0 && area.selectionEnd === 3
         "#
         ),
         Value::Boolean(true)
@@ -1008,5 +1008,251 @@ fn scroll_parent_and_scroll_into_view_follow_containing_blocks() {
         )
         .unwrap(),
         Value::String("350,0,350,550,0".into())
+    );
+}
+
+#[test]
+fn aria_and_html_reflection_use_the_element_prototypes_and_live_attributes() {
+    assert_eq!(
+        check(
+            r#"
+        const el = document.createElement('div');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+        for (const node of [el,svg]) {
+            if (node.ariaExpanded !== null || node.role !== null) throw 'absent';
+            node.ariaExpanded = false;
+            node.ariaValueNow = 0;
+            node.role = 'button';
+            if (!node.matches('[aria-expanded=false][aria-valuenow="0"][role=button]')) throw 'reflect';
+            node.setAttribute('aria-expanded','true');
+            if (node.ariaExpanded !== 'true') throw 'reverse';
+            node.ariaExpanded = null;
+            if (node.hasAttribute('aria-expanded')) throw 'remove';
+        }
+        const d = Object.getOwnPropertyDescriptor(Element.prototype, 'ariaLabel');
+        let branded = false;
+        try { d.get.call(document); } catch(e) { branded = e instanceof TypeError; }
+        d.set.call(el, 'Menu');
+        el.title = 'Details';
+        el.inert = 'false';
+        el.inputMode = 'NUMERIC';
+        branded && d.enumerable && d.configurable && el.ariaLabel === 'Menu' &&
+            el.getAttribute('title') === 'Details' && el.hasAttribute('inert') &&
+            el.inputMode === 'numeric' && el.getAttribute('inputmode') === 'NUMERIC'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn reflected_keywords_numbers_and_editing_states_follow_content_attributes() {
+    assert_eq!(
+        check(
+            r#"
+        const parent = document.createElement('div'), child = document.createElement('span');
+        document.body.append(parent); parent.append(child);
+        parent.contentEditable = 'PLAINTEXT-ONLY';
+        parent.translate = false;
+        if (!child.isContentEditable || child.contentEditable !== 'inherit' || child.translate) throw 'inherit';
+        child.contentEditable = 'false';
+        if (child.isContentEditable || !child.matches(':read-only')) throw 'false';
+        let caught = false;
+        try { child.contentEditable = ''; } catch(e) { caught = e.name === 'SyntaxError'; }
+        child.contentEditable = 'inherit';
+        const t = document.createElement('textarea'), form = document.createElement('form');
+        t.setAttribute('rows',' +12px');
+        t.cols = 0;
+        form.method = 'PoSt';
+        form.encoding = 'TEXT/PLAIN';
+        const link = document.createElement('link');
+        link.crossOrigin = '';
+        caught && child.isContentEditable && t.rows === 12 && t.cols === 20 &&
+            form.method === 'post' && form.getAttribute('method') === 'PoSt' &&
+            form.enctype === 'text/plain' && link.crossOrigin === 'anonymous' &&
+            link.fetchPriority === 'auto'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn value_as_number_converts_between_html_units_and_epoch_milliseconds() {
+    assert_eq!(
+        check(
+            r#"
+        const input = document.createElement('input');
+        for (const [kind,text,n] of [
+            ['date','1969-12-31',-86400000],['week','1970-W01',-259200000],
+            ['month','1969-12',-1],['time','01:02:03.004',3723004],
+            ['datetime-local','1970-01-01T00:00:01',1000],['number','-3.5',-3.5]
+        ]) {
+            input.type = kind;
+            input.value = text;
+            if (input.valueAsNumber !== n) throw 'read ' + kind;
+            input.valueAsNumber = NaN;
+            if (input.value !== '') throw 'clear';
+            input.valueAsNumber = n;
+            if (input.value !== text) throw 'write ' + kind;
+        }
+        input.type = 'date'; input.value = '2023-02-29';
+        if (input.value || !Number.isNaN(input.valueAsNumber)) throw 'leap';
+        input.type = 'range'; input.min = '2'; input.max = '10'; input.step = '2';
+        input.value = '7';
+        if (input.valueAsNumber !== 8 || input.defaultValue !== '') throw 'step';
+        input.type = 'email'; input.multiple = true; input.value = ' a@b.c , d@e.f ';
+        let caught = false;
+        try { input.valueAsNumber = 3; } catch (e) { caught = e.name === 'InvalidStateError'; }
+        caught && input.value === 'a@b.c,d@e.f'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn date_objects_and_step_methods_share_input_constraints() {
+    assert_eq!(
+        check(
+            r#"
+        const e = document.createElement('input');
+        e.type = 'date';
+        e.valueAsDate = new Date(Date.UTC(2024,1,29,12));
+        if (e.value !== '2024-02-29' || e.valueAsDate.getUTCHours() !== 0) throw 'UTC';
+        e.stepUp();
+        if (e.value !== '2024-03-01') throw 'leap';
+        e.type = 'month';
+        e.valueAsDate = new Date(-1);
+        if (e.value !== '1969-12' || e.valueAsDate.getTime() !== -2678400000) throw 'month';
+        e.type = 'time';
+        e.valueAsNumber = -1;
+        if (e.value !== '23:59:59.999') throw 'wrap';
+        e.type = 'number'; e.min = '0.1'; e.step = '0.2'; e.value = '0.2';
+        e.stepUp(2);
+        if (e.value !== '0.5') throw 'align';
+        e.stepDown();
+        if (e.value !== '0.3') throw 'decimal';
+        e.step = 'any';
+        let caught = false;
+        try {e.stepUp()} catch(err) {caught = err.name === 'InvalidStateError'}
+        e.type = 'color'; e.value = 'invalid';
+        caught && e.valueAsDate === null && e.value === '#000000'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn html_collection_tracks_named_properties_and_submitters() {
+    assert_eq!(
+        check(
+            r#"
+        document.body.innerHTML = '<form><input id="one" name="a" value="1"><button name="send" value="go">send</button></form>';
+        const form = document.querySelector('form'), list = form.children;
+        const desc = Object.getOwnPropertyDescriptor(list, 'a');
+        if (!desc || desc.writable || desc.enumerable || desc.value!==list[0] ||
+            list.namedItem('')!==null || Reflect.deleteProperty(list,'one') ||
+            Reflect.set(list,'0',null)) throw Error('collection descriptors');
+        const data = new FormData(form,list.send);
+        list[0].id = 'changed';
+        list.one === undefined && list.changed === list.a &&
+            Object.getOwnPropertyNames(list).join()==='0,1,changed,a,send' &&
+            Object.keys(list).join()==='0,1' && data.get('send')==='go'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn attribute_and_dataset_names_track_mutations() {
+    assert_eq!(
+        check(
+            r#"
+        const el=document.createElement('div');
+        el.id='target';
+        el.setAttribute('data-user-id','a');
+        el.dataset.sessionKey='b';
+        if(Object.getOwnPropertyNames(el.attributes).join()!=='0,1,2,id,data-user-id,data-session-key') throw 'attributes';
+        if(Object.keys(el.dataset).join()!=='userId,sessionKey') throw 'keys';
+        delete el.dataset.userId;
+        !el.hasAttribute('data-user-id') && Object.keys(el.dataset).join()==='sessionKey'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn token_lists_track_independent_attributes() {
+    assert_eq!(
+        check(
+            r#"
+        const el = document.createElement('link');
+        const rel = el.relList, sizes = el.sizes;
+        el.setAttribute('rel', 'alternate alternate');
+        rel.add('stylesheet');
+        sizes.value = '16x16 32x32';
+        el.classList.add('example');
+        rel === el.relList && rel.values === Array.prototype.values &&
+            [...rel].join(' ') === 'alternate stylesheet' &&
+            el.getAttribute('sizes') === '16x16 32x32' && el.className === 'example'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn shared_encoding_preserves_offset_tail_and_memory_aliases() {
+    assert_eq!(
+        check(
+            r#"
+        const memory = new WebAssembly.Memory({initial:1, maximum:2, shared:true});
+        const old = new Uint8Array(memory.buffer);
+        old.fill(33, 0, 8);
+        memory.grow(1);
+        const view = new Uint8Array(memory.buffer, 1, 4);
+        const result = new TextEncoder().encodeInto('日月', view);
+        old.length === 65536 && memory.buffer.byteLength === 131072 &&
+            result.read === 1 && result.written === 3 &&
+            new TextDecoder().decode(old.subarray(0, 6)) === '!日!!'
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn image_submitter_uses_local_coords_and_respects_cancellation() {
+    assert_eq!(
+        check(
+            r#"
+        const form = document.createElement('form');
+        const image = document.createElement('input');
+        image.type = 'image';
+        image.name = 'point';
+        image.style.cssText = 'width:80px;height:60px';
+        form.appendChild(image);
+        document.body.appendChild(form);
+        let coords = '';
+        form.onsubmit = e => {
+            e.preventDefault();
+            const data = new FormData(form, e.submitter);
+            coords += data.get('point.x') + ',' + data.get('point.y');
+        };
+        const rect = image.getBoundingClientRect();
+        const click = () => image.dispatchEvent(new MouseEvent('click', {
+            cancelable:true, clientX:rect.left + 7, clientY:rect.top + 9
+        }));
+        click();
+        image.onclick = e => e.preventDefault();
+        click();
+        coords === '7,9'
+    "#
+        ),
+        Value::Boolean(true)
     );
 }

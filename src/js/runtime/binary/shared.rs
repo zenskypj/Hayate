@@ -22,8 +22,8 @@ pub(in crate::js::runtime) struct Shared {
     pub(in crate::js::runtime) cluster: Arc<()>,
     length: AtomicUsize,
     maximum: Option<usize>,
-    pages: Box<[Page]>,
-    pub(super) waiters: Mutex<VecDeque<Weak<super::atomics::Waiter>>>,
+    pages: Arc<[Page]>,
+    pub(super) waiters: Arc<Mutex<VecDeque<Weak<super::atomics::Waiter>>>>,
 }
 
 impl Shared {
@@ -34,7 +34,7 @@ impl Shared {
             length: AtomicUsize::new(length),
             maximum,
             pages: (0..capacity.div_ceil(PAGE)).map(|_| Page::new()).collect(),
-            waiters: Mutex::default(),
+            waiters: Arc::default(),
         }
     }
 
@@ -118,14 +118,16 @@ pub(in crate::js::runtime) enum Method {
 
 impl Realm {
     pub(in crate::js::runtime) fn install_shared_buffer(&mut self) {
-        if self.agent.cluster.is_none() {
-            return;
-        }
+        // The intrinsic is also used by WebAssembly.Memory. Only expose
+        // the global binding when this agent belongs to a sharing cluster.
+
         let prototype = self.builtin(ObjectKind::Ordinary);
         let ctor =
             self.function_builtin("SharedArrayBuffer", 1, Native::Shared(Method::Constructor));
         self.link_constructor(ctor, prototype);
-        self.define_global("SharedArrayBuffer", ctor);
+        if self.agent.cluster.is_some() {
+            self.define_global("SharedArrayBuffer", ctor);
+        }
         self.intrinsics.shared_prototype = Some(prototype);
         self.symbol_property(
             prototype,
@@ -160,24 +162,81 @@ impl Realm {
         }
     }
 
+    // Growth returns a new fixed-length view of the same pages. Old
+    // buffer references retain their length and alias the prefix.
+    pub(in crate::js::runtime) fn wasm_shared_buffer(
+        &mut self,
+        previous: Option<ObjectId>,
+        length: usize,
+        maximum: usize,
+    ) -> RuntimeResult<ObjectId> {
+        if length > maximum || length > self.limits.buffer_limit() {
+            return Err(
+                Error::new(ErrorKind::Range, "Shared memory exceeds allocation limit").into(),
+            );
+        }
+        let mut store = if let Some(id) = previous {
+            let ObjectKind::SharedArrayBuffer(old) = &self.objects[id.0].kind else {
+                unreachable!()
+            };
+            Shared {
+                cluster: old.cluster.clone(),
+                length: AtomicUsize::new(length),
+                maximum: None,
+                pages: old.pages.clone(),
+                waiters: old.waiters.clone(),
+            }
+        } else {
+            Shared::new(
+                self.agent.cluster.clone().unwrap_or_default(),
+                length,
+                Some(maximum),
+                self.limits.buffer_limit(),
+            )
+        };
+        store.maximum = None;
+        let id = self.object(ObjectKind::SharedArrayBuffer(Arc::new(store)))?;
+        self.objects[id.0].prototype = self.intrinsics.shared_prototype;
+        Ok(id)
+    }
+
+    pub(in crate::js::runtime) fn shared_memory_len(&self, id: ObjectId) -> usize {
+        self.buffer_len(id).expect("memory buffer")
+    }
+
+    pub(in crate::js::runtime) fn decoder_bytes(&self, id: ObjectId) -> Vec<u8> {
+        match &self.objects[id.0].kind {
+            ObjectKind::SharedArrayBuffer(store) => {
+                let mut snapshot = vec![0; store.len()];
+                store.read(0, &mut snapshot);
+                snapshot
+            }
+            ObjectKind::TypedArray(v) | ObjectKind::DataView(v) => self
+                .current_view(*v)
+                .map(|view| self.view_bytes(view).into_owned())
+                .unwrap_or_default(),
+            _ => self.buffer_source(id).unwrap_or_default().to_vec(),
+        }
+    }
+
     fn shared_buffer(
         &mut self,
         length: usize,
         maximum: Option<usize>,
         prototype: Option<ObjectId>,
     ) -> RuntimeResult<Value> {
-        let Some(cluster) = self.agent.cluster.clone() else {
-            return Err(Error::new(ErrorKind::Type, "shared memory is unavailable").into());
-        };
-        if length > self.limits.allocations
-            || maximum.is_some_and(|max| max > self.limits.allocations)
+        // A local store receives a private token. Structured clone continues
+        // to require a matching agent cluster before crossing realm boundaries.
+        let cluster = self.agent.cluster.clone().unwrap_or_default();
+        if length > self.limits.buffer_limit()
+            || maximum.is_some_and(|max| max > self.limits.buffer_limit())
         {
             return Err(
                 Error::new(ErrorKind::Range, "shared buffer exceeds allocation limit").into(),
             );
         }
         self.charge(1 + length / 8)?;
-        let store = Shared::new(cluster, length, maximum, self.limits.allocations);
+        let store = Shared::new(cluster, length, maximum, self.limits.buffer_limit());
         let id = self.object(ObjectKind::SharedArrayBuffer(Arc::new(store)))?;
         self.objects[id.0].prototype = prototype;
         Ok(Value::Object(id))
@@ -237,7 +296,7 @@ impl Realm {
                     .ok_or_else(|| Error::new(ErrorKind::Type, "shared buffer is fixed length"))?;
                 let n = self.buffer_index(
                     args.next().unwrap_or(Value::Undefined),
-                    max.min(self.limits.allocations),
+                    max.min(self.limits.buffer_limit()),
                 )?;
                 if n > store.pages.len() * PAGE || store.length.fetch_max(n, SeqCst) > n {
                     return Err(Error::new(ErrorKind::Range, "invalid shared buffer growth").into());
@@ -299,7 +358,12 @@ impl Realm {
         }
     }
 
-    pub(super) fn write_view_bytes(&mut self, view: View, offset: usize, bytes: &[u8]) {
+    pub(in crate::js::runtime) fn write_view_bytes(
+        &mut self,
+        view: View,
+        offset: usize,
+        bytes: &[u8],
+    ) {
         debug_assert!(!self.objects[view.buffer.0].immutable_buffer);
         let start = view.offset + offset;
         match &mut self.objects[view.buffer.0].kind {

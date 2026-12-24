@@ -45,7 +45,7 @@ pub(super) struct Geometry {
     pub(super) extent: [f64; 2],
     pub(super) scroll_width: f64,
     boxes: HashMap<NodeId, BoxGeometry>,
-    grid_tracks: HashMap<NodeId, [Vec<f64>; 2]>,
+    grid_tracks: HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
     // Only retain the hit-test scene when a script actually requests it.
     hit_scene: Option<(u64, LayoutPage)>,
 }
@@ -428,16 +428,16 @@ impl Realm {
         Ok(None)
     }
 
-    pub(in crate::js::runtime) fn grid_track_sizes(
+    pub(in crate::js::runtime) fn used_grid_axis(
         &mut self,
         node: NodeId,
         axis: usize,
-    ) -> RuntimeResult<Vec<f64>> {
+    ) -> RuntimeResult<crate::layout::UsedGridAxis> {
         self.node_geometry(node)?;
         Ok(self
             .geometry_for(node)
             .and_then(|geometry| geometry.grid_tracks.get(&node))
-            .map_or_else(Vec::new, |tracks| tracks[axis].clone()))
+            .map_or_else(Default::default, |tracks| tracks[axis].clone()))
     }
 
     pub(super) fn layout_rect_value(&mut self, rect: Rect, readonly: bool) -> RuntimeResult<Value> {

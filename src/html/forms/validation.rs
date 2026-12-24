@@ -105,7 +105,7 @@ fn compile_form_pattern(source: &str) -> Option<fancy_regex::Regex> {
         .ok()
 }
 
-fn temporal_number(kind: &str, value: &str) -> Option<f64> {
+pub(super) fn temporal_number(kind: &str, value: &str) -> Option<f64> {
     fn digits(value: &str, width: std::ops::RangeInclusive<usize>) -> Option<u32> {
         (width.contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit()))
             .then(|| value.parse().ok())
@@ -181,7 +181,7 @@ fn temporal_number(kind: &str, value: &str) -> Option<f64> {
     }
 }
 
-fn valid_number(value: &str) -> Option<f64> {
+pub(super) fn valid_number(value: &str) -> Option<f64> {
     if value.starts_with('+') || value.split(['e', 'E']).next()?.ends_with('.') {
         return None;
     }
@@ -235,6 +235,30 @@ fn valid_range(node: &crate::html::Node, kind: &str, value: &str, state: &mut Va
 }
 
 impl FormState {
+    pub(crate) fn in_range(&self, doc: &Document, id: NodeId) -> Option<bool> {
+        let node = doc.node(id);
+        if !is_html(node, "input") || !will_validate(doc, id) {
+            return None;
+        }
+        let kind = input_type(node.attribute("type"));
+        if kind == "range" {
+            return Some(true);
+        }
+        let bounded = ["min", "max"].iter().any(|name| {
+            node.attribute(name).is_some_and(|text| {
+                if kind == "number" {
+                    valid_number(text).is_some()
+                } else {
+                    temporal_number(kind, text).is_some()
+                }
+            })
+        });
+        bounded.then(|| {
+            let state = self.validity(doc, id);
+            !state.range_underflow && !state.range_overflow
+        })
+    }
+
     pub(crate) fn validity(&self, doc: &Document, id: NodeId) -> Validity {
         let node = doc.node(id);
         let mut state = Validity {
@@ -270,22 +294,7 @@ impl FormState {
         state.value_missing = match kind {
             "checkbox" => required && !self.checked(doc, id),
             "radio" => {
-                let name = node.attribute("name").filter(|name| !name.is_empty());
-                let root = ancestors(doc, id).last().unwrap_or(id);
-                let group = doc.walk(root).filter(|(other, node)| {
-                    input(node) == Some(Input::Radio)
-                        && owner(doc, *other) == owner(doc, id)
-                        && if let Some(name) = name {
-                            node.attribute("name") == Some(name)
-                        } else {
-                            *other == id
-                        }
-                });
-                let (mut required, mut checked) = (false, false);
-                for (other, node) in group {
-                    required |= node.attribute("required").is_some();
-                    checked |= self.checked(doc, other);
-                }
+                let (required, checked) = self.radio_state(doc, id);
                 required && !checked
             }
             "file" => required && self.files(id).is_empty(),

@@ -62,21 +62,37 @@ impl Realm {
                 Error::new(ErrorKind::Type, "Function.apply receiver is not callable").into(),
             );
         }
-        let mut arguments = Vec::new();
-        if !list.nullish() {
-            if !matches!(list, Value::Object(_)) {
-                return Err(Error::new(
-                    ErrorKind::Type,
-                    "Function.apply arguments must be an object",
-                )
-                .into());
-            }
+        if list.nullish() {
+            return self.call(target, receiver, Vec::new());
+        }
+        let Value::Object(id) = list else {
+            return Err(Error::new(
+                ErrorKind::Type,
+                "Function.apply arguments must be an object",
+            )
+            .into());
+        };
+        let length = if let ObjectKind::Array(length) = self.objects[id.0].kind {
+            length as usize
+        } else {
             let length = self.read_property(&list, &"length".into())?;
-            let length = self.as_number(length)?.trunc().max(0.0) as usize;
-            self.charge_arguments(length)?;
-            arguments.reserve(length);
+            self.as_number(length)?.trunc().max(0.0) as usize
+        };
+        self.charge_arguments(length)?;
+        // A packed array with no descriptors has an own data value at
+        // every index. Holes, accessors and proxies require ordered Get.
+        let object = &self.objects[id.0];
+        // Compiled functions reuse this vector for their operand stack.
+        let mut arguments = Vec::with_capacity(if length == 0 { 0 } else { length + 8 });
+        if matches!(object.kind, ObjectKind::Array(_))
+            && object.descriptors.is_empty()
+            && let super::own_properties::OwnProperties::Dense(values) = &object.properties
+            && values.len() == length
+        {
+            arguments.extend_from_slice(values);
+        } else {
             for index in 0..length {
-                arguments.push(self.read_property(&list, &index.to_string().as_str().into())?);
+                arguments.push(self.read_property(&list, &super::PropertyKey::index(index))?);
             }
         }
         self.call(target, receiver, arguments)

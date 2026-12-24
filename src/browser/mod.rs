@@ -1115,10 +1115,17 @@ impl Page {
             if node.namespace() != Some(Namespace::Html) || node.name() != Some("a") {
                 return None;
             }
-            let url = navigation_address(
-                &document_base(document, self.script_url()),
-                node.attribute("href")?,
-            )?;
+            let base = document_base(document, self.script_url());
+            let href = node.attribute("href")?;
+            let url = navigation_address(&base, href).or_else(|| {
+                // Only a local document can offer a local link. The desktop
+                // confirms the target before granting access to another file.
+                let target = base.join(href).ok()?;
+                (self.url.scheme() == "file"
+                    && target.scheme() == "file"
+                    && target.host().is_none())
+                .then_some(target)
+            })?;
             let target = node.attribute("target").or_else(|| {
                 document.walk(Document::ROOT).find_map(|(_, candidate)| {
                     (candidate.namespace() == Some(Namespace::Html)
@@ -1149,6 +1156,7 @@ pub(crate) struct Link<'a> {
 #[derive(Clone)]
 pub struct Network {
     pub(crate) site_permissions: bool,
+    script_limits: Limits,
     agents: Arc<Mutex<HttpAgents>>,
     cookies: Arc<CookieJar>,
     cache: Arc<cache::HttpCache>,
@@ -1183,6 +1191,7 @@ impl Default for Network {
         };
         Self {
             site_permissions: false,
+            script_limits: Limits::for_browsing(),
             agents: Arc::new(Mutex::new(HttpAgents {
                 proxied: config().build().into(),
                 direct: Some(config().proxy(None).build().into()),
@@ -1207,6 +1216,21 @@ impl Default for Network {
 }
 
 impl Network {
+    /// Extra object capacity for WPT documents only. Keep buffer limits and
+    /// worker budgets independent of this setting.
+    #[doc(hidden)]
+    pub fn with_wpt_allocations(mut self) -> Self {
+        self.script_limits.allocations = 16_000_000;
+        self
+    }
+
+    /// Match the script budget to the timeout selected by the conformance runner.
+    #[doc(hidden)]
+    pub fn with_conformance_timeout(mut self, timeout: Duration) -> Self {
+        self.script_limits.wall_clock = Some(timeout.min(Duration::from_secs(120)));
+        self
+    }
+
     /// Configure an isolated conformance client with only its local test CA.
     #[doc(hidden)]
     pub fn with_conformance_test_ca(mut self, pem: &[u8]) -> Result<Self, ureq::Error> {
@@ -1520,7 +1544,7 @@ impl Network {
         let url = document_base(parent.document(), &parent.url);
         let mut document = ScriptPage::from_document(
             crate::html::parse_srcdoc(markup),
-            Limits::for_browsing(),
+            self.script_limits,
             None,
             self.storage_areas(&url),
         );
@@ -1580,7 +1604,12 @@ impl Network {
         }
         let navigation_started = Instant::now();
         crate::css::set_prefers_dark(matches!(self.preferences().theme, Theme::Dark));
+        let mut local = None;
         let (url, post, secure, initiator, hint, frame) = match navigation {
+            Browse::Local(url, data) => {
+                local = Some(Opened::local(&url, data)?);
+                (url, None, false, None, None, None)
+            }
             Browse::Address(url) => (url, None, false, None, None, None),
             Browse::Link(url, source, hint) => (
                 url,
@@ -1692,7 +1721,9 @@ impl Network {
             }
             return Ok(internal(self.apps_page(url, initiator.as_ref(), cancel)));
         }
-        validate(url.clone())?;
+        if local.is_none() {
+            validate(url.clone())?;
+        }
         let mut loading = Load::new(self, cancel, initiator, true);
         if let Some(frame) = &frame {
             loading.deadline = loading.deadline.min(frame.deadline);
@@ -1710,7 +1741,10 @@ impl Network {
         let he_results = hesearch::matches_post(&url, post.as_ref());
         let attempted = url.clone();
         let fetch_started = Instant::now();
-        let opened = match loading.open(url, kind, secure, post, allow_downloads, None) {
+        let opened = match local.map_or_else(
+            || loading.open(url, kind, secure, post, allow_downloads, None),
+            Ok,
+        ) {
             Ok(opened) => opened,
             Err(LoadError::HttpsOnly(target, error)) if frame.is_none() => {
                 crate::diagnostics::record("load-error", "https-only");
@@ -1765,6 +1799,7 @@ impl Network {
         // The policy applies to the frame navigation, not to its own resources.
         loading.frame = None;
         if allow_downloads
+            && opened.url.scheme() != "file"
             && !he_results
             && (200..300).contains(&opened.status)
             && !matches!(opened.status, 204..=206)
@@ -1901,7 +1936,7 @@ impl Network {
             (
                 ScriptPage::from_document(
                     document,
-                    Limits::for_browsing(),
+                    self.script_limits,
                     Some(document_cookies),
                     self.storage_areas(&url),
                 ),
@@ -1926,7 +1961,7 @@ impl Network {
             (
                 ScriptPage::from_document(
                     document,
-                    Limits::for_browsing(),
+                    self.script_limits,
                     None,
                     self.storage_areas(&url),
                 ),
@@ -1947,7 +1982,7 @@ impl Network {
             let mut document = ScriptPage::parse_markup_with_loader(
                 &source,
                 xml.then_some(response.media.mime.as_str()),
-                Limits::for_browsing(),
+                self.script_limits,
                 Some(document_cookies),
                 Some((
                     fetch::FetchContext::new(
@@ -2148,6 +2183,7 @@ impl Network {
 }
 
 pub(crate) enum Browse<'a> {
+    Local(Url, &'a str),
     Address(Url),
     Link(Url, &'a Url, Option<String>),
     Form(Submission),
@@ -2696,6 +2732,44 @@ struct Opened {
     body: ureq::http::Response<ureq::Body>,
     posted: bool,
     cache_request: Option<cache::Request>,
+}
+
+impl Opened {
+    fn local(url: &Url, encoded: &str) -> Result<Self, LoadError> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if url.scheme() != "file" || url.host().is_some() {
+            return Err(LoadError::InvalidAddress);
+        }
+        let path = url.to_file_path().map_err(|_| LoadError::InvalidAddress)?;
+        let extension = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mime = match extension.as_str() {
+            "html" | "htm" => "text/html",
+            "xhtml" | "xht" => "application/xhtml+xml",
+            "txt" => "text/plain",
+            "pdf" => "application/pdf",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            _ => return Err(LoadError::UnsupportedMedia(extension)),
+        };
+        let data = STANDARD
+            .decode(encoded)
+            .map_err(|_| LoadError::InvalidAddress)?;
+        Ok(Self {
+            url: url.clone(),
+            status: 200,
+            media: Media::parse(mime),
+            body: ureq::http::Response::new(ureq::Body::builder().data(data)),
+            posted: false,
+            cache_request: None,
+        })
+    }
 }
 
 struct Response {
@@ -3409,11 +3483,13 @@ impl<'a> Load<'a> {
                         stylesheets += 1;
                         AssetSource::Stylesheet(url)
                     }
-                    Some("img" | "video")
+                    Some("img" | "video" | "input")
                         if load_images
                             && images < 512
                             && (node.name() == Some("img")
-                                || node.attribute("poster").is_some()) =>
+                                || crate::html::forms::is_image_submitter(node)
+                                || node.name() == Some("video")
+                                    && node.attribute("poster").is_some()) =>
                     {
                         let generation = document.image_generation(id);
                         let request_base = assets
@@ -4415,6 +4491,21 @@ mod loading_tests {
             },
         );
         assert!(matches!(response, Err(LoadError::Budget)));
+    }
+
+    #[test]
+    fn wpt_only_increases_the_document_allocation_count() {
+        let normal = Network::default().script_limits;
+        let timeout = Duration::from_secs(100);
+        let probe = Network::default().with_conformance_timeout(timeout);
+        assert_eq!(normal.wall_clock, Some(Duration::from_secs(10)));
+        assert_eq!(normal.allocations, 8_000_000);
+        assert_eq!(probe.script_limits.allocations, normal.allocations);
+        let wpt = probe.with_wpt_allocations().script_limits;
+        assert_eq!(wpt.wall_clock, Some(timeout));
+        assert_eq!(wpt.allocations, 16_000_000);
+        assert_eq!(wpt.buffer_limit, Some(8_000_000));
+        assert_eq!(wpt.buffer_limit, normal.buffer_limit);
     }
 
     #[test]

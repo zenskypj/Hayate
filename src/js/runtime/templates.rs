@@ -67,12 +67,30 @@ impl Realm {
         scope: ScopeId,
         template: &Template,
     ) -> RuntimeResult<Value> {
-        let mut units = Vec::new();
+        let literal_units = template
+            .chunks
+            .iter()
+            .map(|chunk| chunk.cooked.as_ref().unwrap().units().len())
+            .sum::<usize>();
+        let capacity = literal_units
+            .saturating_add(template.substitutions.len() * 4)
+            .min(self.limits.value_units());
+        let mut units = Vec::with_capacity(capacity);
         for (index, chunk) in template.chunks.iter().enumerate() {
             if index > 0 {
                 let value = self.eval(scope, &template.substitutions[index - 1])?;
-                let text = self.as_string(value)?;
-                self.append_template_text(&mut units, &text)?;
+                // Small integer substitutions share the canonical decimal
+                // spelling already used for array indices (including -0).
+                if let Value::Number(n) = value
+                    && f64::from(n as u32) == n
+                    && let Some(super::PropertyKey::String(text)) =
+                        super::PropertyKey::cached_index(n as usize)
+                {
+                    self.append_template_text(&mut units, text)?;
+                } else {
+                    let text = self.as_string(value)?;
+                    self.append_template_text(&mut units, &text)?;
+                }
             }
             self.append_template_text(&mut units, chunk.cooked.as_ref().unwrap())?;
         }

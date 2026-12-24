@@ -236,21 +236,20 @@ impl Realm {
         } else {
             Url::parse(&href)
         };
-        Ok(url.ok())
+        Ok(url.ok().map(normalize_opaque_path))
     }
 
     fn parse_params(&mut self, value: Value) -> RuntimeResult<Pairs> {
         match value {
             Value::Undefined => Ok(Vec::new()),
-            Value::Object(id) => match &self.objects[id.0].kind {
-                ObjectKind::SearchParams(params) => {
-                    let len = params.pairs.len();
-                    self.charge(len)?;
-                    Ok(self.params(id).pairs.clone())
-                }
-                ObjectKind::Array(_) | ObjectKind::ParamsIterator(_) => {
+            Value::Object(id) => {
+                let iterator = self.read_property(
+                    &value,
+                    &self.symbol_key(super::symbols::WellKnown::Iterator),
+                )?;
+                if !iterator.nullish() {
                     let mut pairs = Vec::new();
-                    let mut source = self.iterate(Value::Object(id))?;
+                    let mut source = self.iterate_with_method(value, iterator)?;
                     while let Some(pair) = source.next(self)? {
                         if !matches!(pair, Value::Object(_)) {
                             return Err(
@@ -269,8 +268,7 @@ impl Realm {
                         pairs.push((self.url_string(name)?, self.url_string(value)?));
                     }
                     Ok(pairs)
-                }
-                _ => {
+                } else {
                     let mut pairs = indexmap::IndexMap::new();
                     for key in self.enumerable_own_keys(id) {
                         self.charge(1)?;
@@ -279,7 +277,7 @@ impl Realm {
                     }
                     Ok(pairs.into_iter().collect())
                 }
-            },
+            }
             primitive => {
                 let text = self.url_string(primitive)?;
                 Ok(parse_pairs(text.strip_prefix('?').unwrap_or(&text)))
@@ -416,8 +414,11 @@ impl Realm {
                 };
                 let value = &mut url.value;
                 match field {
-                    Field::Href => quirks::set_href(value, &new)
-                        .map_err(|_| Error::new(ErrorKind::Type, "invalid URL"))?,
+                    Field::Href => {
+                        let parsed = Url::parse(&new)
+                            .map_err(|_| Error::new(ErrorKind::Type, "invalid URL"))?;
+                        *value = normalize_opaque_path(parsed);
+                    }
                     Field::Search => quirks::set_search(value, &new),
                     Field::Pathname => quirks::set_pathname(value, &new),
                     Field::Hash => quirks::set_hash(value, &new),
@@ -643,4 +644,19 @@ fn serialize(pairs: &[(String, String)]) -> String {
             .map(|(key, value)| (key.as_str(), value.as_str())),
     );
     serializer.finish()
+}
+
+// In an opaque path only the final space immediately before a query
+// or fragment is escaped. Preserve it when URLSearchParams clears the query.
+fn normalize_opaque_path(url: Url) -> Url {
+    if url.cannot_be_a_base()
+        && url.path().ends_with(' ')
+        && (url.query().is_some() || url.fragment().is_some())
+    {
+        let end = url[..url::Position::AfterPath].len();
+        let mut text = url.as_str().to_owned();
+        text.replace_range(end - 1..end, "%20");
+        return Url::parse(&text).unwrap_or(url);
+    }
+    url
 }

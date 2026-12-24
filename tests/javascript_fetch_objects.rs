@@ -319,3 +319,101 @@ fn static_responses_validate_status_and_apply_the_proper_headers_guard() {
         ]
     );
 }
+
+#[test]
+fn headers_iterate_cookie_lines_and_apply_request_guards() {
+    assert_eq!(
+        check(
+            r#"
+        const h = new Headers([['Set-Cookie','a=1'],['SET-cookie','b=2'],['X-Test','é']]);
+        const calls = [];
+        h.forEach((value,key) => calls.push(key+'='+value));
+        const r = new Request('https://example.org/', {mode:'no-cors',
+            headers:{'X-Extra':'x', 'Content-Type':'text/plain', 'Accept':'a'.repeat(127)}});
+        r.headers.append('Accept','b');
+        r.headers.set('Content-Type','application/json');
+        r.headers.set('Accept-Language','en@gb');
+        const clone = r.clone();
+        clone.headers.set('X-Extra','y');
+        calls.join('|')==='set-cookie=a=1|set-cookie=b=2|x-test=é' &&
+            Array.from(h.values()).join('|')==='a=1|b=2|é' &&
+            r.headers.get('accept').length===127 && r.headers.get('content-type')==='text/plain' &&
+            !r.headers.has('accept-language') && !r.headers.has('x-extra') && !clone.headers.has('x-extra')
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn form_data_retains_file_identity_and_iterates_live_entries() {
+    let mut page = hayate::js::ScriptPage::parse("<!doctype html><body>", Limits::default());
+    assert_eq!(
+        page.evaluate(
+            r#"
+        const f = new File(['x'], 'a', {lastModified: 42}), fd = new FormData();
+        fd.append('a', f);
+        fd.append('b', 'skip');
+        fd.append('c', f, 'renamed');
+        const iter = fd.entries(), first = iter.next().value;
+        fd.delete('b');
+        const second = iter.next().value;
+        const seen = [];
+        fd.forEach(function(value,key) {
+            this.push(key);
+            if (key === 'a') fd.append('d','last');
+        },seen);
+        first[1] === f && fd.get('a') === f && second[0]==='c' &&
+            second[1] !== f && second[1] === fd.getAll('c')[0] &&
+            second[1].name==='renamed' && second[1].lastModified===42 && seen.join()==='a,c,d'
+    "#
+        )
+        .unwrap(),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn web_pair_iterators_keep_array_iterator_descriptors_intact() {
+    assert_eq!(
+        check(
+            r#"
+        const descriptor = it => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(it), 'next');
+        const next = descriptor(new Headers().keys());
+        next.writable && next.enumerable && next.configurable &&
+            !descriptor([].keys()).enumerable
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn encode_into_preserves_every_unused_byte_at_utf8_boundaries() {
+    // Compare the entire decoded destination at once, including its sentinel suffix.
+    for start in (0..70).step_by(5) {
+        let source = r#"
+            const encoder = new TextEncoder(), decoder = new TextDecoder();
+            for (const middle of ['ä', '€']) {
+                for (let prefix = START; prefix < START + 5; ++prefix) {
+                    const input = 'a'.repeat(prefix) + middle + 'b'.repeat(40);
+                    for (let length = 0; length <= 3 * input.length; ++length) {
+                        const bytes = new Uint8Array(length).fill(113);
+                        const {read, written} = encoder.encodeInto(input, bytes);
+                        const expected = input.slice(0, read) + 'q'.repeat(length - written);
+                        if (decoder.decode(bytes) !== expected)
+                            throw Error([middle, prefix, length, read, written].join(','));
+                    }
+                }
+            }
+            true
+        "#
+        .replace("START", &start.to_string());
+        let mut realm = Realm::new(Limits {
+            steps: 10_000_000,
+            allocations: 500_000,
+            ..Limits::default()
+        });
+        assert_eq!(realm.evaluate(&source).unwrap(), Value::Boolean(true));
+    }
+}

@@ -88,6 +88,11 @@ impl HelperState {
 
 #[derive(Debug)]
 pub(super) enum Cursor {
+    WebEntries {
+        object: Option<ObjectId>,
+        index: usize,
+        mode: Method,
+    },
     RegexMatches {
         matcher: Option<ObjectId>,
         text: JsString,
@@ -142,7 +147,7 @@ impl Cursor {
                     mark.object(*id);
                 }
             }
-            Self::Array { object, .. } => {
+            Self::WebEntries { object, .. } | Self::Array { object, .. } => {
                 if let Some(id) = object {
                     mark.object(*id);
                 }
@@ -169,6 +174,16 @@ impl Realm {
         let next = self.iterator_builtin("next", Method::Next);
         self.install_builtin_method(cursor, "next", next);
         self.intrinsics.cursor_prototype = Some(cursor);
+
+        // Web IDL pair iterators expose an enumerable next method.
+        let web = self.builtin(ObjectKind::Ordinary);
+        self.objects[web.0].prototype = Some(prototype);
+        let next = self.iterator_builtin("next", Method::Next);
+        self.install_builtin_method(web, "next", next);
+        self.objects[web.0]
+            .descriptors
+            .insert("next".into(), Attributes::data(true, true, true));
+        self.intrinsics.web_cursor_prototype = Some(web);
 
         for (name, method) in [
             ("keys", Method::ArrayKeys),
@@ -1069,8 +1084,12 @@ impl Realm {
     }
 
     pub(super) fn new_cursor(&mut self, cursor: Cursor) -> RuntimeResult<Value> {
+        let prototype = match cursor {
+            Cursor::WebEntries { .. } => self.intrinsics.web_cursor_prototype,
+            _ => self.intrinsics.cursor_prototype,
+        };
         let id = self.object(ObjectKind::Iterator(cursor))?;
-        self.objects[id.0].prototype = self.intrinsics.cursor_prototype;
+        self.objects[id.0].prototype = prototype;
         Ok(Value::Object(id))
     }
 
@@ -1139,6 +1158,32 @@ impl Realm {
                     self.advance_empty_match(matcher, &text, &matched, unicode)?;
                 }
                 Ok((result != Value::Null).then_some(result))
+            }
+            ObjectKind::Iterator(Cursor::WebEntries {
+                object,
+                index,
+                mode,
+            }) => {
+                let Some(source) = *object else {
+                    return Ok(None);
+                };
+                let (position, mode) = (*index, *mode);
+                let pair = self.web_entry_at(source, position)?;
+                let ObjectKind::Iterator(Cursor::WebEntries { object, index, .. }) =
+                    &mut self.objects[cursor.0].kind
+                else {
+                    unreachable!()
+                };
+                let Some((key, value)) = pair else {
+                    *object = None;
+                    return Ok(None);
+                };
+                *index += 1;
+                Ok(Some(match mode {
+                    Method::ArrayKeys => key,
+                    Method::ArrayValues => value,
+                    _ => self.array_values([key, value].into_iter())?,
+                }))
             }
             ObjectKind::Iterator(Cursor::Array {
                 object,

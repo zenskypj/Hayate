@@ -287,6 +287,19 @@ impl Realm {
                 return Ok(Some(Attributes::data(true, true, false)));
             }
         }
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::Dataset(_) | ObjectKind::DomAttributes(_)
+        ) && name.as_string().is_some()
+            && self.attribute_keys(id, false).contains(name)
+        {
+            let writable = matches!(self.objects[id.0].kind, ObjectKind::Dataset(_));
+            return Ok(Some(Attributes::data(
+                writable,
+                writable || array_index(name.units()).is_some(),
+                true,
+            )));
+        }
         let attributes = self.own_attributes(id, name);
         if attributes.is_none()
             && array_index(name.units()).is_some()
@@ -294,6 +307,9 @@ impl Realm {
             && self.dom_collection_has_property(id, name)?
         {
             return Ok(Some(Attributes::data(false, true, true)));
+        }
+        if attributes.is_none() && self.collection_named_node(id, name)?.is_some() {
+            return Ok(Some(Attributes::data(false, false, true)));
         }
         Ok(attributes)
     }
@@ -339,7 +355,7 @@ impl Realm {
             if let ObjectKind::DomTokenList(node) = self.objects[id.0].kind
                 && array_index(name.units()).is_some()
             {
-                self.charge(1 + self.class_attribute(node).len() / 8)?;
+                self.charge(1 + self.token_attribute(node).len() / 8)?;
             }
             if self.own_property(id, name).is_some()
                 || self.global_binding(id, name).is_some()
@@ -545,6 +561,9 @@ impl Realm {
             && matches!(self.objects[owner.0].kind, ObjectKind::DomCollection(_))
             && let Some(value) = self.dom_collection_property(owner, name)?
         {
+            if super::is_ascii(name.units(), "length") {
+                return Err(Error::new(ErrorKind::Type, "Incompatible collection receiver").into());
+            }
             return Ok(value);
         }
         let getter = owner
@@ -728,7 +747,18 @@ impl Realm {
         if let ObjectKind::Dataset(node) = self.objects[id.0].kind
             && let Some(name) = name.as_string()
         {
-            let attribute = crate::js::runtime::dom::dataset_attribute(&name.to_string_lossy());
+            let name = name.to_string_lossy();
+            if name
+                .as_bytes()
+                .windows(2)
+                .any(|p| p[0] == b'-' && p[1].is_ascii_lowercase())
+            {
+                return Err(super::Fault::Throw(self.dom_exception(
+                    "SyntaxError".into(),
+                    "Invalid dataset property".into(),
+                )?));
+            }
+            let attribute = crate::js::runtime::dom::dataset_attribute(&name);
             let text = self.as_string(value)?.to_string_lossy();
             self.allocate()?;
             self.dom
@@ -786,6 +816,12 @@ impl Realm {
                 _ => {}
             }
         }
+        if matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_))
+            && (array_index(name.units()).is_some()
+                || self.collection_named_node(id, &name)?.is_some())
+        {
+            return readonly();
+        }
         if matches!(self.objects[id.0].kind, ObjectKind::DomTokenList(_))
             && array_index(name.units()).is_some()
         {
@@ -830,11 +866,27 @@ impl Realm {
         }
         self.ensure_namespace(object, None)?;
         let mut keys = self.own_keys_of(object, enumerable_only);
+        if matches!(
+            self.objects[object.0].kind,
+            ObjectKind::Dataset(_) | ObjectKind::DomAttributes(_)
+        ) {
+            let mut live = indexmap::IndexSet::<PropertyKey>::from_iter(
+                self.attribute_keys(object, enumerable_only),
+            );
+            self.charge(live.len())?;
+            live.extend(keys);
+            return Ok(live.into_iter().collect());
+        }
         if matches!(self.objects[object.0].kind, ObjectKind::DomCollection(ref collection)
             if !matches!(collection, super::dom::Collection::Static(_)))
         {
             let length = self.dom_collection_length(object)?;
             self.charge(length)?;
+            if !enumerable_only {
+                let mut named = self.collection_named_keys(object)?;
+                named.append(&mut keys);
+                keys = named;
+            }
             keys.extend((0..length).map(|index| PropertyKey::from(index.to_string().as_str())));
             keys.sort_by_key(|key| {
                 (
@@ -1194,6 +1246,12 @@ impl Realm {
         name: PropertyKey,
         mut field: Definition,
     ) -> RuntimeResult<bool> {
+        if matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_))
+            && (array_index(name.units()).is_some()
+                || self.collection_named_node(id, &name)?.is_some())
+        {
+            return Ok(false);
+        }
         if matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. })
             && name.as_string().is_some()
         {

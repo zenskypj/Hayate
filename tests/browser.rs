@@ -3588,3 +3588,34 @@ fn auto_sizes_reselects_after_layout_including_picture_and_density_changes() {
         );
     }
 }
+
+#[test]
+fn xhr_decodes_override_charset_and_byte_order_mark() {
+    let server = Server::start();
+    let mut page = Network::default()
+        .load(server.url("/"), &AtomicBool::new(false))
+        .unwrap();
+    page.scripts()
+        .evaluate(
+            r#"
+        const decoded = [];
+        for (const data of ['%80','%FF%FE%41%00']) {
+            const request = new XMLHttpRequest();
+            request.open('GET', 'data:text/plain,'+data);
+            request.overrideMimeType('text/plain; charset="windows-1252"');
+            request.onload = () => decoded.push(request.responseText);
+            request.send();
+        }
+    "#,
+        )
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while page.has_pending_fetch() && std::time::Instant::now() < deadline {
+        page.scripts().poll_fetch();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        page.scripts().evaluate("decoded.sort().join('')").unwrap(),
+        hayate::js::Value::String("A€".into())
+    );
+}

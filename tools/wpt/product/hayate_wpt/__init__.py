@@ -126,6 +126,9 @@ class Probe:
 
 
 class Harness(Probe, TestharnessExecutor):
+    # The probe currently implements top-level pointer clicks.
+    supports_testdriver = True
+
     def do_test(self, test):
         data = self.run_probe(test, "testharness")
         if data.get("status") != "report":

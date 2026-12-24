@@ -1,0 +1,8 @@
+Your browser doesn’t need a tab bar.
+
+Miss it? One switch brings it back.
+
+Hayate 0.4.2 is now in English, with split view, workspaces and our own Rust web engine.
+
+Still in alpha. Some sites break. What should we fix next? Tell us on our site 👇
+https://zenskypj.github.io/Hayate/en/

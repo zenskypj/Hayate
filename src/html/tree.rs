@@ -274,6 +274,7 @@ pub struct Document {
     pub(crate) revision: u64,
     pub quirks_mode: bool,
     pub(crate) limited_quirks_mode: bool,
+    pub(crate) design_mode: std::collections::HashSet<NodeId>,
     pub(crate) target: Option<NodeId>,
     html: bool,
     observers: Option<Box<observers::Observers>>,
@@ -313,6 +314,7 @@ impl Clone for Document {
             revision: self.revision,
             quirks_mode: self.quirks_mode,
             limited_quirks_mode: self.limited_quirks_mode,
+            design_mode: self.design_mode.clone(),
             target: self.target,
             html: self.html,
             observers: None,
@@ -357,6 +359,9 @@ impl Document {
         let mut frame = Self::new();
         frame.quirks_mode = mode.0;
         frame.limited_quirks_mode = mode.1;
+        if self.design_mode.contains(&root) {
+            frame.design_mode.insert(Self::ROOT);
+        }
         frame.revision = self.revision;
         frame.svg_epoch = self.svg_epoch;
         frame.nodes[0]
@@ -404,6 +409,7 @@ impl Document {
             }],
             quirks_mode: false,
             limited_quirks_mode: false,
+            design_mode: Default::default(),
             target: None,
             html: true,
             revision: 0,

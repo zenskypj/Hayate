@@ -10,6 +10,7 @@
         #url;
         #headers;
         #reply = null;
+        #override = "";
         #controller = null;
         #timer = null;
         #result = null;
@@ -103,6 +104,13 @@
             if (this.#state !== states.OPENED) this.#setState(states.OPENED);
         }
 
+        overrideMimeType(mime) {
+            if (!arguments.length) throw new TypeError("overrideMimeType requires a MIME type");
+            if (this.readyState === states.LOADING || this.readyState === states.DONE)
+                throw new DOMException("Response is already loading", "InvalidStateError");
+            this.#override = String(mime);
+        }
+
         setRequestHeader(name, value) {
             if (this.#state !== states.OPENED || this.#controller) throw invalidState();
             name = String(name).toLowerCase();
@@ -144,10 +152,14 @@
                 this.#setState(states.HEADERS_RECEIVED);
                 if (controller !== this.#controller) return;
                 const type = this.#responseType;
-                return (type === "arraybuffer" ? reply.arrayBuffer() : reply.text()).then(value => {
+                return reply.arrayBuffer().then(value => {
                     if (controller !== this.#controller) return;
                     this.#setState(states.LOADING);
                     if (controller !== this.#controller) return;
+                    if (type !== "arraybuffer") {
+                        value = xhrDecode(value, type === "json" ? "" : this.#override,
+                            type === "json" ? "" : reply.headers.get("content-type"));
+                    }
                     if (type === "json") {
                         try { value = JSON.parse(value); } catch (_) { value = null; }
                     }

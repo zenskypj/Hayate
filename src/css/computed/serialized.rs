@@ -23,6 +23,18 @@ macro_rules! properties {
 }
 
 properties! {
+    "column-fill" => |_s: &ComputedStyle| "balance".into(),
+    "column-height" => |_s: &ComputedStyle| "auto".into(),
+    "field-sizing" => |_s: &ComputedStyle| "fixed".into(),
+    "interactivity" => |_s: &ComputedStyle| "auto".into(),
+    "ruby-merge" => |_s: &ComputedStyle| "separate".into(),
+    "ruby-overhang" => |_s: &ComputedStyle| "auto".into(),
+    "scroll-target-group" => |_s: &ComputedStyle| "none".into(),
+    "scroll-axis-lock" => |_s: &ComputedStyle| "auto".into(),
+    "text-decoration-inset" => |_s: &ComputedStyle| "auto".into(),
+    "text-decoration-skip-spaces" => |_s: &ComputedStyle| "start end".into(),
+    "overflow-block" => |s: &ComputedStyle| if s.writing_mode == super::WritingMode::HorizontalTb {s.overflow_y} else {s.overflow_x}.as_css().into(),
+    "overflow-inline" => |s: &ComputedStyle| if s.writing_mode == super::WritingMode::HorizontalTb {s.overflow_x} else {s.overflow_y}.as_css().into(),
     "align-content" => |s: &ComputedStyle| s.alignment_css(0),
     "align-items" => |s: &ComputedStyle| s.alignment_css(2),
     "align-self" => |s: &ComputedStyle| s.alignment_css(4),
@@ -141,7 +153,12 @@ properties! {
         }
     },
     "aspect-ratio" => |s: &ComputedStyle| s.aspect_ratio.css(),
-    "text-decoration-line" => |s: &ComputedStyle| (if s.underline { "underline" } else { "none" }).into(),
+    "text-decoration-line" => |s: &ComputedStyle| match (s.underline, s.line_through) {
+        (true, true) => "underline line-through",
+        (true, false) => "underline",
+        (false, true) => "line-through",
+        _ => "none",
+    }.into(),
     "top" => |s: &ComputedStyle| size(s.inset[0]),
     "visibility" => |s: &ComputedStyle| (if s.visible { "visible" } else { "hidden" }).into(),
     "white-space" => |s: &ComputedStyle| s.white_space.as_css().into(),
@@ -249,6 +266,8 @@ properties! {
         if s.animation.paused { "paused" } else { "running" }.into()
     },
     "transition-behavior" => |_s: &ComputedStyle| "normal".into(),
+    "baseline-source" => |_s: &ComputedStyle| "auto".into(),
+    "baseline-shift" => |_s: &ComputedStyle| "0px".into(),
     "alignment-baseline" => |_s: &ComputedStyle| "baseline".into(),
     "clip-rule" => |_s: &ComputedStyle| "nonzero".into(),
     "color-interpolation" => |_s: &ComputedStyle| "srgb".into(),
@@ -356,16 +375,16 @@ properties! {
     "font-variation-settings" => |_s: &ComputedStyle| "normal".into(),
     "forced-color-adjust" => |_s: &ComputedStyle| "auto".into(),
     "grid" => |_s: &ComputedStyle| "none".into(),
-    "grid-area" => |_s: &ComputedStyle| "auto / auto / auto / auto".into(),
+    "grid-area" => |s: &ComputedStyle| super::grid::compose(&[s.grid_row.start.css(), s.grid_column.start.css(), s.grid_row.end.css(), s.grid_column.end.css()]),
     "grid-auto-rows" => |_s: &ComputedStyle| "auto".into(),
-    "grid-column" => |_s: &ComputedStyle| "auto".into(),
-    "grid-column-end" => |_s: &ComputedStyle| "auto".into(),
-    "grid-column-start" => |_s: &ComputedStyle| "auto".into(),
-    "grid-row" => |_s: &ComputedStyle| "auto".into(),
-    "grid-row-end" => |_s: &ComputedStyle| "auto".into(),
-    "grid-row-start" => |_s: &ComputedStyle| "auto".into(),
+    "grid-column" => |s: &ComputedStyle| super::grid::compose(&[s.grid_column.start.css(), s.grid_column.end.css()]),
+    "grid-column-end" => |s: &ComputedStyle| s.grid_column.end.css(),
+    "grid-column-start" => |s: &ComputedStyle| s.grid_column.start.css(),
+    "grid-row" => |s: &ComputedStyle| super::grid::compose(&[s.grid_row.start.css(), s.grid_row.end.css()]),
+    "grid-row-end" => |s: &ComputedStyle| s.grid_row.end.css(),
+    "grid-row-start" => |s: &ComputedStyle| s.grid_row.start.css(),
     "grid-template" => |_s: &ComputedStyle| "none".into(),
-    "grid-template-areas" => |_s: &ComputedStyle| "none".into(),
+    "grid-template-areas" => |s: &ComputedStyle| s.grid_areas.css(),
     "margin-trim" => |_s: &ComputedStyle| "none".into(),
     "hanging-punctuation" => |_s: &ComputedStyle| "none".into(),
     "hyphenate-character" => |_s: &ComputedStyle| "auto".into(),
@@ -383,18 +402,18 @@ properties! {
     "letter-spacing" => |s: &ComputedStyle| if s.font.letter_spacing == 0.0 { "normal".into() } else { css_px(s.font.letter_spacing) },
     "line-break" => |_s: &ComputedStyle| "auto".into(),
     "list-style-image" => |_s: &ComputedStyle| "none".into(),
-    "margin-block-end" => |s: &ComputedStyle| size(s.margin[2]),
-    "margin-block-start" => |s: &ComputedStyle| size(s.margin[0]),
-    "margin-inline-end" => |s: &ComputedStyle| size(s.margin[1]),
-    "margin-inline-start" => |s: &ComputedStyle| size(s.margin[3]),
-    "padding-block-end" => |s: &ComputedStyle| size(s.padding[2]),
-    "padding-block-start" => |s: &ComputedStyle| size(s.padding[0]),
-    "padding-inline-end" => |s: &ComputedStyle| size(s.padding[1]),
-    "padding-inline-start" => |s: &ComputedStyle| size(s.padding[3]),
-    "inset-block-end" => |s: &ComputedStyle| size(s.inset[2]),
-    "inset-block-start" => |s: &ComputedStyle| size(s.inset[0]),
-    "inset-inline-end" => |s: &ComputedStyle| size(s.inset[1]),
-    "inset-inline-start" => |s: &ComputedStyle| size(s.inset[3]),
+    "margin-block-end" => |s: &ComputedStyle| size(s.margin[logical_side(s, false, true)]),
+    "margin-block-start" => |s: &ComputedStyle| size(s.margin[logical_side(s, false, false)]),
+    "margin-inline-end" => |s: &ComputedStyle| size(s.margin[logical_side(s, true, true)]),
+    "margin-inline-start" => |s: &ComputedStyle| size(s.margin[logical_side(s, true, false)]),
+    "padding-block-end" => |s: &ComputedStyle| size(s.padding[logical_side(s, false, true)]),
+    "padding-block-start" => |s: &ComputedStyle| size(s.padding[logical_side(s, false, false)]),
+    "padding-inline-end" => |s: &ComputedStyle| size(s.padding[logical_side(s, true, true)]),
+    "padding-inline-start" => |s: &ComputedStyle| size(s.padding[logical_side(s, true, false)]),
+    "inset-block-end" => |s: &ComputedStyle| size(s.inset[logical_side(s, false, true)]),
+    "inset-block-start" => |s: &ComputedStyle| size(s.inset[logical_side(s, false, false)]),
+    "inset-inline-end" => |s: &ComputedStyle| size(s.inset[logical_side(s, true, true)]),
+    "inset-inline-start" => |s: &ComputedStyle| size(s.inset[logical_side(s, true, false)]),
     "marker-end" => |_s: &ComputedStyle| "none".into(),
     "marker-mid" => |_s: &ComputedStyle| "none".into(),
     "marker-start" => |_s: &ComputedStyle| "none".into(),
@@ -618,6 +637,73 @@ impl ComputedStyle {
     }
 
     pub(crate) fn serialized(&self, name: &str) -> Option<String> {
+        if let [first, second] = crate::css::cssom::group(name)
+            && (name.contains("-block") || name.contains("-inline"))
+        {
+            let a = self.serialized(first)?;
+            let b = self.serialized(second)?;
+            return Some(if a == b { a } else { format!("{a} {b}") });
+        }
+        if name == "caret-color" {
+            let value = self.typography.get(name).unwrap_or("auto");
+            return Some(if value == "auto" {
+                color(self.color)
+            } else {
+                value.replace("currentcolor", &color(self.color))
+            });
+        }
+        if name == "outline-color" && self.typography.get(name).is_none_or(|c| c == "auto") {
+            return Some(if self.typography.get("outline-style") == Some("auto") {
+                "auto".into()
+            } else {
+                color(self.color)
+            });
+        }
+        let longhands = super::decorations::longhands(name);
+        if !longhands.is_empty() {
+            let values = longhands
+                .iter()
+                .map(|key| {
+                    if *key == "text-decoration-color"
+                        && self.typography.get(key).is_none_or(|c| c == "currentcolor")
+                    {
+                        Some("currentcolor".into())
+                    } else {
+                        self.serialized(key)
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if name == "text-emphasis" {
+                return Some(values.join(" "));
+            }
+            return Some(super::decorations::compose(name, &values));
+        }
+        if name == "text-emphasis-style"
+            && let Some(fill @ ("filled" | "open")) = self.typography.get(name)
+        {
+            let shape = if self.writing_mode == super::WritingMode::HorizontalTb {
+                "circle"
+            } else {
+                "sesame"
+            };
+            return Some(if fill == "open" {
+                format!("open {shape}")
+            } else {
+                shape.into()
+            });
+        }
+        if matches!(name, "grid-template" | "grid") {
+            let values = crate::css::cssom::group(name)
+                .iter()
+                .map(|k| self.serialized(k))
+                .collect::<Option<Vec<_>>>()?;
+            return super::grid::template::compose(&values);
+        }
+        if matches!(name, "outline-width" | "column-rule-width")
+            && self.typography.get(name).is_none()
+        {
+            return Some("3px".into());
+        }
         if matches!(name, "font" | "font-variant") {
             return Some(super::font::serialized(self, name));
         }
@@ -746,12 +832,17 @@ fn shorthand(values: [String; 4]) -> String {
         }
         return format!("{} {}", values[0], values[1]);
     }
+    if values[1] == values[3] {
+        return values[..3].join(" ");
+    }
     values.join(" ")
 }
 
-fn grid_auto_flow(flow: &GridAutoFlow) -> String {
+pub(super) fn grid_auto_flow(flow: &GridAutoFlow) -> String {
     let axis = if flow.column { "column" } else { "row" };
-    if flow.dense {
+    if flow.dense && !flow.column {
+        "dense".into()
+    } else if flow.dense {
         format!("{axis} dense")
     } else {
         axis.into()
@@ -803,7 +894,7 @@ pub(super) fn length(value: Length) -> String {
     }
 }
 
-fn size(value: Size) -> String {
+pub(super) fn size(value: Size) -> String {
     match value {
         Size::Auto => "auto".into(),
         Size::Length(value) => length(value),
@@ -873,7 +964,7 @@ fn maximum(value: Size) -> String {
     }
 }
 
-fn identifier(text: &str, output: &mut String) {
+pub(super) fn identifier(text: &str, output: &mut String) {
     for (index, ch) in text.chars().enumerate() {
         if ch == '\0' {
             output.push('\u{fffd}');

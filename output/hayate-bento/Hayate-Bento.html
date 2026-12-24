@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Hayate Browser • Tab bar? Your call.</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#000;min-height:100vh;display:grid;place-items:center}
+body>svg{display:block;width:min(100vw,177.777778vh);height:auto}
+</style>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" font-family="Inter,Helvetica Neue,Arial,sans-serif" fill="#fff">
+<title>Hayate Browser Alpha. Tab bar? Your call. Workspaces, split view and our own Rust engine. For Windows and Linux.</title>
+<defs>
+  <filter id="blur"><feGaussianBlur stdDeviation="8"/></filter>
+  <filter id="soft"><feGaussianBlur stdDeviation="23"/></filter>
+  <filter id="spark"><feGaussianBlur stdDeviation="2.3"/></filter>
+  <filter id="lift" x="-50%" y="-50%" width="200%" height="220%"><feDropShadow dx="0" dy="14" stdDeviation="13" flood-color="#04051e" flood-opacity=".68"/></filter>
+  <path id="star" d="M0-18Q1-1 14 0Q1 1 0 18Q-1 1-14 0Q-1-1 0-18"/>
+  <clipPath id="main"><rect width="1240" height="636" rx="48"/></clipPath>
+  <clipPath id="upper"><rect width="612" height="636" rx="48"/></clipPath>
+  <clipPath id="lower"><rect width="611" height="376" rx="48"/></clipPath>
+  <clipPath id="panes"><rect x="0" width="193" height="204" rx="23"/><rect x="207" width="135" height="204" rx="23"/></clipPath>
+</defs>
+<rect width="1920" height="1080" fill="#000"/>
+</svg>
+<script>
+const svg=document.querySelector('svg'),defs=svg.querySelector('defs')
+const add=(s,el=svg)=>el.insertAdjacentHTML('beforeend',s)
+const repeat=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('')
+let state=1403
+const rand=()=> (state=state*16807%2147483647)/2147483647
+const stops=colors=>colors.split(' ').map((c,i,a)=>{
+  const [color,pos,opacity]=c.split(':')
+  return '<stop offset="'+(pos||i/(a.length-1))+'" stop-color="#'+color+'" stop-opacity="'+(opacity||1)+'"/>'
+}).join('')
+const gradient=(id,colors,x2=0,y2=1,x1=0,y1=0)=>add('<linearGradient id="'+id+'" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'">'+stops(colors)+'</linearGradient>',defs)
+const radial=(id,colors,cx=.5,cy=.5,r=.5)=>add('<radialGradient id="'+id+'" cx="'+cx+'" cy="'+cy+'" r="'+r+'">'+stops(colors)+'</radialGradient>',defs)
+const paint=id=>'url(#'+id+')'
+const card=(type,x,y,bg,art)=>{
+ const w=type==='main'?1240:type==='upper'?612:611,h=type==='lower'?376:636
+ add(`<g transform="translate(${x} ${y})"><g clip-path="url(#${type})"><rect width="${w}" height="${h}" fill="url(#${bg})"/>${art}</g><rect x=".8" y=".8" width="${w-1.6}" height="${h-1.6}" rx="47.2" fill="none" stroke="url(#edge)" stroke-width="1.6"/></g>`)
+}
+const label=(s,y=318)=>`<text x="305.5" y="${y}" font-size="49" font-weight="600" letter-spacing="-2" word-spacing="1.5" text-anchor="middle">${s}</text>`
+gradient('edge','ffffff:0:.23 ffffff:.65:.055 ffffff:1:.14',.32,1)
+radial('night','426df7:0 1b3db2:.32 111f62:.53 080e2a:.77 070918:1',.83,.68,.85)
+gradient('sun','fff6bc ffe45e ffb838',.8,1)
+gradient('wing','f4fdff 9ed9ff 74a8ff 5573f1',.85,1)
+gradient('tail','b0efff 6194ff 3945cd',.95,.65)
+gradient('body','738bff c2ceff e1faff',.95,.18,.05,.87)
+gradient('neck','b6e7ff effbff ffffff',.95,0,0,.8)
+gradient('beak','ffffff e0eaff a4b8ff',.15,1)
+gradient('trail','5482ff:0:0 8ebfff:.6:.37 eeffff:1:.94',1,0)
+gradient('tabGlass','d3f9ff:0:.63 6c9eff:.45:.39 4464ed:1:.16',.7,1)
+gradient('horizon','f4ffff:0 97f4ff:.025 539cff:.07 2d59ea:.19 0e2378:.52 03091f:1')
+const stars=(w,h,n)=>repeat(n,i=>{
+ const x=rand()*w,y=rand()*h,r=.32+rand()**6*1.54
+ return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" opacity="${(.17+rand()*.7).toFixed(2)}"/>`
+})
+// The five faces of Hayate's folded bird, traced from the project icon.
+const bird=(metal=false)=>[
+ ['M38 54L136 112L90 126Z','wing'],
+ ['M44 174L90 126L136 112L104 161Z','tail'],
+ ['M104 161L136 112L161 156L94 202Z','body'],
+ ['M136 112L172 74L192 112L161 156Z','neck'],
+ ['M172 74L220 90L192 112Z','beak']
+].map(([d,id])=>`<path d="${d}" fill="url(#${metal?'silver':id})" stroke="white" stroke-opacity=".34" stroke-width=".28"/>`).join('')
+const tabs=repeat(5,i=>{
+ const x=[357,502,609,697,768][i],y=[576,550,513,468,418][i],s=[1,.82,.68,.53,.36][i]
+ return `<g transform="translate(${x} ${y}) rotate(${-7-i*7}) scale(${s})" opacity="${.55+i*.09}">
+ <path d="M0 3 Q6 -3 8 -14 L12 -40 Q14 -54 28 -54 H114 Q128 -54 131 -40 L135 -13 Q137 -2 145 3Z" fill="url(#tabGlass)" stroke="#b1ddff" stroke-width="2" />
+ <path d="M98 -32l12 12m0 -12l-12 12" stroke="white" stroke-width="3" stroke-linecap="round" fill="none"/>
+ <path d="M13 -43Q14 -54 28 -54H114" stroke="#fff" stroke-width="2" fill="none"/></g>`
+})
+card('main',24,24,'night',`
+<g>${stars(1240,636,500)}</g>
+<g fill="none" stroke="url(#trail)">
+${repeat(17,i=>`<path d="M-20 ${572+13*i} Q${591+i*11} ${637-i*7} 924 324" stroke-width="${i%6===0?2.6:.9}" opacity="${i%6===0?.85:.33}"/>`)}
+</g>
+<g transform="rotate(-12 1100 547)">
+ <ellipse cx="1000" cy="860" rx="797" ry="360" fill="#407dff" filter="url(#soft)"/>
+ <ellipse cx="1000" cy="860" rx="797" ry="355" fill="#83dfff" filter="url(#blur)"/>
+ <ellipse cx="1000" cy="860" rx="797" ry="352" fill="url(#horizon)" stroke="#ebffff" stroke-width="3"/>
+</g>
+${tabs}
+<g transform="translate(553 -44) scale(2.86)">
+ <g opacity=".48" filter="url(#blur)">${bird()}</g>${bird()}
+ <path d="M38 54L136 112L172 74L220 90M90 126L136 112L161 156" stroke="white" stroke-width=".55" fill="none" opacity=".85"/>
+</g>
+<use href="#star" x="1122" y="99" fill="#ffe577"/>
+<use href="#star" transform="translate(679 230) scale(.6)"/>
+<use href="#star" transform="translate(528 466) scale(.72)" fill="#ffdf66"/>
+<text x="68" y="105" font-weight="600" font-size="52" letter-spacing="-2" word-spacing="1">Hayate Browser</text>
+<g transform="translate(468 67)"><rect width="110" height="43" rx="21.5" fill="#c1dcff" fill-opacity=".09" stroke="#afceff" stroke-opacity=".6" stroke-width="1.4"/><text text-anchor="middle" x="56" y="29" font-weight="600" letter-spacing="2" font-size="20" fill="#d9e8ff">ALPHA</text></g>
+<g font-size="133" font-weight="700" letter-spacing="-7" word-spacing="6"><text x="60" y="292">Tab bar?</text><text x="60" y="420" fill="url(#sun)">Your call.</text></g>
+`)
+// Layered glass workspaces
+radial('spaces','34448d 182349 0d1124 0c0c14',.49,.45,.65)
+gradient('glass0','38b3d4 0b696e 71ffdb',1,.66)
+gradient('glass1','5c40cf a85bfd fd89fe',1,.7)
+gradient('glass2','3675ff 6497ff 87dbff',1,.72)
+gradient('outline','ffffff:0:1 ffffff:.37:.35 ffffff:.68:.98 ffffff:1:.66',1,.2)
+gradient('depth','000011:0:.18 00001c:.5:.58 ffffff:1:.21',1,0)
+const glass=`M-184 -108 H184 Q220 -108 220 -72 V72 Q220 108 184 108 H-184 Q-220 108 -220 72 V-72 Q-220 -108 -184 -108Z`
+const symbols=[
+ 'M-37 20L-13 -20L2 3L14 -11L38 20Z',
+ 'M0 -17Q-14 -28 -32 -22V19Q-14 13 0 25Q14 13 32 19V-22Q14 -28 0 -17V25',
+ 'M-34 -16H34V25H-34ZM-15 -16V-28H15V-16M-34 -1Q0 13 34 -1M0 2V12'
+]
+card('upper',1284,24,'spaces',`
+<ellipse cx="310" cy="335" rx="178" ry="116" fill="#6768f2" opacity=".44" filter="url(#soft)"/>
+${repeat(3,i=>`<g transform="translate(306 ${367-i*97}) rotate(-9) skewX(-8) scale(.98 .88)" filter="url(#lift)">
+ <path d="${glass}" fill="url(#glass${i})" transform="translate(0 9)" stroke="url(#outline)" stroke-width="2"/>
+ <path d="${glass}" fill="url(#depth)" transform="translate(0 8)"/>
+ <path d="${glass}" fill="url(#glass${i})" stroke="url(#outline)" stroke-width="3"/>
+ <path d="${symbols[i]}" transform="translate(${i===2?0:-153} ${i===2?0:60}) scale(${i===2?1.52:.82})" stroke="#fff" stroke-linejoin="round" stroke-linecap="round" fill="none" stroke-width="5"/>
+</g>`)}
+${label('Workspaces',566)}
+`)
+// A continuous sunset divided across two panes
+radial('warm','833963 361e36 170f1d 100e15',.5,.33,.67)
+gradient('sunset','5858ce ff8a92 ffd492 e66076 682c69')
+gradient('water','ffb698 e96377 7e3463')
+const paneOutlines=`<rect width="193" height="204" rx="23"/><rect x="207" width="135" height="204" rx="23"/>`
+card('lower',24,680,'warm',`
+<g transform="translate(134 45)" filter="url(#lift)">
+<g clip-path="url(#panes)">
+<rect width="342" height="204" fill="url(#sunset)"/>
+<circle cx="135" cy="90" r="33" fill="#fff2c5"/>
+<path d="M0 68L86 113L110 99L142 115L205 80L229 96L286 60L342 99V204H0Z" fill="#bc5279"/>
+<path d="M0 98L32 87L95 122L151 132L219 111L251 99L298 114L342 103V204H0Z" fill="#813667"/>
+<path d="M0 99L35 120L100 130L121 143L342 125V210H0Z" fill="#3d2055"/>
+<path d="M0 139H342V204H0Z" fill="url(#water)"/>
+${repeat(23,i=>`<path d="M${100+rand()*40} ${141+i*2.75} h${rand()*65}" stroke="#fff6c7" stroke-width="1.6" opacity="${rand()*.73}"/>`)}
+<path d="M0 112L62 139L106 151L0 172ZM342 104L262 134L224 152L342 177Z" fill="#321842"/>
+<path d="M342 153L252 185L215 205H342ZM0 160L76 187L113 205H0Z" fill="#211331"/>
+</g>
+<g stroke="url(#outline)" stroke-width="2" fill="none">${paneOutlines}</g>
+<rect x="197" y="85" width="6" height="34" rx="3"/>
+</g>
+${label('Split view')}
+`)
+// A black ceramic processor with a silver Hayate inlay
+radial('chipbg','465774 222b3b 10141d 0f1015',.5,.34,.62)
+gradient('silver','ffffff b9d7ff f5faff 89b1ff',.68,1)
+gradient('metal','96b5f2 f7fbff 7287b1 31425d d2e2ff 7b99c5',.84,.92)
+gradient('ceramic','485467 1a212f 0a0c13 161f31',.82,1)
+gradient('copper','7ecaff:0:.88 629bfa:.47:.47 778dff:1:0',1,0)
+gradient("fade","ffffff:0:1 ffffff:.57:1 ffffff:.73:0")
+add('<mask id="tracks" maskUnits="userSpaceOnUse" x="-310" y="-146" width="620" height="376"><rect x="-310" y="-146" width="620" height="376" fill="url(#fade)"/></mask>',defs)
+const traces=repeat(4,k=>`<g transform="rotate(${k*90})">${repeat(15,i=>{
+ const y=(i-7)*12,z=(i-7)*12+Math.sign(i-7)*((i%3)*10+23)
+ return `<path d="M98 ${y} H${128+i%4*11} l${Math.abs(z-y)} ${z-y} H320" stroke="url(#copper)" stroke-width="2" fill="none"/><path d="M98 ${y}h10" stroke="#c6d9ff" stroke-width="5"/>`
+})}</g>`)
+card('lower',655,680,'chipbg',`
+<g transform="translate(305 146)">
+<g mask="url(#tracks)">${traces}</g>
+<rect width="200" height="200" x="-100" y="-100" rx="26" fill="url(#metal)" filter="url(#lift)"/>
+<rect x="-94" y="-94" width="188" height="188" rx="21" fill="url(#ceramic)" stroke="#101527" stroke-width="2"/>
+<rect x="-83" y="-83" width="166" height="166" rx="14" fill="none" stroke="#d8edff" stroke-opacity=".29"/>
+<g transform="translate(-96 -94) scale(.74)">${bird(true)}</g>
+</g>
+${label('Our own Rust engine')}
+`)
+// Platforms
+radial('systems','203564 161e35 0e111b',.5,.35,.69)
+gradient('ice','f9fbff c2daff 7aaaff',.35,1)
+card('lower',1285,680,'systems',`
+<g transform="translate(105 65)" fill="url(#ice)" filter="url(#lift)">
+<path d="M0 0H77V77H0ZM85 0H162V77H85ZM0 85H77V162H0ZM85 85H162V162H85Z"/>
+</g>
+<path d="M306 69v155" stroke="#cbe1ff" stroke-opacity=".24" stroke-width="2"/>
+<g transform="translate(425 141) scale(1.04)" filter="url(#lift)">
+<path d="M-37 -49C-39 -87 -24 -96 -2 -96C25 -96 37 -75 37 -45C37 -16 69 2 69 37Q69 67 45 78Q0 97 -49 75Q-73 66 -68 32C-65 5 -38 -10 -37 -49Z" fill="#070f22" stroke="#90c1ff" stroke-width="4"/>
+<path d="M-24 -32C-22 -8 -44 5 -44 39C-44 91 45 91 45 39C45 5 24 -10 24 -32Z" fill="url(#ice)"/>
+<ellipse cx="-14" cy="-50" rx="10" ry="16"/><ellipse cx="12" cy="-50" rx="11" ry="16"/>
+<g fill="#0a1125"><ellipse cx="-11" cy="-48" rx="5" ry="9"/><ellipse cx="9" cy="-48" rx="5" ry="9"/></g>
+<g fill="#ffcf5c" stroke="#131c34" stroke-width="3" stroke-linejoin="round">
+<path d="M-23 -35Q-3 -53 23 -35Q28 -29 6 -21Q-4 -16 -23 -30Z"/>
+<path d="M-70 44Q-58 21 -44 39L-20 74Q-14 96 -41 92L-76 81Q-88 77 -79 62Q-87 46 -70 44Z"/>
+<path d="M68 46Q54 26 40 41L22 78Q19 98 45 92L79 75Q90 68 77 59Q82 47 68 46Z"/>
+</g></g>
+${label('Windows &amp; Linux')}
+`)
+</script>
+</body>
+</html>

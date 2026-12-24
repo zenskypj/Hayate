@@ -10,6 +10,7 @@
         #url = "";
         #headers = Object.create(null);
         #reply = null;
+        #override = "";
 
         readyState = 0;
         status = 0;
@@ -42,6 +43,13 @@
                 this.readyState = states.OPENED;
                 this.#notify("readystatechange");
             }
+        }
+
+        overrideMimeType(mime) {
+            if (!arguments.length) throw new TypeError("overrideMimeType requires a MIME type");
+            if (this.readyState === states.LOADING || this.readyState === states.DONE)
+                throw new DOMException("Response is already loading", "InvalidStateError");
+            this.#override = String(mime);
         }
 
         setRequestHeader(name, value) {
@@ -83,13 +91,14 @@
                 this.#notify("readystatechange");
                 this.readyState = states.LOADING;
                 this.#notify("readystatechange");
-                return reply.text();
-            }).then(text => {
+                return reply.arrayBuffer();
+            }).then(buffer => {
                 const type = String(this.responseType);
+                const text = type === "arraybuffer" ? "" : xhrDecode(buffer,
+                    type === "json" ? "" : this.#override,
+                    type === "json" ? "" : this.getResponseHeader("content-type"));
                 if (type === "arraybuffer") {
-                    const bytes = new Uint8Array(text.length);
-                    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xff;
-                    this.response = bytes.buffer;
+                    this.response = buffer;
                 } else if (type === "json") {
                     try { this.response = JSON.parse(text); } catch (_) { this.response = null; }
                 } else {

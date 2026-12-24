@@ -516,7 +516,7 @@ impl Inline {
             scope: self.scope.clone(),
             fragment: Fragment {
                 node: Some(owner),
-                pointer_events: style.pointer_events && style.visible,
+                pointer_events: !style.inert() && style.pointer_events && style.visible,
                 cursor: style.cursor,
                 rect: Rect {
                     x: self.used,
@@ -550,8 +550,10 @@ impl Inline {
                     baseline,
                     font_bounds: [metrics.ascent, metrics.descent],
                     underline: style.underline,
+                    line_through: style.line_through,
+                    decoration: style.decoration,
                     searchable: searchable && style.visible,
-                    selectable: style.user_select != crate::css::UserSelect::None,
+                    selectable: !style.inert() && style.user_select != crate::css::UserSelect::None,
                     search_space_before: std::mem::take(&mut self.search_space),
                 }),
                 children: Vec::new(),
@@ -740,7 +742,15 @@ impl Inline {
                     fragment
                 })
                 .collect::<Vec<_>>();
-            self.used = ellipsize(&mut fragments, line_width, &self.parent, ascent, measure);
+            let marker = self.parent.overflow_marker();
+            self.used = ellipsize(
+                &mut fragments,
+                line_width,
+                &self.parent,
+                ascent,
+                measure,
+                marker.as_deref().unwrap_or("…"),
+            );
             self.line = fragments
                 .into_iter()
                 .map(|mut fragment| {
@@ -890,7 +900,14 @@ impl Inline {
                     _ => None,
                 })
                 .unwrap_or(self.parent.font.size);
-            let used = ellipsize(&mut visible, last.width, &self.parent, baseline, measure);
+            let used = ellipsize(
+                &mut visible,
+                last.width,
+                &self.parent,
+                baseline,
+                measure,
+                "…",
+            );
             let left = last.offset
                 - match last.alignment {
                     TextAlign::Center => (last.width - last.used) / 2.0,
@@ -940,8 +957,9 @@ fn ellipsize(
     style: &ComputedStyle,
     baseline: f64,
     measure: &mut impl TextMeasurer,
+    marker: &str,
 ) -> f64 {
-    let metrics = measure.measure(&style.font, "…");
+    let metrics = measure.measure(&style.font, marker);
     let available = (width - metrics.advance).max(0.0);
     let mut used: f64 = 0.0;
     let mut count = 0;
@@ -991,7 +1009,7 @@ fn ellipsize(
             height,
         },
         kind: FragmentKind::Text(TextPaint {
-            text: "…".to_owned(),
+            text: marker.to_owned(),
             rtl: style.right_to_left,
             override_direction: false,
             font: style.font.clone(),
@@ -1001,6 +1019,8 @@ fn ellipsize(
             baseline: metrics.ascent,
             font_bounds: [metrics.ascent, metrics.descent],
             underline: style.underline,
+            line_through: style.line_through,
+            decoration: style.decoration,
             searchable: false,
             selectable: false,
             search_space_before: false,

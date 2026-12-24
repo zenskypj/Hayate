@@ -4,11 +4,18 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [url, output, width = '1280', height = '900'] = process.argv.slice(2);
+const [url, output, arg3, arg4] = process.argv.slice(2);
+// --probe-url currently has a fixed viewport. Clicks are always opt-in.
+const click = arg3 === '--click';
+const [width, height] = click ? ['1000', '800'] : [arg3 ?? '1280', arg4 ?? '900'];
+if (click && (!/^\d+,\d+$/.test(arg4) || arg4.split(',').some((v, i) => +v >= +[width, height][i]))) {
+    throw new Error('Expected --click X,Y inside the 1000 × 800 viewport');
+}
 if (!url || !output || ![width, height].every(value => /^[1-9]\d*$/.test(value))) {
-    throw new Error('Usage: node tools/compare_browser_layout.mjs URL OUTPUT_DIRECTORY [WIDTH HEIGHT]');
+    throw new Error('Usage: node tools/compare_browser_layout.mjs URL OUTPUT_DIRECTORY [WIDTH HEIGHT | --click X,Y]');
 }
 const directory = resolve(output);
 const hayate = resolve(process.env.HAYATE_BIN || 'target/debug/hayate');
@@ -16,6 +23,31 @@ const chrome = process.env.CHROME_BIN || 'google-chrome';
 const setup = process.env.LAYOUT_SETUP_JS
     ? await readFile(resolve(process.env.LAYOUT_SETUP_JS), 'utf8')
     : '';
+
+function observeClick() {
+    window.__hayateClickTrace = [];
+    document.addEventListener('click', event => {
+        window.__hayateClickTrace.push({
+            tag: event.target.nodeName, id: event.target.id,
+            x: event.clientX, y: event.clientY, buttons: event.buttons,
+            detail: event.detail, trusted: event.isTrusted,
+        });
+    }, true);
+}
+
+function clickState() {
+    const describe = el => [el.localName, el.id, el.getAttribute('aria-label')];
+    const list = selector => Array.from(document.querySelectorAll(selector), describe);
+    return {
+        events: window.__hayateClickTrace,
+        focus: document.activeElement && describe(document.activeElement),
+        expanded: list('[aria-expanded=true]'),
+        open: list('details[open],dialog[open]'),
+        checked: list('input:checked'),
+    };
+}
+
+const beforeClick = setup + '\n;(' + observeClick.toString() + ')();';
 
 function geometry() {
     const elements = Array.from(document.querySelectorAll('*'));
@@ -104,11 +136,28 @@ async function chromeGeometry(profile, expression) {
             await Promise.race([ready, sleep(30_000, null, { ref: false }).then(() => {
                 throw new Error('Chrome page load timed out');
             })]);
+            if (click) {
+                await sleep(1000);
+                const before = await send('Runtime.evaluate', { expression: beforeClick });
+                if (before.exceptionDetails) throw new Error(before.exceptionDetails.text);
+                await sleep(600);
+                const [x, y] = arg4.split(',').map(Number);
+                for (const type of ['mousePressed', 'mouseReleased']) {
+                    await send('Input.dispatchMouseEvent', {
+                        type, x, y, button: 'left', clickCount: 1, buttons: type === 'mousePressed' ? 1 : 0,
+                    });
+                }
+                await sleep(1000);
+            }
             const result = await send('Runtime.evaluate', {
                 expression: 'document.fonts.ready.then(() => ' + expression + ')',
                 awaitPromise: true, returnByValue: true,
             });
             if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+            if (click) {
+                const shot = await send('Page.captureScreenshot', { format: 'png' });
+                await writeFile(join(directory, 'chrome.png'), Buffer.from(shot.data, 'base64'));
+            }
             return result.result.value;
         } finally {
             socket.close();
@@ -122,10 +171,15 @@ async function chromeGeometry(profile, expression) {
 async function hayateGeometry(profile, expression) {
     const script = join(profile, 'measure.js');
     await writeFile(script, 'console.log("__LAYOUT_GEOMETRY__" + JSON.stringify(' + expression + '));');
-    const child = spawn(hayate, [
+    const pre = join(profile, 'before.js');
+    if (click) await writeFile(pre, beforeClick);
+    const child = spawn(hayate, click ? [
+        '--probe-url', url, '--seconds', '1', '--eval-before', pre, '--click', arg4,
+        '--eval', script, '--shot', join(directory, 'hayate.png'),
+    ] : [
         '--render-eval', url, script, join(profile, 'page.png'), width, height,
     ], {
-        env: { ...process.env, XDG_DATA_HOME: profile },
+        env: { ...process.env, XDG_DATA_HOME: profile, XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile },
         stdio: ['ignore', 'pipe', 'inherit'],
         signal: AbortSignal.timeout(90_000),
     });
@@ -134,6 +188,10 @@ async function hayateGeometry(profile, expression) {
     let stdout = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     const [status] = await closed;
+    if (click) {
+        const errors = stdout.split('\n').filter(line => line.startsWith('script error:'));
+        await writeFile(join(directory, 'hayate-errors.json'), JSON.stringify(errors, null, 2));
+    }
     const prefix = 'console: __LAYOUT_GEOMETRY__';
     const result = stdout.split('\n').find(line => line.startsWith(prefix));
     if (status !== 0 || !result) throw new Error('Hayate geometry script did not complete');
@@ -176,9 +234,12 @@ function compare(chrome, hayate) {
 }
 
 await mkdir(directory, { recursive: true });
-const profile = await mkdtemp(join(directory, 'profiles-'));
+// Keep Chrome's Unix socket paths short even for deeply nested reports.
+const profile = await mkdtemp(join(tmpdir(), 'hayate-compare-'));
 try {
-    const expression = '(() => {\n' + setup + '\nreturn (' + geometry.toString() + ')();\n})()';
+    const expression = click
+        ? '(' + clickState.toString() + ')()'
+        : '(() => {\n' + setup + '\nreturn (' + geometry.toString() + ')();\n})()';
     const [reference, candidate] = await Promise.allSettled([
         chromeGeometry(join(profile, 'chrome'), expression),
         hayateGeometry(profile, expression),
@@ -186,7 +247,14 @@ try {
     for (const outcome of [reference, candidate]) {
         if (outcome.status === 'rejected') throw outcome.reason;
     }
-    const result = compare(reference.value, candidate.value);
+    const result = click ? {
+        summary: {
+            point: arg4.split(',').map(Number),
+            bothClicked: !!reference.value.events?.length && !!candidate.value.events?.length,
+            differences: Object.keys({ ...reference.value, ...candidate.value }).filter(key =>
+                JSON.stringify(reference.value[key]) !== JSON.stringify(candidate.value[key])),
+        },
+    } : compare(reference.value, candidate.value);
     await Promise.all([
         writeFile(join(directory, 'chrome.json'), JSON.stringify(reference.value)),
         writeFile(join(directory, 'hayate.json'), JSON.stringify(candidate.value)),

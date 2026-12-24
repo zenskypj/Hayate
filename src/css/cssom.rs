@@ -1,6 +1,6 @@
 //! Mutable CSS declarations. Keep tokenization, validation and serialization
 //! here so style attributes, CSSOM setters and typed style maps agree.
-use super::computed::font;
+use super::computed::{borders, decorations, font};
 use super::{
     Component, Declaration, STYLE_NAMES, Token, Tokenizer, computed::supports_declaration,
     serialize_components, syntax,
@@ -32,6 +32,11 @@ pub(crate) fn property(name: &str) -> String {
         "-webkit-mask-repeat" => "mask-repeat",
         "-webkit-mask-image" => "mask-image",
         "-webkit-mask-size" => "mask-size",
+        "-webkit-border-radius" => "border-radius",
+        "-webkit-border-top-left-radius" => "border-top-left-radius",
+        "-webkit-border-top-right-radius" => "border-top-right-radius",
+        "-webkit-border-bottom-left-radius" => "border-bottom-left-radius",
+        "-webkit-border-bottom-right-radius" => "border-bottom-right-radius",
         "-webkit-transform" => "transform",
         "-webkit-transform-origin" => "transform-origin",
         "-webkit-background-clip" => "background-clip",
@@ -50,7 +55,8 @@ pub(crate) fn known(name: &str) -> bool {
             && matches!(tokens.next(), Some(Token::Ident(v)) if v == name)
             && tokens.next().is_none();
     }
-    STYLE_NAMES.contains(&name)
+    !decorations::longhands(name).is_empty()
+        || STYLE_NAMES.contains(&name)
         || matches!(
             name,
             "size"
@@ -90,6 +96,133 @@ pub(crate) fn known(name: &str) -> bool {
 // These shorthands use the same two- or four-side omission rules. Expanding
 // before resolving priority also handles longhand/shorthand conflicts.
 const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "vertical-align",
+        &["baseline-source", "alignment-baseline", "baseline-shift"],
+    ),
+    (
+        "text-decoration",
+        &[
+            "text-decoration-line",
+            "text-decoration-thickness",
+            "text-decoration-style",
+            "text-decoration-color",
+        ],
+    ),
+    (
+        "text-emphasis",
+        &["text-emphasis-style", "text-emphasis-color"],
+    ),
+    (
+        "columns",
+        &["column-width", "column-count", "column-height"],
+    ),
+    (
+        "outline",
+        &["outline-width", "outline-style", "outline-color"],
+    ),
+    (
+        "column-rule",
+        &[
+            "column-rule-width",
+            "column-rule-style",
+            "column-rule-color",
+        ],
+    ),
+    (
+        "list-style",
+        &["list-style-position", "list-style-image", "list-style-type"],
+    ),
+    ("border-image", borders::IMAGE),
+    (
+        "border-radius",
+        &[
+            "border-top-left-radius",
+            "border-top-right-radius",
+            "border-bottom-right-radius",
+            "border-bottom-left-radius",
+        ],
+    ),
+    (
+        "border",
+        &[
+            "border-top-width",
+            "border-top-style",
+            "border-top-color",
+            "border-right-width",
+            "border-right-style",
+            "border-right-color",
+            "border-bottom-width",
+            "border-bottom-style",
+            "border-bottom-color",
+            "border-left-width",
+            "border-left-style",
+            "border-left-color",
+            "border-image-source",
+            "border-image-slice",
+            "border-image-width",
+            "border-image-outset",
+            "border-image-repeat",
+        ],
+    ),
+    (
+        "border-top",
+        &["border-top-width", "border-top-style", "border-top-color"],
+    ),
+    (
+        "border-right",
+        &[
+            "border-right-width",
+            "border-right-style",
+            "border-right-color",
+        ],
+    ),
+    (
+        "border-bottom",
+        &[
+            "border-bottom-width",
+            "border-bottom-style",
+            "border-bottom-color",
+        ],
+    ),
+    (
+        "border-left",
+        &[
+            "border-left-width",
+            "border-left-style",
+            "border-left-color",
+        ],
+    ),
+    (
+        "grid",
+        &[
+            "grid-template-rows",
+            "grid-template-columns",
+            "grid-template-areas",
+            "grid-auto-flow",
+            "grid-auto-rows",
+            "grid-auto-columns",
+        ],
+    ),
+    (
+        "grid-template",
+        &[
+            "grid-template-rows",
+            "grid-template-columns",
+            "grid-template-areas",
+        ],
+    ),
+    ("grid-row", &["grid-row-start", "grid-row-end"]),
+    ("grid-column", &["grid-column-start", "grid-column-end"]),
+    (
+        "grid-area",
+        &[
+            "grid-row-start",
+            "grid-column-start",
+            "grid-row-end",
+            "grid-column-end",
+        ],
+    ),
     (
         "contain-intrinsic-size",
         &["contain-intrinsic-width", "contain-intrinsic-height"],
@@ -223,7 +356,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn group(name: &str) -> &'static [&'static str] {
+pub(super) fn group(name: &str) -> &'static [&'static str] {
     GROUPS
         .iter()
         .find(|(k, _)| *k == name)
@@ -232,12 +365,41 @@ fn group(name: &str) -> &'static [&'static str] {
 
 fn expand(declaration: Declaration) -> Vec<Declaration> {
     let names = group(&declaration.name);
+    let border = matches!(
+        declaration.name.as_str(),
+        "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-radius"
+    );
+    let decoration = !decorations::longhands(&declaration.name).is_empty();
     if matches!(
         declaration.name.as_str(),
-        "font" | "font-variant" | "flex" | "flex-flow" | "contain-intrinsic-size"
-    ) {
-        let expand = if declaration.name == "contain-intrinsic-size" {
+        "font"
+            | "font-variant"
+            | "flex"
+            | "flex-flow"
+            | "contain-intrinsic-size"
+            | "grid"
+            | "grid-template"
+            | "grid-area"
+            | "grid-row"
+            | "grid-column"
+    ) || decoration
+        || border
+    {
+        let expand = if border {
+            borders::expand
+        } else if decoration {
+            decorations::expand
+        } else if declaration.name == "contain-intrinsic-size" {
             super::computed::contain::expand
+        } else if matches!(declaration.name.as_str(), "grid" | "grid-template") {
+            super::computed::grid::template::expand
+        } else if declaration.name.starts_with("grid-") {
+            super::computed::grid::expand
         } else if declaration.name.starts_with("flex") {
             super::computed::flex::expand
         } else {
@@ -347,8 +509,8 @@ fn constituent(name: &str, longhand: &str) -> bool {
         "place-content" => matches!(longhand, "align-content" | "justify-content"),
         "place-items" => matches!(longhand, "align-items" | "justify-items"),
         "place-self" => matches!(longhand, "align-self" | "justify-self"),
-        "animation" | "transition" | "text-decoration" | "list-style" | "border-top"
-        | "border-left" | "border-right" | "border-bottom" => longhand
+        "animation" | "transition" | "list-style" | "border-top" | "border-left"
+        | "border-right" | "border-bottom" => longhand
             .strip_prefix(name)
             .is_some_and(|s| s.starts_with('-')),
         "border" => ["border-top", "border-left", "border-right", "border-bottom"]
@@ -477,6 +639,29 @@ pub(crate) fn get(declarations: &[Declaration], property: &str) -> Option<(Strin
     if wide_keyword(&values[0]) {
         return Some((values[0].clone(), first.important));
     }
+    if matches!(
+        property,
+        "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-radius"
+    ) {
+        return Some((borders::compose(property, &values)?, first.important));
+    }
+    if !decorations::longhands(property).is_empty() {
+        return Some((decorations::compose(property, &values), first.important));
+    }
+    if matches!(property, "grid" | "grid-template") {
+        return Some((
+            super::computed::grid::template::compose(&values)?,
+            first.important,
+        ));
+    }
+    if matches!(property, "grid-area" | "grid-row" | "grid-column") {
+        return Some((super::computed::grid::compose(&values), first.important));
+    }
     if property == "flex-flow" {
         return Some((
             super::computed::flex::flow_text(&values[0], &values[1]),
@@ -500,10 +685,47 @@ pub(crate) fn get(declarations: &[Declaration], property: &str) -> Option<(Strin
 }
 
 fn specified(item: &Declaration) -> String {
+    if matches!(
+        item.name.as_str(),
+        "border-block"
+            | "border-inline"
+            | "border-block-start"
+            | "border-block-end"
+            | "border-inline-start"
+            | "border-inline-end"
+    ) && !item
+        .value
+        .iter()
+        .any(|v| matches!(v,Component::Function{name,..} if name.eq_ignore_ascii_case("var")))
+        && let Some(parts) = borders::expand(&item.name, &item.value)
+        && parts.len() == 3
+    {
+        let text = [
+            decorations::specified_length(&parts[0][0]),
+            serialize_components(&parts[1]),
+            super::computed::specified_color(&parts[2][0]).unwrap_or_default(),
+        ];
+        return decorations::compose("column-rule", &text);
+    }
+    if item.name.starts_with("grid-")
+        && let Some(value) = super::computed::grid::specified(&item.name, &item.value)
+    {
+        return value;
+    }
     if item.name == "contain"
         && let Some(value) = super::computed::contain::specified(&item.value)
     {
         return value;
+    }
+    if item.name == "flex-basis"
+        && let [part @ Component::Function { name, .. }] = item.value.as_slice()
+        && name.eq_ignore_ascii_case("calc")
+        && let Component::Function { arguments, .. } = part
+        && !arguments
+            .iter()
+            .any(|v| matches!(v, Component::Function { .. } | Component::Block { .. }))
+    {
+        return decorations::specified_length(part);
     }
     if item.name.starts_with("flex-")
         && let Some(value) = super::computed::flex::specified(&item.value)
@@ -537,6 +759,12 @@ fn specified(item: &Declaration) -> String {
     let mut output = String::new();
     for part in &item.value {
         match part {
+            Component::Function { name, .. }
+                if name.eq_ignore_ascii_case("calc")
+                    && (zero_length(&item.name) || item.name == "border-spacing") =>
+            {
+                output.push_str(&decorations::specified_length(part))
+            }
             Component::Token(Token::Number(v)) if v.value.is_finite() => {
                 if v.value == 0.0 && zero_length(&item.name) {
                     output.push_str("0px");
@@ -620,15 +848,19 @@ pub(crate) fn serialize(declarations: &[Declaration]) -> String {
         // a logical one can change its effect in a different writing mode.
         // Preserve physical dimensions in cssText and nested declarations.
         // The size shorthands remain queryable via getPropertyValue().
-        if let Some(&(short, names)) = GROUPS.iter().find(|(short, names)| {
-            !matches!(*short, "size" | "min-size" | "max-size") && names[0] == name
-        }) && declarations[index..]
-            .iter()
-            .take(names.len())
-            .map(|v| v.name.as_str())
-            .eq(names.iter().copied())
-            && let Some((shorthand, _)) = get(declarations, short)
-        {
+        if let Some((short, names, shorthand)) = GROUPS.iter().find_map(|&(short, names)| {
+            if matches!(short, "size" | "min-size" | "max-size")
+                || names[0] != name
+                || !declarations[index..]
+                    .iter()
+                    .take(names.len())
+                    .map(|v| v.name.as_str())
+                    .eq(names.iter().copied())
+            {
+                return None;
+            }
+            get(declarations, short).map(|(value, _)| (short, names, value))
+        }) {
             name = short;
             value = Some(shorthand);
             used.extend(names.iter().copied());

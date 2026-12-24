@@ -328,7 +328,7 @@ impl Realm {
         let length = if length == Value::Undefined {
             original_length
         } else {
-            self.buffer_index(length, self.limits.allocations)?
+            self.buffer_index(length, self.limits.buffer_limit())?
         };
         self.require_attached_buffer(source)?;
         self.require_mutable_buffer(source)?;
@@ -473,7 +473,7 @@ impl Realm {
             )),
             Method::Resize => {
                 let max = max.ok_or_else(|| Error::new(ErrorKind::Type, "fixed length buffer"))?;
-                let len = self.buffer_index(arg, self.limits.allocations)?;
+                let len = self.buffer_index(arg, self.limits.buffer_limit())?;
                 self.require_attached_buffer(id)?;
                 if len > max {
                     return Err(Error::new(ErrorKind::Range, "resize exceeds maxByteLength").into());
@@ -747,7 +747,7 @@ impl Realm {
         let mut values = Vec::new();
         while let Some(value) = iter.next(self)? {
             self.charge(1)?;
-            if values.len() >= self.limits.allocations {
+            if values.len() >= self.limits.buffer_limit() {
                 return Err(
                     Error::new(ErrorKind::Limit, "typed array exceeds allocation limit").into(),
                 );
@@ -880,7 +880,8 @@ impl Realm {
             }
             let prototype =
                 self.binary_prototype(new_target, self.intrinsics.binary_prototypes[0])?;
-            if length > self.limits.allocations || max.is_some_and(|n| n > self.limits.allocations)
+            if length > self.limits.buffer_limit()
+                || max.is_some_and(|n| n > self.limits.buffer_limit())
             {
                 return Err(Error::new(
                     ErrorKind::Range,
@@ -906,7 +907,7 @@ impl Realm {
         // A primitive length is converted before AllocateTypedArray. For an
         // object argument, allocating the typed array precedes reading it.
         let length_arg = if !data && !matches!(arg(0), Value::Object(_)) {
-            Some(self.buffer_index(arg(0), self.limits.allocations)?)
+            Some(self.buffer_index(arg(0), self.limits.buffer_limit())?)
         } else {
             None
         };
@@ -1014,7 +1015,7 @@ impl Realm {
                     Some(values) => values.len(),
                     None => self.array_like_length(id)? as usize,
                 };
-                if length > self.limits.allocations {
+                if length > self.limits.buffer_limit() {
                     return Err(Error::new(ErrorKind::Range, "invalid typed array length").into());
                 }
                 self.charge(length)?;

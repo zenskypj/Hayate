@@ -1,16 +1,21 @@
 //! Mark-and-sweep collection for the JavaScript heap.
 //!
-//! Every JavaScript reference is held by an `Object`, a `Scope`, or one of the
-//! host tables on `Realm`. The collector runs only at task boundaries (the end
-//! of a microtask checkpoint, where `call_depth` is zero), so no interpreter
-//! frame can be holding an `ObjectId` that is not visible from one of those
-//! places. Values the host itself keeps across a checkpoint are pushed onto
-//! `Realm::gc_roots`.
+//! Task boundaries allow full collection. At loop back edges, conservatively
+//! retain objects and scopes visible to suspended callers, including Rust
+//! locals outside the traced heap. The loop explicitly roots its completion
+//! value and current lexical environment.
 
 use super::{
     Native, Object, ObjectId, ObjectKind, PropertyKey, Realm, ScopeId, Value,
     properties::AttributeKind, weak_refs::Target,
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct LoopBoundary {
+    serial: u64,
+    scopes: usize,
+    next_gc: usize,
+}
 
 /// Mark state for one collection cycle.
 pub(super) struct Mark {
@@ -18,6 +23,7 @@ pub(super) struct Mark {
     scopes: Vec<bool>,
     pending_objects: Vec<ObjectId>,
     pending_scopes: Vec<ScopeId>,
+    keep_symbols: bool,
     symbols: std::collections::HashSet<u64>,
     ephemerons: std::collections::HashMap<Target, Vec<Value>>,
     pending_values: Vec<Value>,
@@ -32,6 +38,7 @@ impl Mark {
             scopes: vec![false; scopes],
             pending_objects: Vec::new(),
             pending_scopes: Vec::new(),
+            keep_symbols: false,
             symbols: std::collections::HashSet::new(),
             ephemerons: std::collections::HashMap::new(),
             pending_values: Vec::new(),
@@ -76,7 +83,7 @@ impl Mark {
     pub(super) fn live_value(&self, value: &Value) -> bool {
         match Target::from_value(value) {
             Some(Target::Object(id)) => self.live_object(id),
-            Some(Target::Symbol(id)) => self.symbols.contains(&id),
+            Some(Target::Symbol(id)) => self.keep_symbols || self.symbols.contains(&id),
             None => false,
         }
     }
@@ -161,7 +168,67 @@ impl Realm {
         if self.installing || self.call_depth > 0 {
             return;
         }
+        self.collect(None);
+    }
+
+    fn loop_gc_interval(&self) -> usize {
+        self.gc_trigger
+            .unwrap_or((self.limits.allocations / 8).clamp(64, 32_768))
+            .max(1)
+    }
+
+    pub(super) fn loop_boundary(&self) -> LoopBoundary {
+        // Inner collections must not postpone the outer loop's chance to
+        // reclaim values that predate the inner loop.
+        LoopBoundary {
+            serial: self.object_serial,
+            scopes: self.scopes.len(),
+            next_gc: self.allocations.saturating_add(self.loop_gc_interval()),
+        }
+    }
+
+    pub(super) fn collect_at_back_edge(
+        &mut self,
+        boundary: &mut LoopBoundary,
+        scope: ScopeId,
+        last: &Value,
+    ) {
+        if self.installing || self.allocations < boundary.next_gc {
+            return;
+        }
+        self.collect(Some((*boundary, scope, last)));
+        let interval = self.loop_gc_interval();
+        // Avoid scanning a growing live heap at a fixed frequency. Leave
+        // space for another collection as the allocation limit approaches.
+        let remaining = self.limits.allocations.saturating_sub(self.allocations);
+        let growth = (self.live_objects() + self.live_scopes()) / 2;
+        let delay = self
+            .gc_trigger
+            .map_or_else(|| interval.max(growth.min(remaining / 2)), |_| interval);
+        boundary.next_gc = self.allocations.saturating_add(delay);
+    }
+
+    fn collect(&mut self, active: Option<(LoopBoundary, ScopeId, &Value)>) {
         let mut mark = Mark::new(self.objects.len(), self.scopes.len());
+        if let Some((boundary, scope, last)) = active {
+            // Any caller temporary predates this loop. Symbols have no
+            // arena slot, so defer clearing weak symbol keys to a full GC.
+            mark.keep_symbols = true;
+            for (index, object) in self.objects.iter().enumerate() {
+                if object.birth <= boundary.serial && !matches!(object.kind, ObjectKind::Dead) {
+                    mark.object(ObjectId::new(index));
+                }
+            }
+            // Free scopes have no outer environment. Global environments
+            // are already roots. Conservatively retain reused scope slots.
+            for (id, entry) in self.scopes.iter().take(boundary.scopes).enumerate() {
+                if entry.outer.is_some() {
+                    mark.scope(id);
+                }
+            }
+            mark.scope(scope);
+            mark.value(last);
+        }
         self.mark_roots(&mut mark);
         loop {
             let mut progress = false;
@@ -194,7 +261,7 @@ impl Realm {
                 self.allocations,
             );
         }
-        self.sweep(mark);
+        self.sweep(mark, active.is_some());
     }
 
     // At a quiet task boundary the parser's peak capacity is usually no
@@ -433,8 +500,14 @@ impl Realm {
             ObjectKind::IntlCollator(instance) => instance.trace(mark),
             ObjectKind::WebUrl(url) => url.trace(mark),
             ObjectKind::SearchParams(params) => params.trace(mark),
+            ObjectKind::FormData(entries) => {
+                for (_, entry) in entries {
+                    if let super::form::Entry::Blob { file: Some(id), .. } = entry {
+                        mark.object(*id);
+                    }
+                }
+            }
             ObjectKind::ParamsIterator(iterator) => iterator.trace(mark),
-            ObjectKind::TokenIterator(iterator) => iterator.trace(mark),
             ObjectKind::AudioContext(context) => context.trace(mark),
             ObjectKind::AudioBuffer(buffer) => buffer.trace(mark),
             ObjectKind::AudioSource(source) => source.trace(mark),
@@ -443,7 +516,9 @@ impl Realm {
                 mark.object(animation.ready);
             }
             ObjectKind::WasmInstance(instance) => mark.object(*instance),
-            ObjectKind::WasmMemory { buffer, .. } => mark.object(*buffer),
+            ObjectKind::WasmSharedMemory { buffer, .. } | ObjectKind::WasmMemory { buffer, .. } => {
+                mark.object(*buffer)
+            }
             ObjectKind::WasmTable { elements, .. } => {
                 for value in elements {
                     mark.value(value);
@@ -525,7 +600,6 @@ impl Realm {
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::DetachedArrayBuffer
             | ObjectKind::WasmModule(_)
-            | ObjectKind::FormData(_)
             | ObjectKind::FileReader(_)
             | ObjectKind::FileReaderSync
             | ObjectKind::Notification
@@ -619,7 +693,8 @@ impl Realm {
         }
     }
 
-    fn sweep(&mut self, mark: Mark) {
+    fn sweep(&mut self, mark: Mark, in_loop: bool) {
+        let mut reclaimed = 0;
         // Clear weak targets before any arena index can become reusable.
         self.weak_refs.sweep(&mark);
         self.windows.sweep(&mark);
@@ -648,6 +723,7 @@ impl Realm {
             {
                 canvas.release(node);
             }
+            reclaimed += object.charges;
             *object = Object::new(ObjectKind::Dead);
             self.buffer_maxima.remove(&index);
             self.free_objects.push(ObjectId::new(index));
@@ -661,6 +737,7 @@ impl Realm {
                 continue;
             }
             let scope = &mut self.scopes[index];
+            reclaimed += 1 + scope.bindings.len();
             scope.bindings.clear();
             scope.outer = None;
             scope.variable_scope = index;
@@ -676,9 +753,13 @@ impl Realm {
         self.method_homes.retain(|id, _| mark.objects[id.0]);
         self.classes.retain(|id, _| mark.objects[id.0]);
         self.private_elements.retain(&mark.objects, &mark.scopes);
-        // The limit measures live page allocations, not how many objects were
-        // ever created, so recompute it from the surviving heap.
-        self.allocations = self.heap_cost().saturating_sub(self.gc_baseline);
+        // During a job the counter also includes bytecode stack slots and
+        // host work. Refund only charges belonging to reclaimed slots.
+        self.allocations = if in_loop {
+            self.allocations.saturating_sub(reclaimed)
+        } else {
+            self.heap_cost().saturating_sub(self.gc_baseline)
+        };
         self.next_gc = (self.allocations + self.allocations / 2 + 4_096)
             .min(self.limits.allocations - self.limits.allocations / 4)
             .max(256);

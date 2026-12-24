@@ -79,6 +79,11 @@ enum Simple {
     Hover,
     Empty,
     Checked,
+    Indeterminate,
+    DefaultControl,
+    InRange(bool),
+    FocusVisible,
+    Open,
     Modal,
     Disabled(bool),
     Required(bool),
@@ -114,7 +119,7 @@ struct Attribute {
     any_namespace: bool,
     name: String,
     comparison: Option<(AttributeOperator, String)>,
-    ignore_case: bool,
+    ignore_case: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -461,6 +466,12 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "hover" => Some(Simple::Hover),
             "empty" => Some(Simple::Empty),
             "checked" => Some(Simple::Checked),
+            "indeterminate" => Some(Simple::Indeterminate),
+            "default" => Some(Simple::DefaultControl),
+            "in-range" => Some(Simple::InRange(true)),
+            "out-of-range" => Some(Simple::InRange(false)),
+            "focus-visible" => Some(Simple::FocusVisible),
+            "open" => Some(Simple::Open),
             "modal" => Some(Simple::Modal),
             "disabled" => Some(Simple::Disabled(true)),
             "enabled" => Some(Simple::Disabled(false)),
@@ -639,7 +650,7 @@ fn parse_attribute(values: &[Component]) -> Option<Attribute> {
             any_namespace,
             name: name.clone(),
             comparison: None,
-            ignore_case: false,
+            ignore_case: None,
         });
     }
     let (operator, count) = match rest {
@@ -665,16 +676,10 @@ fn parse_attribute(values: &[Component]) -> Option<Attribute> {
     let Component::Token(Token::Ident(expected) | Token::String(expected)) = first else {
         return None;
     };
-    let ignore_case = match rest {
-        [] => false,
-        [
-            Component::Token(Token::Whitespace),
-            Component::Token(Token::Ident(flag)),
-        ] if flag.eq_ignore_ascii_case("i") => true,
-        [
-            Component::Token(Token::Whitespace),
-            Component::Token(Token::Ident(flag)),
-        ] if flag.eq_ignore_ascii_case("s") => false,
+    let ignore_case = match trim(rest) {
+        [] => None,
+        [Component::Token(Token::Ident(flag))] if flag.eq_ignore_ascii_case("i") => Some(true),
+        [Component::Token(Token::Ident(flag))] if flag.eq_ignore_ascii_case("s") => Some(false),
         _ => return None,
     };
     Some(Attribute {
@@ -1204,7 +1209,11 @@ impl Simple {
                     (attribute.any_namespace || a.namespace.is_none())
                         && (a.local_name() == attribute.name
                             || html && a.local_name().eq_ignore_ascii_case(&attribute.name))
-                        && attribute.matches(&a.value)
+                        && attribute.matches(
+                            &a.value,
+                            html && a.namespace.is_none(),
+                            a.local_name(),
+                        )
                 })
             }
             Self::Dir(dir) => match dir.as_str() {
@@ -1265,6 +1274,48 @@ impl Simple {
                     && forms
                         .is_some_and(|state| state.modal_dialogs.iter().any(|entry| entry.0 == id))
             }
+            Self::Open => {
+                (forms::is_html(node, "details") || forms::is_html(node, "dialog"))
+                    && node.attribute("open").is_some()
+            }
+            Self::FocusVisible => forms.is_some_and(|state| {
+                state.focused(document) == Some(id)
+                    && (!state.pointer_focus || forms::read_write(document, id))
+            }),
+            Self::Indeterminate => match forms::input(node) {
+                Some(Input::Checkbox) => forms.is_some_and(|s| s.indeterminate.contains(&id)),
+                Some(Input::Radio) => {
+                    !forms
+                        .unwrap_or(&FormState::default())
+                        .radio_state(document, id)
+                        .1
+                }
+                _ => forms::is_html(node, "progress") && node.attribute("value").is_none(),
+            },
+            Self::InRange(expected) => {
+                forms
+                    .unwrap_or(&FormState::default())
+                    .in_range(document, id)
+                    == Some(*expected)
+            }
+            Self::DefaultControl => {
+                if matches!(forms::input(node), Some(Input::Checkbox | Input::Radio)) {
+                    node.attribute("checked").is_some()
+                } else if forms::is_html(node, "option") {
+                    node.attribute("selected").is_some()
+                } else if (forms::is_submitter(document, id) || forms::is_image_submitter(node))
+                    && let Some(form) = forms::owner(document, id)
+                {
+                    let root = forms::ancestors(document, id).last().unwrap_or(id);
+                    document.walk(root).find_map(|(other, entry)| {
+                        ((forms::is_submitter(document, other) || forms::is_image_submitter(entry))
+                            && forms::owner(document, other) == Some(form))
+                        .then_some(other)
+                    }) == Some(id)
+                } else {
+                    false
+                }
+            }
             Self::Checked => {
                 if matches!(forms::input(node), Some(Input::Checkbox | Input::Radio)) {
                     forms.map_or_else(
@@ -1322,6 +1373,11 @@ impl Simple {
                 let state = forms.unwrap_or(&default_state);
                 if forms::is_html(node, "form") {
                     state.invalid_controls(document, id).is_empty() == *expected
+                } else if forms::is_html(node, "fieldset") {
+                    document.walk(id).all(|(child, _)| {
+                        !forms::will_validate(document, child)
+                            || state.validity(document, child).valid()
+                    }) == *expected
                 } else {
                     forms::will_validate(document, id)
                         && state.validity(document, id).valid() == *expected
@@ -1443,11 +1499,66 @@ impl Nth {
 }
 
 impl Attribute {
-    fn matches(&self, actual: &str) -> bool {
+    fn matches(&self, actual: &str, html: bool, local_name: &str) -> bool {
         let Some((operator, expected)) = self.comparison.as_ref() else {
             return true;
         };
-        if self.ignore_case {
+        // HTML defines a set of ASCII-insensitive attribute values. Explicit
+        // selector flags override that default, including on foreign elements.
+        let fold = self.ignore_case.unwrap_or_else(|| {
+            html && matches!(
+                local_name,
+                "accept"
+                    | "accept-charset"
+                    | "align"
+                    | "alink"
+                    | "axis"
+                    | "bgcolor"
+                    | "charset"
+                    | "checked"
+                    | "clear"
+                    | "codetype"
+                    | "color"
+                    | "compact"
+                    | "declare"
+                    | "defer"
+                    | "disabled"
+                    | "dir"
+                    | "enctype"
+                    | "face"
+                    | "frame"
+                    | "hreflang"
+                    | "http-equiv"
+                    | "lang"
+                    | "language"
+                    | "link"
+                    | "media"
+                    | "method"
+                    | "multiple"
+                    | "nohref"
+                    | "noresize"
+                    | "noshade"
+                    | "nowrap"
+                    | "readonly"
+                    | "rel"
+                    | "rev"
+                    | "rules"
+                    | "scope"
+                    | "scrolling"
+                    | "selected"
+                    | "shape"
+                    | "target"
+                    | "text"
+                    | "type"
+                    | "valign"
+                    | "valuetype"
+                    | "vlink"
+            )
+        });
+        if fold {
+            if matches!(operator, AttributeOperator::Equal) {
+                return actual.eq_ignore_ascii_case(expected);
+            }
             return attribute_matches(
                 *operator,
                 &actual.to_ascii_lowercase(),

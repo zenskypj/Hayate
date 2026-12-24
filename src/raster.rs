@@ -2409,19 +2409,98 @@ fn paint(fragment: &Fragment, x: f64, y: f64, context: &Context, shaper: &mut Sh
                 cairo_move_to(cairo, rect.x, rect.y + text.baseline - ascent);
                 pango_cairo_show_layout(cairo, shaper.layout.as_ptr());
             }
-            if text.underline {
-                context.fill(
+            let decor = text.decoration;
+            for (enabled, offset) in [
+                (
+                    text.underline,
+                    decor
+                        .offset
+                        .unwrap_or_else(|| (text.font.size * 0.09).max(1.0)),
+                ),
+                (text.line_through, -text.font.size * 0.3),
+                (decor.overline, -ascent),
+            ] {
+                if !enabled {
+                    continue;
+                }
+                let thickness = decor
+                    .thickness
+                    .unwrap_or(text.font.size * 0.06)
+                    .clamp(1., 4096.);
+                let y = rect.y + text.baseline + offset;
+                paint_decoration(
+                    context,
                     Rect {
                         x: rect.x,
-                        y: rect.y + text.baseline + (text.font.size * 0.09).max(1.0),
+                        y,
                         width: rect.width,
-                        height: (text.font.size * 0.06).max(1.0),
+                        height: thickness,
                     },
-                    text.color,
+                    decor.color.unwrap_or(text.color),
+                    decor.style,
                 );
             }
         }
         FragmentKind::Text(_) => {}
+    }
+}
+
+fn paint_decoration(context: &Context, rect: Rect, color: Color, style: crate::css::LineStyle) {
+    use crate::css::LineStyle;
+    let t = rect.height;
+    if !rect.width.is_finite() || rect.width <= 0. {
+        return;
+    }
+    match style {
+        LineStyle::Solid => context.fill(rect, color),
+        LineStyle::Double => {
+            context.fill(rect, color);
+            context.fill(
+                Rect {
+                    y: rect.y + 2. * t,
+                    ..rect
+                },
+                color,
+            );
+        }
+        _ => {
+            let cairo = context.0.as_ptr();
+            let y = rect.y + t / 2.;
+            unsafe {
+                cairo_save(cairo);
+                context.color(color);
+                cairo_set_line_width(cairo, t);
+                cairo_move_to(cairo, rect.x, y);
+                if matches!(style, LineStyle::Wavy) {
+                    let count = (rect.width / (3. * t)).ceil().clamp(1., 4096.) as usize;
+                    let step = rect.width / count as f64;
+                    for n in 0..count {
+                        let x = rect.x + n as f64 * step;
+                        let peak = y + if n % 2 == 0 { 2. * t } else { -2. * t };
+                        cairo_curve_to(
+                            cairo,
+                            x + step / 3.,
+                            peak,
+                            x + step * 2. / 3.,
+                            peak,
+                            x + step,
+                            y,
+                        );
+                    }
+                } else {
+                    let dash = if matches!(style, LineStyle::Dotted) {
+                        cairo_set_line_cap(cairo, 1);
+                        [0., 2. * t]
+                    } else {
+                        [3. * t, 2. * t]
+                    };
+                    cairo_set_dash(cairo, dash.as_ptr(), 2, 0.);
+                    cairo_line_to(cairo, rect.right(), y);
+                }
+                cairo_stroke(cairo);
+                cairo_restore(cairo);
+            }
+        }
     }
 }
 
@@ -2819,6 +2898,34 @@ mod viewport_tests {
         assert_eq!(pixel(15, 15), 0xff00ff00);
         assert_eq!(pixel(40, 40), 0xffff0000);
         assert_eq!(pixel(15, 95), 0xffff0000);
+    }
+
+    #[test]
+    fn text_decoration_uses_its_own_color_and_line_style() {
+        let mut measure = RasterMeasurer::new().unwrap();
+        let mut patterns = std::collections::HashSet::new();
+        for style in ["solid", "double", "dotted", "dashed", "wavy"] {
+            let document = crate::html::parse(&format!(
+                "<style>body {{color:black;background:white;text-decoration:underline red 2px {style};text-underline-offset:3px}}</style><body>Decoration</body>"
+            ));
+            let viewport = crate::css::Viewport {
+                width: 160.,
+                height: 64.,
+            };
+            let page = crate::layout::layout(&document, viewport, &mut measure);
+            let tile = Frame::new(Arc::new(page)).tile(160, 64, 1., 0.).unwrap();
+            let red = tile
+                .pixels
+                .chunks_exact(4)
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let pixel = u32::from_ne_bytes(p.try_into().unwrap());
+                    ((pixel >> 16 & 255) > (pixel & 255)).then_some(i)
+                })
+                .collect::<Vec<_>>();
+            assert!(!red.is_empty(), "{style}");
+            assert!(patterns.insert(red), "{style}");
+        }
     }
 
     #[test]

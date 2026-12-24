@@ -22,6 +22,7 @@ mod gtk;
 mod icon;
 mod library;
 mod library_ui;
+mod local_file;
 mod menu_ui;
 mod modal;
 mod modules;
@@ -130,6 +131,7 @@ struct Tab {
     title: String,
     address: String,
     committed: String,
+    local_grant: Option<url::Url>,
     displayed_address: String,
     pending_destination: bool,
     traversing: bool,
@@ -373,6 +375,21 @@ impl Tab {
     }
 
     fn navigate(&mut self, action: Action) {
+        let action = match action {
+            Action::Reload | Action::ReloadUncached
+                if self
+                    .local_grant
+                    .as_ref()
+                    .is_some_and(|url| url.as_str() == self.displayed_address) =>
+            {
+                local_file::open(self.local_grant.clone(), true)
+            }
+            Action::Local(Ok((ref url, _)), _) => {
+                self.local_grant = Some(url.clone());
+                action
+            }
+            _ => action,
+        };
         self.pending_restore = false;
         let scroll = self.scroll();
         self.cancel();
@@ -1715,6 +1732,7 @@ impl State {
                 show_home_sites: false,
                 home: pending_restore && committed.is_empty(),
                 committed,
+                local_grant: None,
                 site,
                 status: String::new(),
                 version: 0,
@@ -2098,6 +2116,30 @@ impl State {
         }
     }
 
+    fn link_action(&self, target: url::Url, source: url::Url) -> Option<Action> {
+        if target.scheme() != "file" {
+            return Some(Action::Link(target, source));
+        }
+        if source.scheme() != "file" || target.host().is_some() {
+            return None;
+        }
+        unsafe {
+            let shell = modal::Dialog::new(
+                self.window,
+                crate::ui!(c"ローカルファイルを開きますか？", c"Open local file?"),
+            );
+            shell.button(crate::ui!(c"キャンセル", c"Cancel"), -6);
+            shell.button(crate::ui!(c"開く", c"Open"), -3);
+            shell.default(-6);
+            let label = gtk_label_new(ctext(target.as_str()).as_ptr());
+            gtk_label_set_line_wrap(label, 1);
+            gtk_box_pack_start(shell.content, label, 1, 1, 12);
+            let response = shell.run();
+            gtk_widget_destroy(shell.widget);
+            (response == -3).then(|| local_file::open(Some(target), false))
+        }
+    }
+
     fn confirm_discard_settings(&self) -> bool {
         unsafe {
             let shell = modal::Dialog::new(
@@ -2459,7 +2501,7 @@ impl State {
             scroll: tab.scroll(),
         });
         let action = match action {
-            action @ Action::Address(_, _) => action,
+            action @ (Action::Address(_, _) | Action::Local(..)) => action,
             _ => {
                 let address = if tab.committed.is_empty() {
                     &tab.address
@@ -2499,7 +2541,7 @@ impl State {
                 if let Some(index) = self.current() {
                     unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
                 }
-                self.navigate(Action::Address(value, None));
+                self.navigate(local_file::input(value, false));
             }
         }
     }
@@ -3221,7 +3263,9 @@ impl State {
         tab_labels_changed |= !new_tabs.is_empty();
         for (index, tab) in new_tabs {
             use crate::browser::settings::SinglePageLinks;
-            let action = Action::Link(tab.url, tab.source);
+            let Some(action) = self.link_action(tab.url, tab.source) else {
+                continue;
+            };
             if self.modules.tabs {
                 self.add_tab(action, self.default_zoom, None, tab.foreground);
             } else if current == Some(index) && tab.foreground {
@@ -5265,7 +5309,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                             tab.update_tab_label();
                         }
                     } else {
-                        state.create(address);
+                        let zoom = state.default_zoom;
+                        state.add_tab(local_file::input(address, true), zoom, None, true);
                     }
                 }
             }

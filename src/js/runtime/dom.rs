@@ -37,6 +37,7 @@ pub(super) mod parser;
 pub(super) mod path2d;
 mod position;
 mod ranges;
+pub(super) mod reflection;
 mod rendered_text;
 pub(super) mod resize_observer;
 mod scroll;
@@ -153,6 +154,9 @@ pub(super) enum DomMethod {
     SetCustomValidity,
     Submit,
     RequestSubmit,
+    ResetForm,
+    StepUp,
+    StepDown,
     GetBoundingClientRect,
     ScrollIntoView,
     Scroll,
@@ -266,6 +270,9 @@ impl DomMethod {
             Self::SetSelectionRange => "setSelectionRange",
             Self::SetCustomValidity => "setCustomValidity",
             Self::Submit => "submit",
+            Self::ResetForm => "reset",
+            Self::StepUp => "stepUp",
+            Self::StepDown => "stepDown",
             Self::RequestSubmit => "requestSubmit",
             Self::GetBoundingClientRect => "getBoundingClientRect",
             Self::ScrollIntoView => "scrollIntoView",
@@ -431,7 +438,8 @@ impl DomMethod {
                 matches!(node.kind, NodeKind::Document | NodeKind::Fragment)
             }
             Self::GetElementById => matches!(node.kind, NodeKind::Document | NodeKind::Fragment),
-            Self::Submit | Self::RequestSubmit => forms::is_html(node, "form"),
+            Self::StepUp | Self::StepDown => forms::is_html(node, "input"),
+            Self::Submit | Self::RequestSubmit | Self::ResetForm => forms::is_html(node, "form"),
             Self::CheckValidity | Self::ReportValidity => {
                 ["form", "input", "select", "textarea", "button"]
                     .iter()
@@ -677,8 +685,8 @@ pub(super) struct DomState {
     script_prototype: ObjectId,
     dialog_prototype: ObjectId,
     image_prototype: ObjectId,
-    pub(super) token_prototypes: [ObjectId; 2],
-    pub(super) class_lists: HashMap<NodeId, ObjectId>,
+    pub(super) token_prototype: ObjectId,
+    pub(super) token_lists: HashMap<super::tokens::TokenSource, ObjectId>,
     pub(super) stylesheet_prototype: ObjectId,
     pub(super) rule_prototypes: HashMap<&'static str, ObjectId>,
     pub(super) style_rules: HashMap<(NodeId, usize), ObjectId>,
@@ -713,6 +721,7 @@ pub(super) struct DomState {
     attribute_maps: HashMap<NodeId, ObjectId>,
     pub(super) events: super::events::Events,
     activating: HashSet<NodeId>,
+    resetting: HashSet<NodeId>,
     pub(super) abort: super::abort::Interfaces,
     ready: ReadyState,
     pub(super) errors: ConsoleErrors,
@@ -750,6 +759,8 @@ pub(super) enum ScriptField {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum InputField {
+    ValueAsNumber,
+    ValueAsDate,
     Type,
     Name,
 }
@@ -852,13 +863,11 @@ impl DomState {
         ] {
             mark.object(id);
         }
-        for id in self.token_prototypes {
-            mark.object(id);
-        }
+        mark.object(self.token_prototype);
         for &id in self.element_prototypes.values() {
             mark.object(id);
         }
-        for &id in self.class_lists.values() {
+        for &id in self.token_lists.values() {
             mark.object(id);
         }
         for &id in self
@@ -1159,6 +1168,13 @@ impl DomState {
         self.forms.text_ranges.insert(node, (start, end, direction));
         self.forms.revision = self.forms.revision.wrapping_add(1);
     }
+}
+
+struct CheckChange {
+    indeterminate: bool,
+    kind: Input,
+    checked: bool,
+    previous: Option<NodeId>,
 }
 
 impl ScriptPage {
@@ -2234,13 +2250,31 @@ impl ScriptPage {
         already_pressed: bool,
     ) -> Result<bool, Error> {
         self.realm.reset_budget();
+        // A text run can be the deepest layout hit, but pointer events
+        // target its owning element. Keep the actual descendant for delegation.
+        let doc = self.document();
+        let id = std::iter::once(id)
+            .chain(forms::ancestors(doc, id))
+            .find(|&node| doc.node(node).name().is_some())
+            .unwrap_or(id);
+        if matches!(
+            doc.node(id).name(),
+            Some("input" | "button" | "textarea" | "select")
+        ) && forms::disabled(doc, id)
+        {
+            return Ok(false);
+        }
         let target = self
             .realm
             .dom_wrapper(id)
             .map_err(|fault| self.realm.public_error(fault))?;
         let name = if input.middle { "auxclick" } else { "click" };
         let [x, y] = input.viewport_point.unwrap_or_default();
-        let extra = [
+        let mut extra = [
+            (
+                "buttons",
+                Value::Number(if input.middle { 0.0 } else { 1.0 }),
+            ),
             (
                 "button",
                 Value::Number(if input.middle { 1.0 } else { 0.0 }),
@@ -2277,10 +2311,20 @@ impl ScriptPage {
                 || self
                     .realm
                     .dispatch_event_with(target, "pointerdown", true, None, &extra);
-            if mouse_down {
-                self.realm
-                    .dispatch_event_with(target, "mousedown", true, None, &extra);
+            if mouse_down
+                && self
+                    .realm
+                    .dispatch_event_with(target, "mousedown", true, None, &extra)
+                && input.viewport_point.is_some()
+            {
+                let doc = self.document();
+                let focus = std::iter::once(id)
+                    .chain(forms::ancestors(doc, id))
+                    .find(|&node| forms::focusable(doc, node));
+                self.realm.dom.as_mut().unwrap().forms.pointer_focus = true;
+                let _ = self.realm.update_focus(focus);
             }
+            extra[0].1 = Value::Number(0.0);
             self.realm
                 .dispatch_event_with(target, "pointerup", true, None, &extra);
             if mouse_down {
@@ -2288,16 +2332,7 @@ impl ScriptPage {
                     .dispatch_event_with(target, "mouseup", true, None, &extra);
             }
         }
-        let page_allowed = self
-            .realm
-            .dispatch_event_with(target, name, true, None, &extra);
-        let extension_allowed = self.extensions.borrow_mut().event(
-            self.realm.dom.as_mut().unwrap(),
-            id,
-            name,
-            None,
-            &extra,
-        );
+        let allowed = self.activation_click(id, target, name, &extra);
         if !input.middle {
             let forms = &mut self.realm.dom.as_mut().unwrap().forms;
             forms.active = previous_active;
@@ -2305,10 +2340,93 @@ impl ScriptPage {
         }
         let errors = self.realm.microtask_checkpoint();
         self.realm.dom.as_mut().unwrap().errors.extend(errors);
-        Ok(page_allowed && extension_allowed)
+        let allowed = allowed?;
+        if !allowed || input.middle {
+            return Ok(allowed);
+        }
+        // A label forwards a click, not a second pointerdown/up sequence.
+        let doc = self.document();
+        let label = std::iter::once(id)
+            .chain(forms::ancestors(doc, id))
+            .find(|&n| {
+                matches!(
+                    doc.node(n).name(),
+                    Some("label" | "input" | "button" | "select" | "textarea" | "a" | "summary")
+                )
+            });
+        if let Some(label) = label.filter(|&n| forms::is_html(doc.node(n), "label"))
+            && let Some(control) = forms::label_control(doc, label)
+            && !forms::disabled(doc, control)
+        {
+            self.realm
+                .focus_control(control)
+                .map_err(|f| self.realm.public_error(f))?;
+            let wrapper = self
+                .realm
+                .dom_wrapper(control)
+                .map_err(|f| self.realm.public_error(f))?;
+            let result = self.activation_click(control, wrapper, "click", &extra);
+            let errors = self.realm.microtask_checkpoint();
+            self.realm.dom.as_mut().unwrap().errors.extend(errors);
+            return result;
+        }
+        Ok(true)
+    }
+
+    fn activation_click(
+        &mut self,
+        id: NodeId,
+        target: ObjectId,
+        name: &str,
+        extra: &[(&str, Value)],
+    ) -> Result<bool, Error> {
+        let change = if name == "click" {
+            self.realm.pre_check(id)
+        } else {
+            None
+        };
+        let allowed = self
+            .realm
+            .dispatch_event_with(target, name, true, None, extra);
+        let extension_allowed = self.extensions.borrow_mut().event(
+            self.realm.dom.as_mut().unwrap(),
+            id,
+            name,
+            None,
+            extra,
+        );
+        let allowed = allowed && extension_allowed;
+        if allowed && name == "click" {
+            if forms::is_image_submitter(self.document().node(id)) {
+                let coordinate = |key| {
+                    extra
+                        .iter()
+                        .find_map(|(k, v)| match v {
+                            Value::Number(n) if *k == key => Some(*n),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                self.realm
+                    .activate_image_button(id, Some([coordinate("clientX"), coordinate("clientY")]))
+                    .map_err(|f| self.realm.public_error(f))?;
+            }
+            self.realm
+                .activate_reset(id)
+                .map_err(|f| self.realm.public_error(f))?;
+        }
+        if self.realm.finish_check(id, change, allowed) {
+            self.event(id, "input", None)?;
+            self.change_control(id)?;
+        }
+        Ok(allowed)
     }
 
     pub(crate) fn keyboard(&mut self, id: NodeId, event: &KeyboardInput) -> bool {
+        let forms = &mut self.realm.dom.as_mut().unwrap().forms;
+        if std::mem::take(&mut forms.pointer_focus) {
+            forms.revision += 1;
+        }
         self.realm.reset_budget();
         let Ok(target) = self.realm.dom_wrapper(id) else {
             return false;
@@ -2593,17 +2711,6 @@ impl ScriptPage {
         self.change_control(select)
     }
 
-    pub(crate) fn toggle_control(&mut self, id: NodeId) -> Result<(), Error> {
-        let dom = self.realm.dom.as_mut().unwrap();
-        let checked = dom.forms.checked(&dom.document, id);
-        if forms::input(dom.document.node(id)) == Some(Input::Radio) && checked {
-            return Ok(());
-        }
-        dom.forms.set_checked(&dom.document, id, !checked);
-        self.event(id, "input", None)?;
-        self.change_control(id)
-    }
-
     pub(crate) fn submit(
         &mut self,
         form: NodeId,
@@ -2674,11 +2781,11 @@ fn classic_javascript(media: Option<&str>) -> bool {
     )
 }
 
-const FORM_BOOLEAN_ATTRIBUTES: &[(&str, &[&str])] = &[
+const REFLECTED_BOOLEAN_ATTRIBUTES: &[(&str, &[&str])] = &[
     (
         "disabled",
         &[
-            "button", "fieldset", "input", "optgroup", "option", "select", "textarea",
+            "button", "fieldset", "input", "link", "optgroup", "option", "select", "textarea",
         ],
     ),
     ("required", &["input", "select", "textarea"]),
@@ -2688,8 +2795,8 @@ const FORM_BOOLEAN_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("formNoValidate", &["button", "input"]),
 ];
 
-fn reflects_form_boolean(node: &crate::html::Node, name: &str) -> bool {
-    FORM_BOOLEAN_ATTRIBUTES
+fn reflects_boolean_attribute(node: &crate::html::Node, name: &str) -> bool {
+    REFLECTED_BOOLEAN_ATTRIBUTES
         .iter()
         .any(|(key, tags)| *key == name && tags.iter().any(|tag| forms::is_html(node, tag)))
 }
@@ -3126,6 +3233,36 @@ impl Realm {
         Ok(invalid.is_empty())
     }
 
+    // Labels can activate controls without a layout box. Only move
+    // focus when the control itself is visible and rendered.
+    fn focus_control(&mut self, node: NodeId) -> RuntimeResult<()> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        if !forms::focusable(doc, node) {
+            return Ok(());
+        }
+        let ancestors = forms::ancestors(doc, node)
+            .take_while(|&id| id != Document::ROOT)
+            .collect::<Vec<_>>();
+        if self.computed_css(Some((node, None)))?.is_some_and(|style| {
+            !style.visible
+                || matches!(
+                    style.display,
+                    crate::css::Display::None | crate::css::Display::Contents
+                )
+        }) {
+            return Ok(());
+        }
+        for ancestor in ancestors {
+            if self
+                .computed_css(Some((ancestor, None)))?
+                .is_some_and(|style| style.display == crate::css::Display::None)
+            {
+                return Ok(());
+            }
+        }
+        self.update_focus(Some(node))
+    }
+
     fn update_focus(&mut self, target: Option<NodeId>) -> RuntimeResult<()> {
         let dom = self.dom.as_mut().unwrap();
         let previous = dom.forms.focused(&dom.document);
@@ -3393,6 +3530,9 @@ impl Realm {
             DomMethod::SetCustomValidity,
             DomMethod::Submit,
             DomMethod::RequestSubmit,
+            DomMethod::ResetForm,
+            DomMethod::StepUp,
+            DomMethod::StepDown,
             DomMethod::GetBoundingClientRect,
             DomMethod::ScrollIntoView,
             DomMethod::Scroll,
@@ -3534,6 +3674,7 @@ impl Realm {
                 ][..],
             ),
             (shadow_prototype, &["innerHTML"][..]),
+            (document_prototype, &["designMode"][..]),
             (html_element_prototype, &["innerText", "lang"][..]),
         ]
         .into_iter()
@@ -3560,7 +3701,7 @@ impl Realm {
                 );
                 let setter = matches!(
                     name,
-                    "className" | "innerHTML" | "textContent" | "innerText" | "lang"
+                    "className" | "innerHTML" | "textContent" | "innerText" | "lang" | "designMode"
                 )
                 .then(|| {
                     Value::Object(self.function_builtin(
@@ -3615,6 +3756,7 @@ impl Realm {
         self.dom_interface_tag(all_prototype, "HTMLAllCollection");
         for name in ["item", "namedItem"] {
             self.install_builtin_method(all_prototype, name, methods[name].1);
+            self.install_builtin_method(html_collection_prototype, name, methods[name].1);
         }
         for name in ["keys", "values", "entries", "forEach"] {
             let Some(Value::Object(method)) = self.own_property(array, &name.into()) else {
@@ -3626,7 +3768,7 @@ impl Realm {
             let name = method.name();
             self.install_builtin_method(element_prototype, name, methods[name].1);
         }
-        let token_prototypes = self.install_tokens(element_prototype);
+        let token_prototype = self.install_tokens(element_prototype);
         self.objects[node_prototype.0].prototype = Some(events.target_prototype);
         self.objects[document_prototype.0].prototype = Some(node_prototype);
         let get_title = self.function_builtin("get title", 0, Native::Dom(DomMethod::GetTitle));
@@ -3971,6 +4113,16 @@ impl Realm {
                     true,
                 );
             }
+            if name == "HTMLInputElement" {
+                for key in ["stepUp", "stepDown"] {
+                    self.install_builtin_method(prototype, key, methods[key].1);
+                }
+            }
+            if name == "HTMLFormElement" {
+                for key in ["submit", "requestSubmit", "reset"] {
+                    self.install_builtin_method(prototype, key, methods[key].1);
+                }
+            }
             if name == "HTMLSelectElement" {
                 self.install_iterator_alias(prototype, values);
             }
@@ -4008,7 +4160,7 @@ impl Realm {
         // Frameworks choose property assignment or setAttribute with the
         // "in" operator. For boolean attributes even the string "false"
         // means present, so the prototype must expose the IDL setter.
-        for &(name, tags) in FORM_BOOLEAN_ATTRIBUTES {
+        for &(name, tags) in REFLECTED_BOOLEAN_ATTRIBUTES {
             for tag in tags {
                 let prototype = element_prototypes[tag];
                 let get = self.function_builtin(
@@ -4036,7 +4188,12 @@ impl Realm {
             "size".into(),
             super::properties::Attributes::accessor(Value::Object(get), Value::Object(set)),
         );
-        for (name, field) in [("type", InputField::Type), ("name", InputField::Name)] {
+        for (name, field) in [
+            ("type", InputField::Type),
+            ("name", InputField::Name),
+            ("valueAsNumber", InputField::ValueAsNumber),
+            ("valueAsDate", InputField::ValueAsDate),
+        ] {
             let get = self.function_builtin(
                 &format!("get {name}"),
                 0,
@@ -4055,6 +4212,14 @@ impl Realm {
                 true,
             );
         }
+        self.install_reflections(
+            element_prototype,
+            html_element_prototype,
+            svg_element_prototype,
+            &element_prototypes,
+            script_prototype,
+            dialog_prototype,
+        );
         let computed_style_prototype = self.install_computed_style();
         let (stylesheet_prototype, rule_prototypes) = self.install_stylesheets();
         self.install_style_property(element_prototype);
@@ -4153,8 +4318,8 @@ impl Realm {
             script_prototype,
             dialog_prototype,
             image_prototype,
-            token_prototypes,
-            class_lists: HashMap::new(),
+            token_prototype,
+            token_lists: HashMap::new(),
             stylesheet_prototype,
             rule_prototypes,
             style_rules: HashMap::new(),
@@ -4188,6 +4353,7 @@ impl Realm {
             attribute_maps: HashMap::new(),
             events,
             activating: HashSet::new(),
+            resetting: HashSet::new(),
             abort,
             ready: ReadyState::Loading,
             errors: ConsoleErrors::default(),
@@ -4217,6 +4383,7 @@ impl Realm {
         if let Ok(install) = self.evaluate_builtin(&crate::js::runtime::scripts::DOM) {
             let _ = self.call(install, Value::Undefined, vec![Value::Object(cursor)]);
         }
+        let _ = self.evaluate_builtin(&crate::js::runtime::scripts::EDITING);
         self.install_geometry();
         self.install_typed_om();
         let fonts = self.install_font_loading();
@@ -4301,6 +4468,109 @@ impl Realm {
             .unwrap_or(Ok(Value::Null))
     }
 
+    fn activate_reset(&mut self, target: NodeId) -> RuntimeResult<()> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        let button = std::iter::once(target)
+            .chain(forms::ancestors(doc, target))
+            .find(|&id| {
+                ["button", "input", "a"]
+                    .iter()
+                    .any(|tag| forms::is_html(doc.node(id), tag))
+            });
+        if let Some(id) = button
+            && !forms::is_html(doc.node(id), "a")
+            && doc
+                .node(id)
+                .attribute("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("reset"))
+            && !forms::disabled(doc, id)
+            && let Some(form) = forms::owner(doc, id)
+        {
+            self.reset_form(form)?;
+        }
+        Ok(())
+    }
+
+    fn reset_form(&mut self, form: NodeId) -> RuntimeResult<()> {
+        let target = self.dom_wrapper(form)?;
+        if !self.dom.as_mut().unwrap().resetting.insert(form) {
+            return Ok(());
+        }
+        let result = self.run_form_reset(form, target);
+        self.dom.as_mut().unwrap().resetting.remove(&form);
+        result
+    }
+
+    fn run_form_reset(&mut self, form: NodeId, target: ObjectId) -> RuntimeResult<()> {
+        if !self.fire_event(target, "reset", true, None, &[], true) {
+            return Ok(());
+        }
+        // A reset listener may move, add or remove controls.
+        let doc = &self.dom.as_ref().unwrap().document;
+        let controls = forms::listed_controls(doc, form).collect::<Vec<_>>();
+        self.charge(controls.len())?;
+        for id in controls {
+            let dom = self.dom.as_mut().unwrap();
+            dom.forms.reset_control(id);
+            if forms::is_html(dom.document.node(id), "select") {
+                let options = forms::select_options(&dom.document, id);
+                for &option in &options {
+                    dom.document.reset_option(option);
+                }
+                let selected = dom.forms.selection(&dom.document, id, &options);
+                self.reflect_single_selection(id, selected.first().copied());
+            } else if dom.file_lists.contains_key(&id) {
+                self.input_files(id, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Both trusted clicks and HTMLElement.click() expose the new checked
+    // state to listeners, then undo the whole radio-group change on cancel.
+    fn pre_check(&mut self, node: NodeId) -> Option<CheckChange> {
+        let dom = self.dom.as_mut().unwrap();
+        let kind = forms::input(dom.document.node(node))?;
+        if !matches!(kind, Input::Checkbox | Input::Radio) {
+            return None;
+        }
+        let checked = dom.forms.checked(&dom.document, node);
+        if kind == Input::Radio && checked {
+            return None;
+        }
+        let previous = dom.forms.set_checked(&dom.document, node, !checked);
+        Some(CheckChange {
+            indeterminate: kind == Input::Checkbox && dom.forms.indeterminate.remove(&node),
+            kind,
+            checked,
+            previous,
+        })
+    }
+
+    fn finish_check(&mut self, node: NodeId, change: Option<CheckChange>, allowed: bool) -> bool {
+        let Some(change) = change else {
+            return false;
+        };
+        let dom = self.dom.as_mut().unwrap();
+        if !allowed && forms::input(dom.document.node(node)) == Some(change.kind) {
+            dom.forms.set_checked(&dom.document, node, change.checked);
+            if change.kind == Input::Checkbox {
+                if change.indeterminate {
+                    dom.forms.indeterminate.insert(node);
+                } else {
+                    dom.forms.indeterminate.remove(&node);
+                }
+            }
+            if let Some(previous) = change.previous {
+                dom.forms.set_checked(&dom.document, previous, true);
+            }
+        }
+        allowed
+            && std::iter::successors(Some(node), |&id| dom.document.dom_parent(id))
+                .last()
+                .is_some_and(|id| matches!(dom.document.node(id).kind, NodeKind::Document))
+    }
+
     fn click_element(&mut self, node: NodeId) -> RuntimeResult<()> {
         let target = self.dom_wrapper(node)?;
         let dom = self.dom.as_mut().unwrap();
@@ -4314,13 +4584,7 @@ impl Realm {
         if !dom.activating.insert(node) {
             return Ok(());
         }
-        let checked = dom.forms.checked(&dom.document, node);
-        let change = kind == Some(Input::Checkbox) || kind == Some(Input::Radio) && !checked;
-        let previous_radio = if change {
-            dom.forms.set_checked(&dom.document, node, !checked)
-        } else {
-            None
-        };
+        let change = self.pre_check(node);
         let allowed = self.fire_event(target, "click", true, None, &[], false);
         let dom = self.dom.as_mut().unwrap();
         let label = forms::is_html(dom.document.node(node), "label");
@@ -4329,18 +4593,7 @@ impl Realm {
         } else {
             None
         };
-        if change && !allowed && forms::input(dom.document.node(node)) == kind {
-            dom.forms.set_checked(&dom.document, node, checked);
-            if let Some(previous) = previous_radio {
-                dom.forms.set_checked(&dom.document, previous, true);
-            }
-        }
-        if change
-            && allowed
-            && std::iter::successors(Some(node), |&id| dom.document.dom_parent(id))
-                .last()
-                .is_some_and(|id| matches!(dom.document.node(id).kind, NodeKind::Document))
-        {
+        if self.finish_check(node, change, allowed) {
             self.fire_event(target, "input", true, None, &[], true);
             self.fire_event(target, "change", true, None, &[], true);
         }
@@ -4355,7 +4608,15 @@ impl Realm {
                         .set_attribute(details, "open".into(), (!open).then(String::new));
                 }
             }
-            self.activate_dialog_submitter(node, allowed)
+            if allowed {
+                self.activate_reset(node)?;
+            }
+            if allowed && forms::is_image_submitter(self.dom.as_ref().unwrap().document.node(node))
+            {
+                self.activate_image_button(node, None)
+            } else {
+                self.activate_dialog_submitter(node, allowed)
+            }
         };
         self.dom.as_mut().unwrap().activating.remove(&node);
         result
@@ -4458,6 +4719,84 @@ impl Realm {
     ) -> RuntimeResult<Value> {
         let node = self.input_receiver(&receiver)?;
         let attribute = match field {
+            InputField::ValueAsDate => {
+                let dom = self.dom.as_ref().unwrap();
+                let kind = forms::input_type(dom.document.node(node).attribute("type"));
+                let applicable = matches!(kind, "date" | "time" | "week" | "month");
+                if let Some(value) = value {
+                    let millis = if value.nullish() {
+                        f64::NAN
+                    } else {
+                        self.date_value(&value)
+                            .ok_or_else(|| Error::new(ErrorKind::Type, "Expected a Date"))?
+                    };
+                    if !applicable {
+                        return Err(Fault::Throw(self.dom_exception(
+                            "InvalidStateError".into(),
+                            "Input has no date value".into(),
+                        )?));
+                    }
+                    let text = if millis.is_nan() {
+                        String::new()
+                    } else if kind == "month" {
+                        forms::temporal_string("date", millis)
+                            .and_then(|d| d.rsplit_once('-').map(|(m, _)| m.to_owned()))
+                            .unwrap_or_default()
+                    } else {
+                        forms::temporal_string(kind, millis).unwrap_or_default()
+                    };
+                    let dom = self.dom.as_mut().unwrap();
+                    dom.forms.set_value(&dom.document, node, text);
+                    return Ok(Value::Undefined);
+                }
+                if !applicable {
+                    return Ok(Value::Null);
+                }
+                let text = dom.forms.value(&dom.document, node);
+                let ms = if kind == "month" {
+                    forms::numeric_value("date", &format!("{text}-01"))
+                } else {
+                    forms::numeric_value(kind, &text)
+                };
+                let Some(ms) = ms else {
+                    return Ok(Value::Null);
+                };
+                let date = self.object(ObjectKind::Date(ms))?;
+                self.objects[date.0].prototype = self.intrinsics.date_prototype;
+                return Ok(Value::Object(date));
+            }
+            InputField::ValueAsNumber => {
+                let number = value.map(|v| self.as_number(v)).transpose()?;
+                let dom = self.dom.as_mut().unwrap();
+                let kind = forms::input_type(dom.document.node(node).attribute("type"));
+                let Some(n) = number else {
+                    return Ok(Value::Number(
+                        forms::numeric_value(kind, &dom.forms.value(&dom.document, node))
+                            .unwrap_or(f64::NAN),
+                    ));
+                };
+                if n.is_infinite() {
+                    return Err(Error::new(ErrorKind::Type, "Infinite input value").into());
+                }
+                if !matches!(
+                    kind,
+                    "range" | "number" | "date" | "week" | "month" | "time" | "datetime-local"
+                ) {
+                    return Err(Fault::Throw(self.dom_exception(
+                        "InvalidStateError".into(),
+                        "Input has no numeric value".into(),
+                    )?));
+                }
+                let text = if n.is_nan() {
+                    String::new()
+                } else if matches!(kind, "range" | "number") {
+                    super::number_text(n)
+                } else {
+                    forms::temporal_string(kind, n).unwrap_or_default()
+                };
+                dom.forms.set_value(&dom.document, node, text);
+                return Ok(Value::Undefined);
+            }
             InputField::Type => "type",
             InputField::Name => "name",
         };
@@ -4476,6 +4815,7 @@ impl Realm {
             .attribute_ns(None, attribute);
         Ok(Value::String(
             match field {
+                InputField::ValueAsNumber | InputField::ValueAsDate => unreachable!(),
                 InputField::Type => forms::input_type(raw),
                 InputField::Name => raw.unwrap_or(""),
             }
@@ -4694,6 +5034,7 @@ impl Realm {
             "className" | "shadowRoot" | "nextElementSibling" | "previousElementSibling"
         ) && entry.name().is_none()
             || matches!(name, "innerText" | "lang") && entry.namespace() != Some(Namespace::Html)
+            || name == "designMode" && !matches!(entry.kind, NodeKind::Document)
             || name == "defaultValue" && !forms::is_html(entry, "textarea")
             || name == "innerHTML"
                 && entry.name().is_none()
@@ -4720,6 +5061,9 @@ impl Realm {
         let name = property.to_string_lossy();
         let dom = self.dom.as_ref().unwrap();
         let entry = dom.document.node(node);
+        if let Some(attr) = super::tokens::reflected(entry, &name) {
+            return self.token_list((node, attr));
+        }
         let element = entry.name().is_some();
         let is_document = matches!(entry.kind, NodeKind::Document);
         if let Some(&(method, native)) = dom.methods.get(name.as_str())
@@ -5088,7 +5432,7 @@ impl Realm {
             }
             "className" if element => Value::String(entry.attribute("class").unwrap_or("").into()),
             "required" | "multiple" | "disabled" | "readOnly" | "noValidate" | "formNoValidate"
-                if reflects_form_boolean(entry, &name) =>
+                if reflects_boolean_attribute(entry, &name) =>
             {
                 Value::Boolean(entry.attribute(&name.to_ascii_lowercase()).is_some())
             }
@@ -5126,11 +5470,8 @@ impl Realm {
             "acceptCharset" if forms::is_html(entry, "form") => {
                 Value::String(entry.attribute("accept-charset").unwrap_or("").into())
             }
-            "action" | "method" | "enctype" | "target" if forms::is_html(entry, "form") => {
-                Value::String(entry.attribute(&name).unwrap_or("").into())
-            }
             "target"
-                if ["a", "area", "base"]
+                if ["a", "area", "base", "form"]
                     .iter()
                     .any(|tag| forms::is_html(entry, tag)) =>
             {
@@ -5143,19 +5484,6 @@ impl Realm {
             {
                 Value::String(entry.attribute("for").unwrap_or("").into())
             }
-            "autofocus"
-                if ["input", "select", "textarea", "button", "form", "output"]
-                    .iter()
-                    .any(|tag| forms::is_html(entry, tag)) =>
-            {
-                Value::Boolean(entry.attribute("autofocus").is_some())
-            }
-            "tabIndex" if element => Value::Number(
-                entry
-                    .attribute("tabindex")
-                    .and_then(|value| value.trim().parse::<f64>().ok())
-                    .unwrap_or(-1.0),
-            ),
             "minLength" | "maxLength"
                 if forms::is_html(entry, "input") || forms::is_html(entry, "textarea") =>
             {
@@ -5529,6 +5857,14 @@ impl Realm {
                     Value::String("about:blank".into())
                 }
             }
+            "designMode" if is_document => Value::String(
+                if dom.document.design_mode.contains(&node) {
+                    "on"
+                } else {
+                    "off"
+                }
+                .into(),
+            ),
             "contentType" if is_document => {
                 let value = if let Some(mime) = dom.document_mimes.get(&node) {
                     mime.as_str()
@@ -5650,6 +5986,65 @@ impl Realm {
             .get(index.unwrap() as usize)
             .map(|&option| self.dom_value(Some(option)))
             .transpose()
+    }
+
+    // These keys follow attribute order and are recomputed after each DOM mutation.
+    pub(super) fn attribute_keys(
+        &self,
+        id: ObjectId,
+        enumerable_only: bool,
+    ) -> Vec<super::PropertyKey> {
+        let (node, dataset) = match self.objects[id.0].kind {
+            ObjectKind::Dataset(node) => (node, true),
+            ObjectKind::DomAttributes(node) => (node, false),
+            _ => return Vec::new(),
+        };
+        let entry = self.dom.as_ref().unwrap().document.node(node);
+        let NodeKind::Element { attributes, .. } = &entry.kind else {
+            return Vec::new();
+        };
+        let mut keys = Vec::new();
+        if !dataset {
+            keys.extend(
+                (0..attributes.len()).map(|i| super::PropertyKey::from(i.to_string().as_str())),
+            );
+            if enumerable_only {
+                return keys;
+            }
+        }
+        for attr in attributes {
+            if dataset {
+                let Some(suffix) = attr.name.strip_prefix("data-") else {
+                    continue;
+                };
+                if suffix.bytes().any(|b| b.is_ascii_uppercase()) {
+                    continue;
+                }
+                let mut name = String::new();
+                let mut chars = suffix.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c == '-'
+                        && let Some(next) = chars.next_if(|c| c.is_ascii_lowercase())
+                    {
+                        name.push(next.to_ascii_uppercase());
+                    } else {
+                        name.push(c);
+                    }
+                }
+                keys.push(super::PropertyKey::from(name.as_str()));
+            } else {
+                let key = super::PropertyKey::from(attr.name.as_str());
+                if attr.name != "length"
+                    && super::array_index(key.units()).is_none()
+                    && self.objects[id.0]
+                        .prototype
+                        .is_none_or(|p| self.object_property(p, &key).is_none())
+                {
+                    keys.push(key);
+                }
+            }
+        }
+        keys
     }
 
     pub(super) fn dom_attributes_property(
@@ -5779,6 +6174,72 @@ impl Realm {
         Ok(())
     }
 
+    fn html_collection(&self, id: ObjectId) -> bool {
+        matches!(&self.objects[id.0].kind,ObjectKind::DomCollection(c) if !matches!(c,Collection::Static(_)|Collection::Children(_,false)|Collection::Name(..)|Collection::All(_)))
+    }
+
+    fn collection_names(
+        &mut self,
+        id: ObjectId,
+    ) -> RuntimeResult<indexmap::IndexMap<String, NodeId>> {
+        let mut names = indexmap::IndexMap::new();
+        if !self.html_collection(id) {
+            return Ok(names);
+        }
+        let mut nodes = Vec::new();
+        self.query_collection(id, None, Some(&mut nodes))?;
+        self.charge(nodes.len())?;
+        let doc = &self.dom.as_ref().unwrap().document;
+        for node in nodes {
+            let el = doc.node(node);
+            for attr in ["id", "name"] {
+                if attr == "name" && el.namespace() != Some(Namespace::Html) {
+                    continue;
+                }
+                if let Some(name) = el.attribute(attr).filter(|n| !n.is_empty()) {
+                    names.entry(name.to_owned()).or_insert(node);
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    fn visible_collection_name(&self, id: ObjectId, key: &super::PropertyKey) -> bool {
+        key.as_string().is_some_and(|s| !s.units().is_empty())
+            && super::array_index(key.units()).is_none()
+            && !["length", "item", "namedItem"]
+                .iter()
+                .any(|n| super::is_ascii(key.units(), n))
+            && self.own_property(id, key).is_none()
+            && self.objects[id.0]
+                .prototype
+                .is_none_or(|p| self.object_property(p, key).is_none())
+    }
+
+    pub(super) fn collection_named_keys(
+        &mut self,
+        id: ObjectId,
+    ) -> RuntimeResult<Vec<super::PropertyKey>> {
+        Ok(self
+            .collection_names(id)?
+            .into_keys()
+            .map(|s| super::PropertyKey::from(s.as_str()))
+            .filter(|key| self.visible_collection_name(id, key))
+            .collect())
+    }
+
+    pub(super) fn collection_named_node(
+        &mut self,
+        id: ObjectId,
+        key: &super::PropertyKey,
+    ) -> RuntimeResult<Option<NodeId>> {
+        if !self.html_collection(id) || !self.visible_collection_name(id, key) {
+            return Ok(None);
+        }
+        let name = key.as_string().unwrap().to_string_lossy();
+        Ok(self.collection_names(id)?.get(&name).copied())
+    }
+
     pub(super) fn dom_collection_property(
         &mut self,
         id: ObjectId,
@@ -5789,7 +6250,9 @@ impl Realm {
                 self.dom.as_ref().unwrap().methods["item"].1,
             )));
         }
-        if super::is_ascii(key.units(), "namedItem") {
+        if super::is_ascii(key.units(), "namedItem")
+            && (id.is_html_dda() || self.html_collection(id))
+        {
             return Ok(Some(Value::Object(
                 self.dom.as_ref().unwrap().methods["namedItem"].1,
             )));
@@ -5811,6 +6274,9 @@ impl Realm {
         {
             let value = self.all_named(id, &name.to_string_lossy())?;
             return Ok((value != Value::Null).then_some(value));
+        }
+        if let Some(node) = self.collection_named_node(id, key)? {
+            return self.dom_value(Some(node)).map(Some);
         }
         Ok(None)
     }
@@ -5971,7 +6437,7 @@ impl Realm {
         if id.is_html_dda() {
             return Ok(self.dom_collection_property(id, key)?.is_some());
         }
-        Ok(false)
+        Ok(self.collection_named_node(id, key)?.is_some())
     }
 
     pub(super) fn dom_collection_length(&mut self, id: ObjectId) -> RuntimeResult<usize> {
@@ -5983,6 +6449,17 @@ impl Realm {
         &mut self,
         id: ObjectId,
         index: Option<usize>,
+    ) -> RuntimeResult<(Option<NodeId>, usize)> {
+        self.query_collection(id, index, None)
+    }
+
+    // Use the same traversal for indexed reads and named properties. Repeated
+    // item(i) calls would walk the entire subtree once per element.
+    fn query_collection(
+        &mut self,
+        id: ObjectId,
+        index: Option<usize>,
+        mut snapshot: Option<&mut Vec<NodeId>>,
     ) -> RuntimeResult<(Option<NodeId>, usize)> {
         if matches!(
             self.objects[id.0].kind,
@@ -5996,6 +6473,9 @@ impl Realm {
             else {
                 unreachable!();
             };
+            if let Some(out) = snapshot {
+                out.extend_from_slice(nodes);
+            }
             return Ok((
                 index.and_then(|index| nodes.get(index)).copied(),
                 nodes.len(),
@@ -6005,7 +6485,14 @@ impl Realm {
             return Err(Error::new(ErrorKind::Type, "DOM collection receiver required").into());
         };
         if matches!(collection, Collection::Table(..)) {
-            return self.table_collection_item(id, index);
+            let result = self.table_collection_item(id, index)?;
+            if let Some(out) = snapshot
+                && let ObjectKind::DomCollection(Collection::Table(_, _, Some((_, items)))) =
+                    &self.objects[id.0].kind
+            {
+                out.extend_from_slice(items);
+            }
+            return Ok(result);
         }
         if let Collection::Options(select, selected) = collection {
             let dom = self.dom.as_ref().unwrap();
@@ -6015,12 +6502,18 @@ impl Realm {
             } else {
                 options
             };
+            if let Some(out) = snapshot {
+                out.extend_from_slice(&options);
+            }
             return Ok((
                 index.and_then(|index| options.get(index).copied()),
                 options.len(),
             ));
         }
         if let Collection::Static(nodes) | Collection::Named(nodes) = collection {
+            if let Some(out) = snapshot {
+                out.extend_from_slice(nodes);
+            }
             return Ok((
                 index.and_then(|index| nodes.get(index)).copied(),
                 nodes.len(),
@@ -6064,7 +6557,10 @@ impl Realm {
                     .iter()
                     .copied()
                     .filter(|&id| doc.node(id).name().is_some());
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6083,7 +6579,10 @@ impl Realm {
                             })
                     .then_some(id)
                 });
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6091,7 +6590,10 @@ impl Realm {
             }
             Collection::FormControls(form) => {
                 let mut nodes = forms::listed_controls(doc, *form);
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6107,7 +6609,10 @@ impl Realm {
                     }
                     Some(id)
                 });
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6118,7 +6623,10 @@ impl Realm {
                     .walk(*root)
                     .skip(1)
                     .filter_map(|(id, node)| forms::is_html(node, "img").then_some(id));
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6130,7 +6638,10 @@ impl Realm {
                         && node.attribute("name") == Some(name.as_str()))
                     .then_some(id)
                 });
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6156,7 +6667,10 @@ impl Realm {
                     };
                     (namespace_matches && (local == "*" || tag == local)).then_some(id)
                 });
-                if let Some(i) = index {
+                if let Some(out) = snapshot.take() {
+                    out.extend(nodes);
+                    (None, out.len())
+                } else if let Some(i) = index {
                     (nodes.nth(i), 0)
                 } else {
                     (None, nodes.count())
@@ -6280,6 +6794,17 @@ impl Realm {
         value: Value,
     ) -> RuntimeResult<()> {
         let name = key.to_string_lossy();
+        if let Some(attr) =
+            super::tokens::reflected(self.dom.as_ref().unwrap().document.node(node), &name)
+        {
+            let text = self.as_string(value)?.to_string_lossy();
+            self.dom
+                .as_mut()
+                .unwrap()
+                .document
+                .set_attribute(node, attr.into(), Some(text));
+            return Ok(());
+        }
         let element = self
             .dom
             .as_ref()
@@ -6366,6 +6891,25 @@ impl Realm {
             {
                 return self.set_video_stream(node, value);
             }
+            "designMode"
+                if matches!(
+                    self.dom.as_ref().unwrap().document.node(node).kind,
+                    NodeKind::Document
+                ) =>
+            {
+                let value = self.as_string(value)?.to_string_lossy();
+                let doc = &mut self.dom.as_mut().unwrap().document;
+                let changed = if value.eq_ignore_ascii_case("on") {
+                    doc.design_mode.insert(node)
+                } else if value.eq_ignore_ascii_case("off") {
+                    doc.design_mode.remove(&node)
+                } else {
+                    false
+                };
+                if changed {
+                    doc.revision += 1;
+                }
+            }
             "title"
                 if matches!(
                     self.dom.as_ref().unwrap().document.node(node).kind,
@@ -6441,7 +6985,10 @@ impl Realm {
                 }
             }
             "required" | "multiple" | "disabled" | "readOnly" | "noValidate" | "formNoValidate"
-                if reflects_form_boolean(self.dom.as_ref().unwrap().document.node(node), &name) =>
+                if reflects_boolean_attribute(
+                    self.dom.as_ref().unwrap().document.node(node),
+                    &name,
+                ) =>
             {
                 self.set_dom_attribute(
                     node,
@@ -6461,7 +7008,7 @@ impl Realm {
                 let text = self.as_string(value)?.to_string_lossy();
                 self.set_dom_attribute(node, name, Some(text));
             }
-            "placeholder" | "alt" | "action" | "method" | "enctype" | "target" | "htmlFor"
+            "placeholder" | "alt" | "target" | "htmlFor"
                 if {
                     let entry = self.dom.as_ref().unwrap().document.node(node);
                     let tags: &[&str] = match name.as_str() {
@@ -6481,43 +7028,6 @@ impl Realm {
                     name
                 };
                 self.set_dom_attribute(node, attribute, Some(text));
-            }
-            "autofocus"
-                if self
-                    .dom
-                    .as_ref()
-                    .unwrap()
-                    .document
-                    .node(node)
-                    .name()
-                    .is_some() =>
-            {
-                self.set_dom_attribute(
-                    node,
-                    "autofocus".to_owned(),
-                    value.truthy().then(String::new),
-                );
-            }
-            "tabIndex"
-                if self
-                    .dom
-                    .as_ref()
-                    .unwrap()
-                    .document
-                    .node(node)
-                    .name()
-                    .is_some() =>
-            {
-                let number = self.as_number(value)?;
-                if number.is_nan() {
-                    self.set_dom_attribute(node, "tabindex".to_owned(), None);
-                } else {
-                    self.set_dom_attribute(
-                        node,
-                        "tabindex".to_owned(),
-                        Some(format!("{}", number as i64)),
-                    );
-                }
             }
             "minLength" | "maxLength"
                 if ["input", "textarea"].iter().any(|tag| {
@@ -6625,7 +7135,12 @@ impl Realm {
                 if matches!(
                     forms::input(dom.document.node(node)),
                     Some(Input::Text | Input::Password | Input::Textarea)
-                ) {
+                ) || forms::is_html(dom.document.node(node), "input")
+                    && matches!(
+                        forms::input_type(dom.document.node(node).attribute("type")),
+                        "range" | "color"
+                    )
+                {
                     let text = normalize_newlines(&text);
                     if dom.forms.value(&dom.document, node) != text {
                         dom.forms.text_ranges.remove(&node);
@@ -6935,18 +7450,11 @@ impl Realm {
                 return self.dom_value(node);
             }
             let name = self.as_string(arg(0))?.to_string_lossy();
-            let (_, length) = self.dom_collection_lookup(id, None)?;
-            for index in 0..length.min(65536) {
-                let (node, _) = self.dom_collection_lookup(id, Some(index))?;
-                let Some(node) = node else { break };
-                let entry = self.dom.as_ref().unwrap().document.node(node);
-                if entry.attribute("id") == Some(name.as_str())
-                    || entry.attribute("name") == Some(name.as_str())
-                {
-                    return self.dom_value(Some(node));
-                }
+            if name.is_empty() {
+                return Ok(Value::Null);
             }
-            return Ok(Value::Null);
+            let node = self.collection_names(id)?.get(&name).copied();
+            return self.dom_value(node);
         }
         let node = self.node_id(&receiver)?;
         if !method.applies_to(self.dom.as_ref().unwrap().document.node(node)) {
@@ -8052,6 +8560,46 @@ impl Realm {
                 dom.forms.revision += 1;
                 Ok(Value::Undefined)
             }
+            DomMethod::StepUp | DomMethod::StepDown => {
+                let count = if arg(0) == Value::Undefined {
+                    1
+                } else {
+                    super::to_u32(self.as_number(arg(0))?) as i32
+                };
+                let delta = if matches!(method, DomMethod::StepDown) {
+                    -f64::from(count)
+                } else {
+                    f64::from(count)
+                };
+                let dom = self.dom.as_mut().unwrap();
+                let entry = dom.document.node(node);
+                let current = dom.forms.value(&dom.document, node);
+                match forms::stepped_value(entry, &current, delta) {
+                    Err(()) => {
+                        return Err(Fault::Throw(self.dom_exception(
+                            "InvalidStateError".into(),
+                            "Input cannot step".into(),
+                        )?));
+                    }
+                    Ok(None) => {}
+                    Ok(Some(next)) => {
+                        let kind = forms::input_type(entry.attribute("type"));
+                        let text = if matches!(kind, "number" | "range") {
+                            Some(super::number_text(next))
+                        } else {
+                            forms::temporal_string(kind, next)
+                        };
+                        if let Some(text) = text {
+                            dom.forms.set_value(&dom.document, node, text);
+                        }
+                    }
+                }
+                Ok(Value::Undefined)
+            }
+            DomMethod::ResetForm => {
+                self.reset_form(node)?;
+                Ok(Value::Undefined)
+            }
             DomMethod::Submit | DomMethod::RequestSubmit => {
                 let doc = &self.dom.as_ref().unwrap().document;
                 if !forms::is_html(doc.node(node), "form") {
@@ -8108,6 +8656,7 @@ impl Realm {
                 let dom = self.dom.as_mut().unwrap();
                 if forms::supports_selection(dom.document.node(node)) {
                     dom.set_text_range(node, 0, usize::MAX, "none");
+                    self.focus_control(node)?;
                 }
                 Ok(Value::Undefined)
             }
@@ -8387,6 +8936,42 @@ impl Realm {
                 dom.pending_form_submission = Some(submission);
             }
             None => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn activate_image_button(
+        &mut self,
+        node: NodeId,
+        point: Option<[f64; 2]>,
+    ) -> RuntimeResult<()> {
+        let doc = &self.dom.as_ref().unwrap().document;
+        if !forms::is_image_submitter(doc.node(node)) || forms::disabled(doc, node) {
+            return Ok(());
+        }
+        let Some(form) = forms::owner(doc, node) else {
+            return Ok(());
+        };
+        let offset = if let Some([x, y]) = point {
+            let rect = self.client_rect(node)?;
+            let [left, top] = self.cached_node_geometry(node).client_origin;
+            [
+                (x - rect.x - left).round() as u32,
+                (y - rect.y - top).round() as u32,
+            ]
+        } else {
+            [0, 0]
+        };
+        self.dom
+            .as_mut()
+            .unwrap()
+            .forms
+            .image_clicks
+            .insert(node, offset);
+        if self.request_form_submission(form, Some(node))?
+            && forms::dialog_submission(&self.dom.as_ref().unwrap().document, form, Some(node))
+        {
+            self.finish_dialog_submission(form, Some(node))?;
         }
         Ok(())
     }
@@ -9386,6 +9971,123 @@ pub(super) fn dataset_attribute(name: &str) -> String {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn label_activates_a_non_rendered_checkbox_without_focusing_it() {
+        let mut page = ScriptPage::parse(
+            "<label for=c id=l>Menu</label><div style='display:none'><input type=checkbox id=c></div>",
+            Limits::default(),
+        );
+        let label = page.document().element_by_id("l").unwrap();
+        assert!(page.click(label).unwrap());
+        assert_eq!(
+            page.evaluate(
+                "const c = document.querySelector('#c'); c.checked && document.activeElement !== c"
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+    }
+
+    #[test]
+    fn page_scripts_can_switch_stylesheets_and_select_a_search_field() {
+        let mut page = ScriptPage::parse(
+            "<link rel=stylesheet id=dark href=dark.css><input type=search value=rust id=q>",
+            Limits::default(),
+        );
+        assert_eq!(
+            page.evaluate(
+                r#"
+            const sheet = document.querySelector('#dark'), q = document.querySelector('#q');
+            sheet.disabled = true;
+            const disabled = sheet.hasAttribute('disabled');
+            sheet.disabled = false;
+            q.select();
+            disabled && !sheet.hasAttribute('disabled') && document.activeElement === q &&
+                q.selectionStart === 0 && q.selectionEnd === 4
+        "#
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+    }
+
+    #[test]
+    fn pointer_click_targets_text_owner_and_forwards_only_click_from_label() {
+        let mut page = ScriptPage::parse(
+            "<label for=c><span id=s>Menu</span></label><input type=checkbox id=c>",
+            Limits::default(),
+        );
+        page.evaluate(r#"
+            const log = [];
+            const box = document.querySelector('#c');
+            for (const type of ['pointerdown','mousedown','pointerup','mouseup','click','input','change']) {
+                document.addEventListener(type, e => {
+                    log.push(e.target.id + ':' + type + (type === 'input' || type === 'change' ?
+                        '' : ':' + e.buttons));
+                    if (type === 'click' && (!(e instanceof PointerEvent) ||
+                        e.clientX !== 42 || e.clientY !== 17 || !e.isTrusted ||
+                        (e.target === box && !box.checked))) log.push('bad click');
+                });
+            }
+        "#).unwrap();
+        let span = page.document().element_by_id("s").unwrap();
+        let text = page.document().walk(span).last().unwrap().0;
+        assert_ne!(text, span);
+        assert!(
+            page.pointer_click(
+                text,
+                PointerClick {
+                    viewport_point: Some([42., 17.]),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(page.evaluate("log.join(',')").unwrap(), Value::String(
+            "s:pointerdown:1,s:mousedown:1,s:pointerup:0,s:mouseup:0,s:click:0,c:click:0,c:input,c:change".into()));
+        assert_eq!(
+            page.evaluate("document.activeElement === box && box.checked")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        assert!(page.errors().is_empty(), "{:?}", page.errors());
+    }
+
+    #[test]
+    fn cancelled_mouse_down_keeps_focus_and_cancelled_click_restores_radio_group() {
+        let mut page = ScriptPage::parse(
+            "<input id=a type=radio name=g checked><input id=b type=radio name=g>",
+            Limits::default(),
+        );
+        page.evaluate(r#"
+            const a = document.querySelector('#a'), b = document.querySelector('#b');
+            a.focus();
+            let seen = false, changes = 0;
+            b.addEventListener('mousedown', e => e.preventDefault());
+            b.addEventListener('click', e => { seen = b.checked && !a.checked; e.preventDefault() });
+            b.addEventListener('change', () => changes++);
+        "#).unwrap();
+        let b = page.document().element_by_id("b").unwrap();
+        assert!(
+            !page
+                .pointer_click(
+                    b,
+                    PointerClick {
+                        viewport_point: Some([12., 10.]),
+                        ..Default::default()
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            page.evaluate(
+                "seen && a.checked && !b.checked && !changes && document.activeElement === a"
+            )
+            .unwrap(),
+            Value::Boolean(true)
+        );
+    }
 
     #[test]
     fn large_deferred_scripts_keep_execution_order_and_report_the_right_source() {

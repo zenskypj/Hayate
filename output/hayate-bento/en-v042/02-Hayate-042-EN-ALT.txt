@@ -1,0 +1,1 @@
+Hayate Browser 0.4.2 Alpha for Windows and Linux. “Tab bar? Optional.” A yellow arrow points to the tab bar. The panels show Workspaces, Split View and the English Module Store. The QR code opens the Hayate website in English.

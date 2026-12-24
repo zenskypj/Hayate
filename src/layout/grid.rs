@@ -29,6 +29,7 @@ struct Item {
 
 #[derive(Clone, Copy)]
 struct Span {
+    leading: usize,
     start: Option<usize>,
     count: usize,
 }
@@ -65,8 +66,17 @@ pub(super) struct InheritedGrid {
     rows: Option<(Vec<Track>, f64)>,
 }
 
+/// Resolved track list, including implicit tracks and expanded repeat line names.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UsedGridAxis {
+    pub leading: usize,
+    pub sizes: Vec<f64>,
+    pub names: Vec<Vec<String>>,
+}
+
 #[derive(Clone)]
 struct GridTracks {
+    leading: usize,
     sizes: Vec<TrackSize>,
     offsets: Vec<f64>,
     spacing: f64,
@@ -82,18 +92,29 @@ impl GridTracks {
         )
     }
 
-    fn new(explicit: &[Track], implicit: &[Track], count: usize, available: Option<f64>) -> Self {
+    fn new(
+        explicit: &[Track],
+        implicit: &[Track],
+        range: TrackRange,
+        available: Option<f64>,
+    ) -> Self {
         let default = Track::default();
-        let sizes = (0..count)
+        let sizes = (0..range.count)
             .map(|index| {
+                let offset = index as isize - range.leading as isize;
                 let track = explicit
-                    .get(index)
+                    .get(offset as usize)
                     .or_else(|| {
                         if implicit.is_empty() {
-                            None
-                        } else {
-                            implicit.get((index - explicit.len()) % implicit.len())
+                            return None;
                         }
+                        // Before line 1 the implicit pattern runs backwards from its last size.
+                        let implicit_offset = if offset < 0 {
+                            offset
+                        } else {
+                            offset - explicit.len() as isize
+                        };
+                        implicit.get(implicit_offset.rem_euclid(implicit.len() as isize) as usize)
                     })
                     .unwrap_or(&default);
                 let fixed_min = definite(track.min, available);
@@ -132,6 +153,7 @@ impl GridTracks {
             })
             .collect();
         Self {
+            leading: range.leading,
             sizes,
             offsets: Vec::new(),
             spacing: 0.0,
@@ -453,6 +475,13 @@ fn expand_repeat(
 ) {
     let Some(available) = available else { return };
     let gap = gap.resolve(available).max(0.0);
+    // Retain the initial repetition if its size needs an intrinsic measurement.
+    if repeat.tracks.iter().any(|track| {
+        definite(track.min, Some(available)).is_none()
+            && definite(track.max, Some(available)).is_none()
+    }) {
+        return;
+    }
     let breadth = |track: &Track| {
         let min = definite(track.min, Some(available));
         let max = definite(track.max, Some(available));
@@ -490,7 +519,8 @@ fn collapse_empty_tracks(
     let Some(repeat) = repeat.filter(|repeat| repeat.collapse_empty) else {
         return;
     };
-    for index in repeat.start..repeat.start + repeat.tracks.len() {
+    let start = repeat.start + tracks.leading;
+    for index in start..start + repeat.tracks.len() {
         let occupied = items.iter().any(|item| {
             item.position.is_some_and(|(column, line)| {
                 let (start, count) = if row {
@@ -567,10 +597,12 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     subject: Subject::Text(id, text),
                     style: Rc::new(ComputedStyle::anonymous(parent)),
                     column: Span {
+                        leading: 0,
                         start: None,
                         count: 1,
                     },
                     row: Span {
+                        leading: 0,
                         start: None,
                         count: 1,
                     },
@@ -637,7 +669,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
         &mut self,
         items: &[Item],
         parent: &ComputedStyle,
-        count: usize,
+        count: TrackRange,
         available: Option<f64>,
         preferred: bool,
         depth: usize,
@@ -884,9 +916,27 @@ impl<M: TextMeasurer> Engine<'_, M> {
             rows.spacing = actual_gap;
         }
         let height = space.height.unwrap_or(rows.content).max(0.0);
+        let used_axis = |tracks: &GridTracks, names: &[Vec<String>], explicit: usize| {
+            if items.is_empty() && explicit == 0 {
+                return UsedGridAxis::default();
+            }
+            UsedGridAxis {
+                leading: tracks.leading,
+                sizes: tracks.sizes.iter().map(|track| track.size).collect(),
+                names: names.to_vec(),
+            }
+        };
         let mut used_tracks = [
-            columns.sizes.iter().map(|track| track.size).collect(),
-            rows.sizes.iter().map(|track| track.size).collect(),
+            used_axis(
+                &columns,
+                &parent.grid_column_lines,
+                parent.grid_columns.len().max(parent.grid_areas.columns),
+            ),
+            used_axis(
+                &rows,
+                &parent.grid_row_lines,
+                parent.grid_rows.len().max(parent.grid_areas.rows),
+            ),
         ];
         if vertical {
             used_tracks.swap(0, 1);
@@ -1025,11 +1075,16 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 let count = tracks.sizes.len();
                 let coordinate = |line: &GridLine, end: bool| {
                     let line = match line {
-                        GridLine::Index(line) if *line > 0 => *line as usize - 1,
+                        GridLine::Index(line) if *line > 0 => tracks.leading + *line as usize - 1,
                         GridLine::Index(line) => (count as i32 + 1 + line).try_into().ok()?,
-                        GridLine::Named(name) => areas(name)
-                            .map(|(start, finish)| if end { finish } else { start })
-                            .or_else(|| names.iter().position(|words| words.contains(name)))?,
+                        GridLine::Named(name) => {
+                            tracks.leading
+                                + areas(name)
+                                    .map(|(start, finish)| if end { finish } else { start })
+                                    .or_else(|| {
+                                        names.iter().position(|words| words.contains(name))
+                                    })?
+                        }
                         _ => return None,
                     };
                     if end && line != 0 {
@@ -1304,6 +1359,7 @@ fn span(
                 .max(1)
         }
     };
+    let mut leading = 0;
     let (start, count) = match (absolute(&value.start, false), absolute(&value.end, true)) {
         (Some(a), Some(b)) => (Some(a.min(b)), a.abs_diff(b).max(1)),
         (Some(start), None) => {
@@ -1320,16 +1376,27 @@ fn span(
             } else {
                 span_start
             };
-            (Some(end.saturating_sub(count)), end.min(count).max(1))
+            leading = count.saturating_sub(end);
+            (Some(end.saturating_sub(count)), count)
         }
         (None, None) => (None, span_start.max(span_end)),
     };
     let start = start.map(|start| start.min(MAX_TRACKS - 1));
     let count = count.min(MAX_TRACKS - start.unwrap_or(0));
-    Span { start, count }
+    Span {
+        start,
+        count,
+        leading,
+    }
 }
 
-fn position(items: &mut [Item], style: &ComputedStyle) -> (usize, usize) {
+#[derive(Clone, Copy)]
+struct TrackRange {
+    leading: usize,
+    count: usize,
+}
+
+fn position(items: &mut [Item], style: &ComputedStyle) -> (TrackRange, TrackRange) {
     let column_flow = style.grid_auto_flow.column;
     let axes = |item: &Item| {
         if column_flow {
@@ -1340,6 +1407,31 @@ fn position(items: &mut [Item], style: &ComputedStyle) -> (usize, usize) {
     };
     let rows = style.grid_rows.len().max(style.grid_areas.rows);
     let columns = style.grid_columns.len().max(style.grid_areas.columns);
+    // Resolve all items against the same explicit origin before auto-placement.
+    let left = items
+        .iter()
+        .map(|item| item.column.leading)
+        .max()
+        .unwrap_or(0)
+        .min(MAX_TRACKS.saturating_sub(columns));
+    let top = items
+        .iter()
+        .map(|item| item.row.leading)
+        .max()
+        .unwrap_or(0)
+        .min(MAX_TRACKS.saturating_sub(rows));
+    for item in items.iter_mut() {
+        for (span, origin) in [(&mut item.column, left), (&mut item.row, top)] {
+            if let Some(start) = &mut span.start {
+                *start = (*start + origin)
+                    .saturating_sub(span.leading)
+                    .min(MAX_TRACKS - 1);
+                span.count = span.count.min(MAX_TRACKS - *start);
+            }
+        }
+    }
+    let columns = columns + left;
+    let rows = rows + top;
     let mut minor_count = if column_flow { rows } else { columns }.max(1);
     let mut major_count = if column_flow { columns } else { rows }.max(1);
     let mut occupied = vec![false; MAX_TRACKS * MAX_TRACKS];
@@ -1407,9 +1499,19 @@ fn position(items: &mut [Item], style: &ComputedStyle) -> (usize, usize) {
             reserve(item, target, &mut occupied);
         }
     }
-    if column_flow {
+    let (columns, rows) = if column_flow {
         (major_count, minor_count)
     } else {
         (minor_count, major_count)
-    }
+    };
+    (
+        TrackRange {
+            leading: left,
+            count: columns,
+        },
+        TrackRange {
+            leading: top,
+            count: rows,
+        },
+    )
 }

@@ -134,7 +134,7 @@ fn independent_engine_owns_navigation_and_rasterization() {
 #[cfg(not(windows))]
 #[test]
 fn rejects_truncated_or_oversized_engine_packets() {
-    for header in [0u32, 24 * 1024 * 1024 + 1, 25] {
+    for header in [0u32, 44 * 1024 * 1024 + 1, 25] {
         let mut child = Worker(
             Command::new(env!("CARGO_BIN_EXE_hayate"))
                 .arg("--engine-worker")
@@ -167,4 +167,51 @@ fn direct_engine_start_is_refused_before_the_protocol_opens() {
         .unwrap();
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
+}
+
+#[cfg(not(windows))]
+#[path = "fixtures/pdf.rs"]
+mod pdf;
+
+#[cfg(not(windows))]
+#[test]
+fn local_file_pdf_is_rendered_in_the_worker_and_survives_history_navigation() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut child = Worker(
+        Command::new(env!("CARGO_BIN_EXE_hayate"))
+            .arg("--engine-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let replies = messages(&mut child);
+    observe(&replies, |message| message.get("Ready").is_some());
+    child.send(json!({"Open": {"tab": 1, "zoom": 100}}));
+    let url = "file:///local%20document.PDF";
+    let data = STANDARD.encode(pdf::fixture());
+    let actions = [
+        json!({"Local": [{"Ok": [url, data]}, false]}),
+        json!({"Address": ["hayate:home", null]}),
+        json!("Back"),
+    ];
+    for (i, action) in actions.into_iter().enumerate() {
+        let version = i + 1;
+        child.send(json!({"Action": {"tab": 1, "command": {"Navigate": {
+            "action": action, "version": version, "scroll": 0.0
+        }}}}));
+        let reply = observe(&replies, |message| {
+            let view = &message["View"]["view"];
+            view["version"] == version && view["done"] == true
+        });
+        let view = &reply["View"]["view"];
+        if i == 1 {
+            assert_eq!(view["home"], true);
+        } else {
+            assert_eq!(view["title"], "PDF", "{}", view["status"]);
+            assert_eq!(view["url"], url);
+            assert!(view["page_height"].as_f64().unwrap() > 0.0);
+            assert!(reply["View"]["download"].is_null());
+        }
+    }
 }

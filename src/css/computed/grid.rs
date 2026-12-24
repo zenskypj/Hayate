@@ -138,64 +138,8 @@ fn grid_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()
 }
 
-pub(super) fn template(
-    values: &[&Component],
-    units: Units,
-) -> Option<(Vec<Track>, Vec<Track>, GridAreas)> {
-    if matches!(values, [value] if ident(value).is_some_and(|name| name.eq_ignore_ascii_case("none")))
-    {
-        return Some((Vec::new(), Vec::new(), GridAreas::default()));
-    }
-    let mut parts = values.split(is_slash);
-    let row_values = parts.next()?;
-    let column_values = parts.next();
-    if parts.next().is_some() {
-        return None;
-    }
-    let is_string = |value: &&Component| matches!(value, Component::Token(Token::String(_)));
-    if !row_values.iter().any(is_string) {
-        return Some((
-            tracks(row_values, units)?,
-            tracks(column_values?, units)?,
-            GridAreas::default(),
-        ));
-    }
-    let mut rows = Vec::new();
-    let mut strings = Vec::new();
-    let mut row_values = row_values.iter().copied().peekable();
-    while let Some(value) = row_values.next() {
-        if matches!(value, Component::Block { open: '[', .. }) {
-            continue;
-        }
-        if !matches!(value, Component::Token(Token::String(_))) {
-            return None;
-        }
-        strings.push(value);
-        let row = match row_values.peek() {
-            Some(value)
-                if !is_string(value) && !matches!(value, Component::Block { open: '[', .. }) =>
-            {
-                track(row_values.next()?, units)?
-            }
-            _ => Track::default(),
-        };
-        rows.push(row);
-    }
-    let areas = areas(&strings)?;
-    let columns = match column_values {
-        Some(values) => {
-            let columns = tracks(values, units)?;
-            if columns.len() != areas.columns
-                || values.iter().any(|value| matches!(value, Component::Function { name, .. } if name.eq_ignore_ascii_case("repeat")))
-            {
-                return None;
-            }
-            columns
-        }
-        None => Vec::new(),
-    };
-    Some((rows, columns, areas))
-}
+#[path = "grid_template.rs"]
+pub(in crate::css) mod template;
 
 fn is_slash(value: &&Component) -> bool {
     matches!(value, Component::Token(Token::Delim('/')))
@@ -273,7 +217,13 @@ pub(super) fn track_list(
     let tracks = all[start..].to_vec();
     push_tracks(&values[index + 1..], units, &mut all, false)?;
     if tracks.is_empty()
-        || all.iter().any(|track| {
+        || all.iter().enumerate().any(|(index, track)| {
+            // Intrinsic sizes are allowed inside the automatic repetition only.
+            if (start..start + tracks.len()).contains(&index)
+                && !matches!(track.max, TrackBreadth::Fraction(_))
+            {
+                return false;
+            }
             !matches!(track.min, TrackBreadth::Length(_) | TrackBreadth::Math(_))
                 && !matches!(track.max, TrackBreadth::Length(_) | TrackBreadth::Math(_))
         })
@@ -297,11 +247,32 @@ fn push_tracks(
     tracks: &mut Vec<Track>,
     nested: bool,
 ) -> Option<()> {
+    let mut after_names = false;
     for value in values {
-        if matches!(value, Component::Block { open: '[', .. }) {
-            // The track list stays usable when line names are present.
+        if let Component::Block { open: '[', values } = value {
+            if after_names
+                || non_space(values).iter().any(|v| {
+                    ident(v).is_none_or(|s| {
+                        matches!(
+                            s.to_ascii_lowercase().as_str(),
+                            "auto"
+                                | "span"
+                                | "default"
+                                | "initial"
+                                | "inherit"
+                                | "unset"
+                                | "revert"
+                                | "revert-layer"
+                        )
+                    })
+                })
+            {
+                return None;
+            }
+            after_names = true;
             continue;
         }
+        after_names = false;
         if let Component::Function { name, arguments } = value
             && name.eq_ignore_ascii_case("repeat")
         {
@@ -345,7 +316,7 @@ fn track(value: &Component, units: Units) -> Option<Track> {
         let [value] = args.as_slice() else {
             return None;
         };
-        let limit = length(value, units)?;
+        let limit = super::non_negative_length(value, units)?;
         return (limit.pixels >= 0.0 && limit.percent >= 0.0).then_some(Track {
             min: TrackBreadth::Auto,
             max: TrackBreadth::FitContent(limit),
@@ -409,71 +380,189 @@ fn integer(value: &Component) -> Option<i32> {
     (value.fract() == 0.0 && value.abs() <= 1_000_000.0).then_some(value as i32)
 }
 
-pub(super) fn line(values: &[&Component]) -> Option<GridLine> {
-    match values {
-        [value] if ident(value).is_some_and(|name| name.eq_ignore_ascii_case("auto")) => {
-            Some(GridLine::Auto)
-        }
-        [value] => integer(value)
-            .filter(|count| *count != 0)
-            .map(GridLine::Index)
-            .or_else(|| {
-                ident(value)
-                    .filter(|name| {
-                        !["span", "default"]
-                            .iter()
-                            .any(|word| name.eq_ignore_ascii_case(word))
-                    })
-                    .map(|name| GridLine::Named(name.to_owned()))
-            }),
-        [word, value] => {
-            if let Some(count) = integer(value)
-                && count > 0
-                && ident(word).is_some_and(|name| name.eq_ignore_ascii_case("span"))
-            {
-                Some(GridLine::Span(count as usize))
-            } else if let Some(count) = integer(word)
-                && count > 0
-                && ident(value).is_some_and(|name| name.eq_ignore_ascii_case("span"))
-            {
-                Some(GridLine::Span(count as usize))
-            } else {
-                let (count, name) = if let Some(count) = integer(word) {
-                    (count, ident(value)?)
-                } else if let Some(count) = integer(value) {
-                    (count, ident(word)?)
-                } else if ident(word)?.eq_ignore_ascii_case("span") {
-                    return Some(GridLine::NamedSpan(1, ident(value)?.to_owned()));
-                } else {
-                    return None;
-                };
-                (count != 0 && !name.eq_ignore_ascii_case("auto"))
-                    .then(|| GridLine::NamedIndex(count, name.to_owned()))
+fn line(values: &[&Component]) -> Option<GridLine> {
+    resolve_line(values, super::validation_units())
+}
+pub(super) fn resolve_line(values: &[&Component], units: Units) -> Option<GridLine> {
+    if matches!(values, [v] if ident(v).is_some_and(|s| s.eq_ignore_ascii_case("auto"))) {
+        return Some(GridLine::Auto);
+    }
+    // span is combined with the entire integer/name pair, never inserted between them.
+    if values.len() == 3 && ident(values[1]).is_some_and(|s| s.eq_ignore_ascii_case("span")) {
+        return None;
+    }
+    let mut span = false;
+    let mut name = None;
+    let mut count = None;
+    let mut calculated = false;
+    for value in values {
+        if let Some(word) = ident(value) {
+            match word.to_ascii_lowercase().as_str() {
+                "span" if !span => span = true,
+                "auto" | "default" | "span" | "initial" | "inherit" | "unset" | "revert"
+                | "revert-layer" => return None,
+                _ if name.is_none() => name = Some(word.to_owned()),
+                _ => return None,
             }
-        }
-        [a, b, c] => {
-            let values = [*a, *b, *c];
-            let count = values
-                .iter()
-                .find_map(|value| integer(value))
-                .filter(|&count| count > 0)?;
-            let mut words = values.iter().filter_map(|value| ident(value));
-            let first = words.next()?;
-            let second = words.next()?;
-            let name = if first.eq_ignore_ascii_case("span") {
-                second
-            } else if second.eq_ignore_ascii_case("span") {
-                first
-            } else {
+        } else {
+            if count.is_some() || matches!(value, Component::Token(Token::Number(n)) if !n.integer)
+            {
+                return None;
+            }
+            calculated = matches!(value, Component::Function { .. });
+            let super::Numeric::Scalar(n) = super::numeric(value, units)? else {
                 return None;
             };
-            Some(GridLine::NamedSpan(count as usize, name.to_owned()))
+            if !n.is_finite() {
+                return None;
+            }
+            count = Some((n + 0.5).floor().clamp(-1_000_000., 1_000_000.) as i32);
+        }
+    }
+    if span && calculated {
+        count = count.map(|n| n.max(1));
+    }
+    match (span, count, name) {
+        (_, Some(0), _) => None,
+        (true, Some(n), _) if n < 0 => None,
+        (true, Some(n), None) => Some(GridLine::Span(n as usize)),
+        (true, n, Some(name)) => Some(GridLine::NamedSpan(n.unwrap_or(1) as usize, name)),
+        (false, Some(n), Some(name)) => Some(GridLine::NamedIndex(n, name)),
+        (false, None, Some(name)) => Some(GridLine::Named(name)),
+        (false, Some(n), None) => Some(GridLine::Index(n)),
+        _ => None,
+    }
+}
+
+impl GridLine {
+    pub(super) fn css(&self) -> String {
+        let escaped = |name: &str| {
+            let mut out = String::new();
+            super::serialized::identifier(name, &mut out);
+            out
+        };
+        match self {
+            Self::Auto => "auto".into(),
+            Self::Index(n) => n.to_string(),
+            Self::Span(n) => format!("span {n}"),
+            Self::Named(s) => escaped(s),
+            Self::NamedIndex(n, s) => format!("{n} {}", escaped(s)),
+            Self::NamedSpan(1, s) => format!("span {}", escaped(s)),
+            Self::NamedSpan(n, s) => format!("span {n} {}", escaped(s)),
+        }
+    }
+}
+
+impl GridAreas {
+    pub(super) fn css(&self) -> String {
+        if self.rows == 0 {
+            return "none".into();
+        }
+        let mut cells = vec![vec!["."; self.columns]; self.rows];
+        for (name, area) in &self.names {
+            for row in &mut cells[area.rows.0..area.rows.1] {
+                row[area.columns.0..area.columns.1].fill(name);
+            }
+        }
+        cells
+            .iter()
+            .map(|row| format!("\"{}\"", row.join(" ")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+pub(in crate::css) fn specified(name: &str, input: &[Component]) -> Option<String> {
+    let values = non_space(input);
+    match name {
+        "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows" => {
+            Some(tracks_css(input, None))
+        }
+        "grid-auto-flow" => Some(super::serialized::grid_auto_flow(&auto_flow(&values)?)),
+        "grid-template-areas" => Some(areas(&values)?.css()),
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
+            if let Some(f) = values
+                .iter()
+                .find(|v| matches!(v, Component::Function { .. }))
+            {
+                let span = values
+                    .iter()
+                    .any(|v| ident(v).is_some_and(|s| s.eq_ignore_ascii_case("span")));
+                let mut text = if span {
+                    String::from("span ")
+                } else {
+                    String::new()
+                };
+                text.push_str(&super::math_serialization::math(f));
+                for v in values
+                    .iter()
+                    .filter(|v| ident(v).is_some_and(|s| !s.eq_ignore_ascii_case("span")))
+                {
+                    text.push(' ');
+                    super::serialized::identifier(ident(v)?, &mut text);
+                }
+                Some(text)
+            } else {
+                Some(line(&values)?.css())
+            }
         }
         _ => None,
     }
 }
 
-pub(super) fn placement(values: &[&Component]) -> Option<GridPlacement> {
+// An omitted end line copies only a bare custom identifier. For grid-area
+// the column end defaults to the column start, not the row end.
+pub(in crate::css) fn expand(name: &str, input: &[Component]) -> Option<Vec<Vec<Component>>> {
+    let len = if name == "grid-area" { 4 } else { 2 };
+    let values = non_space(input);
+    if matches!(values.as_slice(), [v] if ident(v).is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "initial"|"inherit"|"unset"|"revert"|"revert-layer")))
+    {
+        return Some(vec![input.to_vec(); len]);
+    }
+    let mut parts: Vec<_> = input
+        .split(|c| matches!(c, Component::Token(Token::Delim('/'))))
+        .map(|part| part.to_vec())
+        .collect();
+    while parts.len() < len {
+        let source = &parts[usize::from(parts.len() == 3)];
+        parts.push(
+            if matches!(line(&non_space(source)), Some(GridLine::Named(_))) {
+                source.clone()
+            } else {
+                vec![Component::Token(Token::Ident("auto".into()))]
+            },
+        );
+    }
+    Some(parts)
+}
+
+pub(in crate::css) fn compose(values: &[String]) -> String {
+    let mut len = values.len();
+    while len > 1 {
+        let source = &values[usize::from(len == 4)];
+        let tokens = crate::css::syntax::group(source);
+        let default = if matches!(line(&non_space(&tokens)), Some(GridLine::Named(_))) {
+            source.as_str()
+        } else {
+            "auto"
+        };
+        if values[len - 1] != default {
+            break;
+        }
+        len -= 1;
+    }
+    values[..len].join(" / ")
+}
+
+pub(super) fn auto_tracks(values: &[&Component], units: Units) -> Option<Vec<Track>> {
+    if values.is_empty() || values.len() > MAX_TRACKS {
+        return None;
+    }
+    values.iter().map(|v| track(v, units)).collect()
+}
+
+pub(super) fn placement(values: &[&Component], units: Units) -> Option<GridPlacement> {
+    let line = |v: &[&Component]| resolve_line(v, units);
     let mut parts = values.split(is_slash);
     let start = line(parts.next()?)?;
     let end = parts
@@ -492,7 +581,8 @@ fn default_end(start: &GridLine) -> GridLine {
     }
 }
 
-pub(super) fn area(values: &[&Component]) -> Option<(GridPlacement, GridPlacement)> {
+pub(super) fn area(values: &[&Component], units: Units) -> Option<(GridPlacement, GridPlacement)> {
+    let line = |v: &[&Component]| resolve_line(v, units);
     let mut parts = values.split(is_slash);
     let row_start = line(parts.next()?)?;
     let column_start = parts
@@ -529,4 +619,45 @@ pub(super) fn auto_flow(values: &[&Component]) -> Option<GridAutoFlow> {
     }
     result.column = axis.unwrap_or(false);
     (!values.is_empty()).then_some(result)
+}
+
+// Preserve percentage zeroes and explicit minmax() pairs. Layout tracks alone
+// cannot distinguish these from zero pixels or an equivalent single breadth.
+pub(super) fn tracks_css(input: &[Component], units: Option<Units>) -> String {
+    use super::math_serialization::{number, raw};
+    let mut parts = Vec::new();
+    for v in non_space(input) {
+        let value = match v {
+            Component::Block { open: '[', values } if non_space(values).is_empty() => continue,
+            Component::Function { name, arguments }
+                if name.eq_ignore_ascii_case("repeat")
+                    || name.eq_ignore_ascii_case("minmax")
+                    || name.eq_ignore_ascii_case("fit-content") =>
+            {
+                let args = arguments
+                    .split(|v| matches!(v, Component::Token(Token::Comma)))
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        if i == 0 && name.eq_ignore_ascii_case("repeat") {
+                            super::serialized::serialize_components(arg)
+                                .trim()
+                                .to_owned()
+                        } else {
+                            tracks_css(arg, units)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                format!("{}({})", name.to_ascii_lowercase(), args.join(", "))
+            }
+            Component::Token(Token::Percentage(n)) => format!("{}%", number(n.value)),
+            Component::Token(Token::Number(n)) if n.value == 0. => "0px".to_owned(),
+            Component::Token(Token::Ident(s)) => s.to_ascii_lowercase(),
+            _ => units
+                .and_then(|u| super::non_negative_length(v, u))
+                .map(super::serialized::length)
+                .unwrap_or_else(|| raw(v)),
+        };
+        parts.push(value);
+    }
+    parts.join(" ")
 }

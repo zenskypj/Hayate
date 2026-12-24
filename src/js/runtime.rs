@@ -101,6 +101,9 @@ pub struct Limits {
     pub steps: usize,
     pub call_depth: usize,
     pub allocations: usize,
+    /// ArrayBuffer bytes or typed array elements per allocation. None keeps
+    /// the allocation budget as the fallback for custom embedders.
+    pub buffer_limit: Option<usize>,
     /// Wall-clock ceiling for one task, mirroring a browser's unresponsive
     /// script watchdog. `None` keeps only the step budget.
     pub wall_clock: Option<std::time::Duration>,
@@ -113,6 +116,7 @@ impl Default for Limits {
             steps: 1_000_000,
             call_depth: 8192,
             allocations: 160_000,
+            buffer_limit: None,
             wall_clock: None,
         }
     }
@@ -129,9 +133,14 @@ impl Limits {
             // interruption and steps stay unbounded.
             steps: usize::MAX,
             allocations: 8_000_000,
+            buffer_limit: Some(8_000_000),
             wall_clock: Some(std::time::Duration::from_secs(10)),
             ..Self::default()
         }
+    }
+
+    fn buffer_limit(self) -> usize {
+        self.buffer_limit.unwrap_or(self.allocations)
     }
 
     fn value_units(self) -> usize {
@@ -198,6 +207,7 @@ enum Native {
     Dom(dom::DomMethod),
     NodeFirstChild,
     TreeProperty(&'static str, bool),
+    Reflected(&'static dom::reflection::Field, bool),
     Hyperlink(&'static str, bool),
     DocumentReferrer,
     DocumentImages,
@@ -399,8 +409,7 @@ enum ObjectKind {
     AudioSource(Box<audio::Source>),
     AudioDestination,
     DomImplementation,
-    DomTokenList(NodeId),
-    TokenIterator(tokens::TokenIterator),
+    DomTokenList(tokens::TokenSource),
     ComputedStyle(Option<(NodeId, Option<crate::css::PseudoElement>)>),
     InlineStyle(styles::Owner),
     Dataset(NodeId),
@@ -473,6 +482,10 @@ enum ObjectKind {
     BroadcastChannel {
         name: String,
     },
+    WasmSharedMemory {
+        buffer: ObjectId,
+        maximum: usize,
+    },
     WasmMemory {
         memory: wasmi::Memory,
         buffer: ObjectId,
@@ -494,6 +507,10 @@ enum ObjectKind {
 
 #[derive(Debug)]
 struct Object {
+    /// Distinguishes new occupants of reused slots at loop GC boundaries.
+    birth: u64,
+    /// Object and own-property allocations charged during this job.
+    charges: usize,
     kind: ObjectKind,
     properties: own_properties::OwnProperties,
     descriptors: descriptors::Descriptors,
@@ -515,6 +532,8 @@ impl Object {
             own_properties::OwnProperties::default()
         };
         Self {
+            birth: 0,
+            charges: 0,
             kind,
             properties,
             descriptors: descriptors::Descriptors::default(),
@@ -639,6 +658,7 @@ pub struct Realm {
     weak_refs: weak_refs::State,
     /// Allocation count at which the next collection runs.
     next_gc: usize,
+    object_serial: u64,
     /// `KAZE_GC_TRIGGER` test hook: forces a collection at this allocation
     /// count even when the limit is far away.
     gc_trigger: Option<usize>,
@@ -766,6 +786,7 @@ impl Realm {
             free_objects: Vec::new(),
             gc_roots: Vec::new(),
             weak_refs: weak_refs::State::default(),
+            object_serial: 0,
             next_gc: (limits.allocations / 8).clamp(256, 32_768),
             gc_trigger: std::env::var("KAZE_GC_TRIGGER")
                 .ok()
@@ -1170,6 +1191,8 @@ impl Realm {
             _ => self.intrinsics.object_prototype,
         };
         let mut object = Object::new(kind);
+        self.object_serial += 1;
+        object.birth = self.object_serial;
         object.realm = self.intrinsics.id;
         object.prototype = prototype;
         if let Some(id) = self.free_objects.pop() {
@@ -1562,7 +1585,9 @@ impl Realm {
     #[track_caller]
     fn object(&mut self, kind: ObjectKind) -> RuntimeResult<ObjectId> {
         self.allocate()?;
-        Ok(self.builtin(kind))
+        let id = self.builtin(kind);
+        self.objects[id.0].charges = 1;
+        Ok(id)
     }
 
     #[track_caller]
@@ -1677,11 +1702,11 @@ impl Realm {
     ) -> RuntimeResult<()> {
         // Host-defined globals (`window.frames`, `document`, ...) are object
         // properties, not declarative bindings: a script may shadow them.
-        let shadows_host = self.scopes[scope]
+        if self.scopes[scope]
             .bindings
             .get(name)
-            .is_some_and(|binding| binding.deletable);
-        if self.scopes[scope].bindings.contains_key(name) && !shadows_host {
+            .is_some_and(|binding| !binding.deletable)
+        {
             return Err(Error::new(
                 ErrorKind::Syntax,
                 format!("duplicate declaration of {name}"),
@@ -2177,6 +2202,7 @@ impl Realm {
             self.execute(scope, initializer)?;
             scope = self.iteration_scope(outer, scope, &per_iteration)?;
         }
+        let mut boundary = self.loop_boundary();
         let mut last = Value::Undefined;
         loop {
             self.charge(1)?;
@@ -2186,7 +2212,10 @@ impl Realm {
             {
                 break;
             }
-            match self.execute(scope, body)? {
+            let checkpoint = self.call_scopes.len();
+            let completion = self.execute(scope, body)?;
+            self.release_call_scopes(checkpoint);
+            match completion {
                 Completion::Normal(value) => last = value.unwrap_or(last),
                 Completion::Continue(value, label)
                     if label.is_none_or(|label| labels.contains(&label)) =>
@@ -2207,6 +2236,7 @@ impl Realm {
             if let Some(update) = update {
                 self.eval(scope, update)?;
             }
+            self.collect_at_back_edge(&mut boundary, scope, &last);
         }
         Ok(Completion::Normal(Some(last)))
     }
@@ -2698,6 +2728,7 @@ impl Realm {
         }
         if !self.objects[id.0].properties.contains_key(&name) {
             self.allocate()?;
+            self.objects[id.0].charges += 1;
         }
         let adopted_sheet = array_index(name.units()).is_some() && self.is_adopted_styles_array(id);
         if adopted_sheet {
@@ -2795,6 +2826,29 @@ impl Realm {
         {
             return false;
         }
+        if matches!(self.objects[id.0].kind, ObjectKind::DomCollection(_)) {
+            let protected = if array_index(name.units()).is_some() {
+                self.dom_collection_has_property(id, name)
+            } else {
+                self.collection_named_node(id, name).map(|v| v.is_some())
+            };
+            if protected.unwrap_or(true) {
+                return false;
+            }
+        }
+        if let ObjectKind::Dataset(node) = self.objects[id.0].kind
+            && let Some(key) = name.as_string()
+        {
+            if self.attribute_keys(id, false).contains(name) {
+                let attr = dom::dataset_attribute(&key.to_string_lossy());
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .document
+                    .set_attribute(node, attr, None);
+            }
+            return true;
+        }
         match &self.objects[id.0].kind {
             ObjectKind::Global => {
                 let scope = self.global_scope_of(id).unwrap();
@@ -2850,20 +2904,32 @@ impl Realm {
             Expr::String(s) => return Ok(Value::String(s.clone())),
             Expr::Boolean(b) => return Ok(Value::Boolean(*b)),
             Expr::Null => return Ok(Value::Null),
-            Expr::Name(name)
-                if self.scopes[scope].object.is_none() && !self.has_module_aliases(scope) =>
-            {
-                let bindings = &self.scopes[scope].bindings;
-                let binding = if bindings.len() <= 4 {
-                    bindings
-                        .iter()
-                        .find(|(key, _)| key.as_str() == name)
-                        .map(|(_, value)| value)
-                } else {
-                    bindings.get(name)
-                };
-                if let Some(value) = binding.and_then(|binding| binding.value.as_ref()) {
-                    return Ok(value.clone());
+            Expr::Name(name) => {
+                // Reads of lexical bindings need no reference object. Stop
+                // before dynamic lookup, module aliases or an uninitialized
+                // binding and let the full evaluator handle those cases.
+                let mut current = scope;
+                loop {
+                    let env = &self.scopes[current];
+                    if env.object.is_some() || self.has_module_aliases(current) {
+                        break;
+                    }
+                    let binding = if env.bindings.len() <= 4 {
+                        env.bindings
+                            .iter()
+                            .find(|(key, _)| key.as_str() == name)
+                            .map(|(_, value)| value)
+                    } else {
+                        env.bindings.get(name)
+                    };
+                    if let Some(binding) = binding {
+                        if let Some(value) = &binding.value {
+                            return Ok(value.clone());
+                        }
+                        break;
+                    }
+                    let Some(outer) = env.outer else { break };
+                    current = outer;
                 }
             }
             _ => {}
@@ -3243,16 +3309,25 @@ impl Realm {
             "!" => Value::Boolean(!value.truthy()),
             "void" => Value::Undefined,
             "delete" | "delete.strict" => Value::Boolean(true),
-            "typeof" => Value::String(
+            "typeof" => {
+                // The result set is fixed. Share immutable UTF-16 strings
+                // instead of encoding the type on each evaluation.
+                macro_rules! type_name {
+                    ($name:literal) => {{
+                        static NAME: std::sync::LazyLock<JsString> =
+                            std::sync::LazyLock::new(|| $name.into());
+                        Value::String(NAME.clone())
+                    }};
+                }
                 match value {
-                    Value::Undefined => "undefined",
-                    Value::Object(id) if id.is_html_dda() => "undefined",
-                    Value::Null => "object",
-                    Value::Boolean(_) => "boolean",
-                    Value::Number(_) => "number",
-                    Value::BigInt(_) => "bigint",
-                    Value::String(_) => "string",
-                    Value::Symbol(_) => "symbol",
+                    Value::Undefined => type_name!("undefined"),
+                    Value::Object(id) if id.is_html_dda() => type_name!("undefined"),
+                    Value::Null => type_name!("object"),
+                    Value::Boolean(_) => type_name!("boolean"),
+                    Value::Number(_) => type_name!("number"),
+                    Value::BigInt(_) => type_name!("bigint"),
+                    Value::String(_) => type_name!("string"),
+                    Value::Symbol(_) => type_name!("symbol"),
                     Value::Object(id)
                         if matches!(
                             self.target_kind(id),
@@ -3262,12 +3337,11 @@ impl Realm {
                                 | ObjectKind::Native(_)
                         ) =>
                     {
-                        "function"
+                        type_name!("function")
                     }
-                    Value::Object(_) => "object",
+                    Value::Object(_) => type_name!("object"),
                 }
-                .into(),
-            ),
+            }
             _ => unreachable!(),
         })
     }
@@ -4823,9 +4897,15 @@ impl Realm {
         // own numeric data keys are unique and never invoke a prototype setter.
         for (index, value) in values.enumerate() {
             self.allocate()?;
-            self.objects[array.0]
-                .properties
-                .insert(PropertyKey::index(index), value);
+            let object = &mut self.objects[array.0];
+            object.charges += 1;
+            if index < PropertyKey::CACHED_INDEX_COUNT
+                && let own_properties::OwnProperties::Dense(items) = &mut object.properties
+            {
+                items.push(value);
+            } else {
+                object.properties.insert(PropertyKey::index(index), value);
+            }
         }
         let object = &mut self.objects[array.0];
         object.kind = ObjectKind::Array(object.properties.len() as u32);
@@ -4956,6 +5036,9 @@ impl Realm {
             Native::NodeFirstChild => self.node_first_child(receiver),
             Native::Hyperlink(name, write) => {
                 self.hyperlink_property(receiver, name, write.then(first))
+            }
+            Native::Reflected(field, write) => {
+                self.reflected_property(receiver, field, write.then(first))
             }
             Native::TreeProperty(name, write) => {
                 self.tree_property(receiver, name, write.then(first))

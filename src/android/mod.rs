@@ -505,11 +505,6 @@ impl Session {
                             meta["field"] = json!(text);
                             meta["password"] = json!(kind == Input::Password);
                             meta["multiline"] = json!(kind == Input::Textarea);
-                        } else if matches!(
-                            forms::input(page.document().node(target)),
-                            Some(Input::Radio | Input::Checkbox)
-                        ) {
-                            let _ = page.scripts().toggle_control(target);
                         } else if let Some(details) =
                             forms::details_for_summary(page.document(), target)
                         {

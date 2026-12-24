@@ -518,6 +518,9 @@ pub struct TextPaint {
     #[serde(skip)]
     pub(crate) font_bounds: [f64; 2],
     pub underline: bool,
+    pub line_through: bool,
+    #[serde(default)]
+    pub(crate) decoration: crate::css::Decoration,
     pub(crate) searchable: bool,
     pub(crate) selectable: bool,
     pub(crate) search_space_before: bool,
@@ -529,7 +532,7 @@ pub struct LayoutPage {
     pub container: Rect,
     pub background: Color,
     pub fragments: Vec<Fragment>,
-    pub(crate) grid_tracks: std::collections::HashMap<NodeId, [Vec<f64>; 2]>,
+    pub(crate) grid_tracks: std::collections::HashMap<NodeId, [crate::layout::UsedGridAxis; 2]>,
 }
 
 pub(crate) struct IntersectionBox {

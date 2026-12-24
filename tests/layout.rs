@@ -3389,3 +3389,24 @@ fn auto_sizes_images_have_a_stable_placeholder_before_decode() {
         assert_eq!([rect.width, rect.height], expected, "{id}");
     }
 }
+
+#[test]
+fn custom_list_markers_and_overflow_strings_reach_text_fragments() {
+    let document = parse(
+        r#"<style>
+        ol {list-style: inside symbols(alphabetic "A" "B")}
+        div {font-size: 16px; width:40px; white-space:nowrap; overflow:hidden; text-overflow:"++"}
+        </style><ol start=3><li>One</li><li>Two</li></ol><div>abcdefgh</div>"#,
+    );
+    let page = calculate(&document, 400.0);
+    let text = page
+        .fragments()
+        .filter_map(|(_, f)| match &f.kind {
+            FragmentKind::Text(p) => Some(p.text.trim()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for expected in ["AA", "AB", "abc", "++"] {
+        assert!(text.contains(&expected), "{text:?}");
+    }
+}

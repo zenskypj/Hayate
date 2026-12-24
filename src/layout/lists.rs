@@ -26,7 +26,10 @@ impl<M: TextMeasurer> Engine<'_, M> {
             ListStyleType::Square => Some("▪".into()),
             ListStyleType::DisclosureOpen => Some("▾".into()),
             ListStyleType::DisclosureClosed => Some("▸".into()),
-            _ => Some(ordinal(kind, self.list_number(id))),
+            _ => {
+                let n = self.list_number(id);
+                Some(style.custom_marker(n).unwrap_or_else(|| ordinal(kind, n)))
+            }
         }
     }
 

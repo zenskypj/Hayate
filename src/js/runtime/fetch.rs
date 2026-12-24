@@ -52,6 +52,7 @@ pub(super) enum Method {
 pub(super) enum Guard {
     None,
     Request,
+    NoCors,
     Response,
     Immutable,
 }
@@ -59,6 +60,7 @@ pub(super) enum Guard {
 impl Guard {
     fn forbidden(self, name: &HeaderName, value: &HeaderValue) -> bool {
         match self {
+            Self::NoCors => !safe_no_cors(name.as_str(), value.as_bytes()),
             Self::Request => forbidden_header(name.as_str(), value),
             Self::Response => matches!(name.as_str(), "set-cookie" | "set-cookie2"),
             Self::None | Self::Immutable => false,
@@ -156,6 +158,56 @@ fn type_error(message: &'static str) -> Error {
     Error::new(ErrorKind::Type, message)
 }
 
+fn safe_no_cors(name: &str, bytes: &[u8]) -> bool {
+    if bytes.len() > 128 {
+        return false;
+    }
+    let unsafe_byte = |&b: &u8| matches!(b,0..=8|10..=31|127|b'"'|b'('|b')'|b':'|b'<'|b'>'|b'?'|b'@'|b'['|b'\\'|b']'|b'{'|b'}');
+    match name {
+        "accept" => !bytes.iter().any(unsafe_byte),
+        "accept-language" | "content-language" => bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b" *,-.;=".contains(b)),
+        "content-type" if !bytes.iter().any(unsafe_byte) => {
+            let essence = bytes
+                .split(|b| *b == b';')
+                .next()
+                .unwrap_or_default()
+                .trim_ascii();
+            [
+                b"text/plain".as_slice(),
+                b"multipart/form-data",
+                b"application/x-www-form-urlencoded",
+            ]
+            .iter()
+            .any(|v| essence.eq_ignore_ascii_case(v))
+        }
+        _ => false,
+    }
+}
+
+fn allowed_no_cors(map: &HeaderMap, name: &HeaderName, value: &HeaderValue, append: bool) -> bool {
+    if !append || !map.contains_key(name) {
+        return safe_no_cors(name.as_str(), value.as_bytes());
+    }
+    let mut combined = Vec::new();
+    for part in map.get_all(name) {
+        if combined.len() + part.as_bytes().len() + 2 > 128 {
+            return false;
+        }
+        combined.extend_from_slice(part.as_bytes());
+        combined.extend_from_slice(b", ");
+    }
+    combined.extend_from_slice(value.as_bytes());
+    safe_no_cors(name.as_str(), &combined)
+}
+
+fn byte_string(bytes: &[u8]) -> Value {
+    Value::String(JsString::from_units(
+        bytes.iter().copied().map(u16::from).collect(),
+    ))
+}
+
 fn forbidden_header(name: &str, value: &HeaderValue) -> bool {
     name.starts_with("proxy-")
         || name.starts_with("sec-")
@@ -165,6 +217,8 @@ fn forbidden_header(name: &str, value: &HeaderValue) -> bool {
                 | "accept-encoding"
                 | "access-control-request-headers"
                 | "access-control-request-method"
+                | "available-dictionary"
+                | "dictionary-id"
                 | "connection"
                 | "content-length"
                 | "cookie"
@@ -270,22 +324,19 @@ impl Realm {
         ] {
             let id = self.function_builtin(name, length, Native::Fetch(method));
             self.install_builtin_method(headers, name, id);
+            self.objects[headers.0]
+                .descriptors
+                .insert(name.into(), Attributes::data(true, true, true));
+            if matches!(method, Method::HeadersEntries) {
+                self.install_iterator_alias(headers, id);
+            }
         }
-        {
-            let id = self.function_builtin("@@iterator", 0, Native::Fetch(Method::HeadersEntries));
-            self.symbol_property(
-                headers,
-                self.symbol_key(super::symbols::WellKnown::Iterator),
-                Value::Object(id),
-                Attributes::data(true, false, true),
-            );
-            self.symbol_property(
-                headers,
-                self.symbol_key(super::symbols::WellKnown::ToStringTag),
-                Value::String("Headers".into()),
-                Attributes::data(false, false, true),
-            );
-        }
+        self.symbol_property(
+            headers,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("Headers".into()),
+            Attributes::data(false, false, true),
+        );
         let constructor =
             self.function_builtin("Headers", 0, Native::Fetch(Method::HeadersConstructor));
         self.link_constructor(constructor, headers);
@@ -329,7 +380,7 @@ impl Realm {
             pending: IndexMap::new(),
             queued: VecDeque::new(),
             queued_bytes: 0,
-            requests_left: 160,
+            requests_left: 256,
         });
     }
 
@@ -484,6 +535,14 @@ impl Realm {
         receiver: Value,
         arguments: Vec<Value>,
     ) -> RuntimeResult<Value> {
+        let required = match method {
+            Method::HeadersSet | Method::HeadersAppend => 2,
+            Method::HeadersDelete | Method::HeaderHas | Method::HeaderGet => 1,
+            _ => 0,
+        };
+        if arguments.len() < required {
+            return Err(type_error("Missing Headers argument").into());
+        }
         let mut arguments = arguments.into_iter();
         let first = arguments.next().unwrap_or(Value::Undefined);
         match method {
@@ -526,24 +585,21 @@ impl Realm {
                 let Value::Object(id) = receiver else {
                     return Err(type_error("Invalid Headers receiver").into());
                 };
-                let ObjectKind::FetchHeaders(headers, _) = &self.objects[id.0].kind else {
+                let ObjectKind::FetchHeaders(_, _) = &self.objects[id.0].kind else {
                     return Err(type_error("Invalid Headers receiver").into());
                 };
                 if !self.callable(&first) {
                     return Err(type_error("Headers.forEach requires a callback").into());
                 }
-                let mut names = headers.keys().cloned().collect::<Vec<_>>();
-                names.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
                 let this = arguments.next().unwrap_or(Value::Undefined);
-                for name in names {
-                    let key = Value::String(name.as_str().into());
-                    let value =
-                        self.fetch_native(Method::HeaderGet, receiver.clone(), vec![key.clone()])?;
+                let mut index = 0;
+                while let Some((key, value)) = self.web_entry_at(id, index)? {
                     self.call(
                         first.clone(),
                         this.clone(),
                         vec![value, key, receiver.clone()],
                     )?;
+                    index += 1;
                 }
                 Ok(Value::Undefined)
             }
@@ -558,7 +614,16 @@ impl Realm {
                 let value = if matches!(method, Method::HeadersDelete) {
                     HeaderValue::from_static("")
                 } else {
-                    self.fetch_header_value(arguments.next().unwrap_or(Value::Undefined))?
+                    let bytes = self.header_bytes(arguments.next().unwrap_or(Value::Undefined))?;
+                    if matches!(
+                        self.objects[id.0].kind,
+                        ObjectKind::FetchHeaders(_, Guard::NoCors)
+                    ) && !safe_no_cors(name.as_str(), &bytes)
+                    {
+                        return Ok(Value::Undefined);
+                    }
+                    HeaderValue::from_bytes(&bytes)
+                        .map_err(|_| type_error("Invalid HTTP header value"))?
                 };
                 let ObjectKind::FetchHeaders(map, guard) = &mut self.objects[id.0].kind else {
                     return Err(type_error("Invalid Headers receiver").into());
@@ -566,7 +631,21 @@ impl Realm {
                 if matches!(guard, Guard::Immutable) {
                     return Err(type_error("Headers are immutable").into());
                 }
-                if guard.forbidden(&name, &value) {
+                let rejected = if matches!(guard, Guard::NoCors) {
+                    if matches!(method, Method::HeadersDelete) {
+                        false
+                    } else {
+                        !allowed_no_cors(
+                            map,
+                            &name,
+                            &value,
+                            matches!(method, Method::HeadersAppend),
+                        )
+                    }
+                } else {
+                    guard.forbidden(&name, &value)
+                };
+                if rejected {
                     return Ok(Value::Undefined);
                 }
                 let too_many = |_| type_error("Too many headers");
@@ -591,66 +670,30 @@ impl Realm {
                     ObjectKind::FetchHeaders(map, _) => map
                         .get_all("set-cookie")
                         .iter()
-                        .map(|value| {
-                            Value::String(String::from_utf8_lossy(value.as_bytes()).as_ref().into())
-                        })
+                        .map(|value| byte_string(value.as_bytes()))
                         .collect(),
                     _ => return Err(type_error("Invalid Headers receiver").into()),
                 };
                 self.array_values(cookies.into_iter())
             }
             Method::HeadersKeys | Method::HeadersValues | Method::HeadersEntries => {
-                let entries: Vec<(String, String)> = {
-                    let Value::Object(id) = &receiver else {
-                        return Err(type_error("Invalid Headers receiver").into());
-                    };
-                    let ObjectKind::FetchHeaders(map, _) = &self.objects[id.0].kind else {
-                        return Err(type_error("Invalid Headers receiver").into());
-                    };
-                    let mut names: Vec<String> =
-                        map.keys().map(|name| name.as_str().to_owned()).collect();
-                    names.sort_unstable();
-                    names
-                        .into_iter()
-                        .map(|name| {
-                            let joined = map
-                                .get_all(name.as_str())
-                                .iter()
-                                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            (name, joined)
-                        })
-                        .collect()
+                use super::iterators::{Cursor, Method as Mode};
+                let Value::Object(id) = receiver else {
+                    return Err(type_error("Invalid Headers receiver").into());
                 };
-                let items: Vec<Value> = match method {
-                    Method::HeadersKeys => entries
-                        .iter()
-                        .map(|(name, _)| Value::String(name.as_str().into()))
-                        .collect(),
-                    Method::HeadersValues => entries
-                        .iter()
-                        .map(|(_, value)| Value::String(value.as_str().into()))
-                        .collect(),
-                    _ => {
-                        let mut pairs = Vec::with_capacity(entries.len());
-                        for (name, value) in &entries {
-                            pairs.push(
-                                self.array_values(
-                                    [
-                                        Value::String(name.as_str().into()),
-                                        Value::String(value.as_str().into()),
-                                    ]
-                                    .into_iter(),
-                                )?,
-                            );
-                        }
-                        pairs
-                    }
+                if !matches!(self.objects[id.0].kind, ObjectKind::FetchHeaders(..)) {
+                    return Err(type_error("Invalid Headers receiver").into());
+                }
+                let mode = match method {
+                    Method::HeadersKeys => Mode::ArrayKeys,
+                    Method::HeadersValues => Mode::ArrayValues,
+                    _ => Mode::ArrayEntries,
                 };
-                let array = self.array_values(items.into_iter())?;
-                let iterator = self.iterate(array)?;
-                Ok(Value::Object(iterator.object))
+                self.new_cursor(Cursor::WebEntries {
+                    object: Some(id),
+                    index: 0,
+                    mode,
+                })
             }
             Method::HeaderGet | Method::HeaderHas => {
                 if let Value::Object(id) = receiver
@@ -785,6 +828,55 @@ impl Realm {
             }
             Some(bytes)
         };
+        if address
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+        {
+            if let Some(reason) = self.abort_reason(signal) {
+                return Err(Fault::Throw(reason));
+            }
+            let host = self.fetch.as_mut().unwrap();
+            if host.requests_left == 0 {
+                return Err(type_error("Fetch request limit exceeded").into());
+            }
+            host.requests_left -= 1;
+            let mut url = Url::parse(&address).map_err(|_| type_error("Invalid data URL"))?;
+            url.set_fragment(None);
+            let data = data_url::DataUrl::process(url.as_str())
+                .map_err(|_| type_error("Invalid data URL"))?;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "content-type",
+                HeaderValue::from_str(&data.mime_type().to_string())
+                    .map_err(|_| type_error("Invalid media type"))?,
+            );
+            let (bytes, _) = data
+                .decode_to_vec()
+                .map_err(|_| type_error("Invalid data URL payload"))?;
+            if bytes.len() > crate::browser::fetch::FETCH_BODY_LIMIT {
+                return Err(type_error("Fetch body limit exceeded").into());
+            }
+            let budget = host
+                .transport
+                .body_budget()
+                .reserve(bytes.len())
+                .ok_or_else(|| type_error("Fetch memory limit exceeded"))?;
+            let result = self.fetch_response(
+                FetchResponse {
+                    url: url.into(),
+                    status: 200,
+                    status_text: "OK",
+                    redirected: false,
+                    cors: false,
+                    headers,
+                    body: Some(bytes),
+                    budget,
+                },
+                signal,
+            );
+            self.settle_host_promise(promise, result)?;
+            return Ok(());
+        }
         let local = self.extension.as_ref().and_then(|(id, _)| {
             let base = self.fetch.as_ref()?.transport.document_url();
             let url = base.join(&address).ok()?;
@@ -979,7 +1071,18 @@ impl Realm {
             }
         };
         let headers = option(self, "headers")?;
-        let headers = Value::Object(self.guarded_headers(headers, Guard::Request)?);
+        let mode = option(self, "mode")?;
+        let mode = if mode == Value::Undefined {
+            "cors".to_owned()
+        } else {
+            self.as_string(mode)?.to_string_lossy()
+        };
+        let guard = match mode.as_str() {
+            "no-cors" if matches!(method.as_str(), "GET" | "HEAD" | "POST") => Guard::NoCors,
+            "cors" | "same-origin" => Guard::Request,
+            _ => return Err(type_error("Invalid Request mode or method").into()),
+        };
+        let headers = Value::Object(self.guarded_headers(headers, guard)?);
         let signal = option(self, "signal")?;
         let source = self.signal_id(signal)?;
         let signal = Value::Object(self.dependent_signal(source.as_slice())?);
@@ -988,7 +1091,7 @@ impl Realm {
             ("url", Value::String(address.as_str().into())),
             ("method", Value::String(method.as_str().into())),
             ("headers", headers.clone()),
-            ("mode", Value::String("cors".into())),
+            ("mode", Value::String(mode.as_str().into())),
             ("credentials", Value::String("same-origin".into())),
             ("cache", Value::String("default".into())),
             ("redirect", Value::String("follow".into())),
@@ -999,7 +1102,6 @@ impl Realm {
             ("destination", Value::String("".into())),
         ];
         for (name, default) in [
-            ("mode", "cors"),
             ("credentials", "same-origin"),
             ("cache", "default"),
             ("redirect", "follow"),
@@ -1028,6 +1130,7 @@ impl Realm {
             let (bytes, kind) = self.extract_request_body(body, inherited)?;
             if let Some(kind) = kind
                 && let ObjectKind::FetchHeaders(headers, _) = &mut self.objects[header_id.0].kind
+                && !guard.forbidden(&HeaderName::from_static("content-type"), &kind)
                 && !headers.contains_key("content-type")
             {
                 headers.insert("content-type", kind);
@@ -1237,47 +1340,49 @@ impl Realm {
     pub(super) fn construct_headers(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
         let init = arguments.into_iter().next().unwrap_or(Value::Undefined);
         let mut map = HeaderMap::new();
-        if !init.nullish() {
-            let existing = match &init {
-                Value::Object(id) => match &self.objects[id.0].kind {
-                    ObjectKind::FetchHeaders(existing, _) => Some(existing.clone()),
-                    _ => None,
-                },
-                _ => None,
+        if init != Value::Undefined {
+            let Value::Object(id) = init else {
+                return Err(type_error("Invalid Headers initializer").into());
             };
-            if let Some(existing) = existing {
-                map = existing;
-            } else {
-                let iterator = self
-                    .read_property(&init, &self.symbol_key(super::symbols::WellKnown::Iterator))?;
-                if self.callable(&iterator) {
-                    let mut source = self.iterate(init.clone())?;
-                    while let Some(pair) = source.next(self)? {
-                        let mut fields = self.iterate(pair)?;
-                        let Some(name) = fields.next(self)? else {
-                            return Err(type_error("Invalid header pair").into());
-                        };
-                        let Some(value) = fields.next(self)? else {
-                            return Err(type_error("Invalid header pair").into());
-                        };
-                        if fields.next(self)?.is_some() {
-                            return Err(type_error("Invalid header pair").into());
-                        }
-                        let name = self.fetch_header_name(name)?;
-                        self.headers_append_named(&mut map, name, value)?;
-                    }
-                } else {
-                    let Value::Object(id) = init else {
-                        return Err(type_error("Invalid Headers initializer").into());
+            let iterator =
+                self.read_property(&init, &self.symbol_key(super::symbols::WellKnown::Iterator))?;
+            if let Value::Object(method) = iterator
+                && matches!(
+                    self.objects[method.0].kind,
+                    ObjectKind::Native(Native::Fetch(Method::HeadersEntries))
+                )
+                && let ObjectKind::FetchHeaders(existing, _) = &self.objects[id.0].kind
+            {
+                map = existing.clone();
+            } else if !iterator.nullish() {
+                let mut source = self.iterate_with_method(init, iterator)?;
+                while let Some(pair) = source.next(self)? {
+                    let mut fields = self.iterate(pair)?;
+                    let Some(name) = fields.next(self)? else {
+                        return Err(type_error("Invalid header pair").into());
                     };
-                    for key in self.own_keys(id, true)? {
-                        let crate::js::value::PropertyKey::String(name) = key else {
-                            continue;
-                        };
-                        let value = self.read_property(&Value::Object(id), &name.clone().into())?;
-                        let header = self.fetch_header_name(Value::String(name))?;
-                        self.headers_append_named(&mut map, header, value)?;
+                    let Some(value) = fields.next(self)? else {
+                        return Err(type_error("Invalid header pair").into());
+                    };
+                    if fields.next(self)?.is_some() {
+                        return Err(type_error("Invalid header pair").into());
                     }
+                    let name = self.fetch_header_name(name)?;
+                    self.headers_append_named(&mut map, name, value)?;
+                }
+            } else {
+                // Web IDL converts a record one property at a time. Reading a
+                // value can affect the descriptor of a later property.
+                for key in self.own_keys(id, false)? {
+                    if self.own_property_enumerability(id, &key)? != Some(true) {
+                        continue;
+                    }
+                    let crate::js::value::PropertyKey::String(name) = &key else {
+                        return Err(type_error("A Symbol is not a header name").into());
+                    };
+                    let header = self.fetch_header_name(Value::String(name.clone()))?;
+                    let value = self.read_property(&init, &key)?;
+                    self.headers_append_named(&mut map, header, value)?;
                 }
             }
         }
@@ -1293,7 +1398,14 @@ impl Realm {
         };
         if let ObjectKind::FetchHeaders(headers, slot) = &mut self.objects[id.0].kind {
             *slot = guard;
-            if matches!(guard, Guard::Request | Guard::Response) {
+            if matches!(guard, Guard::NoCors) {
+                let source = std::mem::take(headers);
+                for (name, value) in source.iter() {
+                    if allowed_no_cors(headers, name, value, true) {
+                        headers.append(name.clone(), value.clone());
+                    }
+                }
+            } else if matches!(guard, Guard::Request | Guard::Response) {
                 let rejected = headers
                     .iter()
                     .filter(|(name, value)| guard.forbidden(name, value))
@@ -1308,6 +1420,11 @@ impl Realm {
     }
 
     fn fetch_header_value(&mut self, value: Value) -> RuntimeResult<HeaderValue> {
+        HeaderValue::from_bytes(&self.header_bytes(value)?)
+            .map_err(|_| type_error("Invalid HTTP header value").into())
+    }
+
+    fn header_bytes(&mut self, value: Value) -> RuntimeResult<Vec<u8>> {
         let bytes = self.fetch_bytes(value)?;
         if bytes.len() > 8192 {
             return Err(type_error("Fetch header is too large").into());
@@ -1321,8 +1438,11 @@ impl Realm {
             .iter()
             .rposition(|byte| !whitespace(byte))
             .map_or(start, |end| end + 1);
-        HeaderValue::from_bytes(&bytes[start..end])
-            .map_err(|_| type_error("Invalid HTTP header value").into())
+        let bytes = &bytes[start..end];
+        if bytes.iter().any(|b| matches!(*b, 0 | 10 | 13)) {
+            return Err(type_error("Invalid HTTP header value").into());
+        }
+        Ok(bytes.to_vec())
     }
 
     fn headers_append_named(
@@ -1701,5 +1821,58 @@ mod retained_body_tests {
         .join()
         .unwrap();
         released(&budget, 8);
+    }
+}
+
+impl Realm {
+    // Both Web IDL iterables are live. Only advance the index, since calls
+    // into script may have replaced or removed any of the remaining rows.
+    pub(super) fn web_entry_at(
+        &mut self,
+        id: ObjectId,
+        mut index: usize,
+    ) -> RuntimeResult<Option<(Value, Value)>> {
+        let count = match &self.objects[id.0].kind {
+            ObjectKind::FormData(rows) => {
+                return Ok(rows
+                    .get(index)
+                    .map(|(key, entry)| (Value::String(key.as_str().into()), entry.value())));
+            }
+            ObjectKind::FetchHeaders(map, _) => map.len(),
+            _ => return Err(type_error("Expected Headers or FormData").into()),
+        };
+        self.charge(1 + count)?;
+        let ObjectKind::FetchHeaders(map, _) = &self.objects[id.0].kind else {
+            unreachable!()
+        };
+        let mut names = map.keys().collect::<Vec<_>>();
+        names.sort_unstable_by_key(|k| k.as_str());
+        for key in names {
+            let values = map.get_all(key);
+            if key.as_str() == "set-cookie" {
+                for v in values {
+                    if index == 0 {
+                        return Ok(Some((
+                            Value::String(key.as_str().into()),
+                            byte_string(v.as_bytes()),
+                        )));
+                    }
+                    index -= 1;
+                }
+            } else if index == 0 {
+                let bytes = values
+                    .iter()
+                    .map(|v| v.as_bytes())
+                    .collect::<Vec<_>>()
+                    .join(b", ".as_slice());
+                return Ok(Some((
+                    Value::String(key.as_str().into()),
+                    byte_string(&bytes),
+                )));
+            } else {
+                index -= 1
+            }
+        }
+        Ok(None)
     }
 }

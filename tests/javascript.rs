@@ -6042,3 +6042,175 @@ fn viewport_intersections_follow_script_scroll_after_rendering() {
         Value::String("false:500,true:160".into())
     );
 }
+
+#[test]
+fn synchronous_loop_collects_temporaries_and_keeps_caller_and_closures() {
+    let mut realm = Realm::new(Limits {
+        allocations: 1024,
+        ..Limits::default()
+    });
+    let result = realm
+        .evaluate(
+            r#"
+        function churn() {
+            let saved;
+            for (let i = 0; i < 4000; i++) {
+                const local = {n: i};
+                if (i === 7) {
+                    saved = () => local.n + i;
+                }
+            }
+            return saved();
+        }
+        function pair(first, second) { return first.n + second; }
+        pair({n: 28}, churn())
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Number(42.0));
+}
+
+#[test]
+fn synchronous_loop_keeps_completion_and_charges_retained_objects() {
+    let mut realm = Realm::new(Limits {
+        allocations: 1024,
+        ..Limits::default()
+    });
+    let result = realm
+        .evaluate(
+            r#"
+        eval("let i = 0; while (i++ < 4000) { let temp = {}; ({n: i}); }").n
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Number(4000.0));
+    let error = realm
+        .evaluate("const live = []; while (true) live.push({});")
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Limit);
+    assert!(error.message.contains("allocation"), "{error:?}");
+}
+
+#[test]
+fn buffer_limits_stay_independent_of_the_object_budget() {
+    let mut realm = Realm::new(Limits {
+        allocations: 4096,
+        buffer_limit: Some(32),
+        ..Limits::default()
+    });
+    realm
+        .evaluate(
+            r#"
+        new ArrayBuffer(32);
+        new Float64Array(32);
+        for (const create of [
+            () => new ArrayBuffer(33),
+            () => new ArrayBuffer(1, {maxByteLength: 33}),
+            () => new Uint8Array(33),
+            () => new Uint16Array({length: 33}),
+            () => new ArrayBuffer(1).transfer(33)
+        ]) {
+            try { create(); throw 'limit ignored'; }
+            catch (e) { if (!(e instanceof RangeError)) throw e; }
+        }
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn loop_gc_keeps_weak_symbol_keys_and_queued_callbacks_until_job_end() {
+    let mut realm = Realm::new(Limits {
+        allocations: 2048,
+        ..Limits::default()
+    });
+    realm
+        .evaluate(
+            r#"
+        let answer = 0;
+        const map = new WeakMap();
+        function remember(key) { map.set(key, {n: 19}); return key; }
+        function collect() {
+            for (let i = 0; i < 5000; i++) {
+                const v = {n: i};
+                if (i === 23) Promise.resolve().then(() => { answer += v.n; });
+            }
+        }
+        function use(key, _) { answer += map.get(key).n; }
+        use(remember(Symbol()), collect());
+    "#,
+        )
+        .unwrap();
+    assert_eq!(realm.evaluate("answer").unwrap(), Value::Number(42.0));
+}
+
+#[test]
+fn inner_collections_do_not_starve_the_outer_loop() {
+    let mut realm = Realm::new(Limits {
+        allocations: 2048,
+        ..Limits::default()
+    });
+    // Each inner collection must protect the first argument to consume().
+    // Only the enclosing loop can collect it after the call returns.
+    let value = realm
+        .evaluate(
+            r#"
+        function consume(object, i) { return object.i === i; }
+        function churn(i) {
+            for (let j = 0; j < 260; j++) { ({}); }
+            return i;
+        }
+        let passes = 0;
+        for (let i = 0; i < 90; i++) {
+            const pending = {i, payload: Array.from({length: 32}, () => ({}))};
+            if (consume(pending, churn(i))) passes++;
+        }
+        passes
+    "#,
+        )
+        .unwrap();
+    assert_eq!(value, Value::Number(90.0));
+}
+
+#[test]
+fn apply_reads_packed_arrays_and_observes_indexed_getters_and_holes() {
+    Realm::default()
+        .evaluate(
+            r#"
+        function pair(a, b) { return a + ':' + b; }
+        function forward(...args) { return pair.apply(null, args); }
+        if (forward(1, 2) !== '1:2') throw 'packed';
+        const data = [1, 2];
+        Object.defineProperty(data, '0', {get() { data[1] = 4; return 3; }});
+        if (pair.apply(null, data) !== '3:4') throw 'getter';
+        const sparse = [5];
+        sparse.length = 2;
+        Object.setPrototypeOf(sparse, {1: 6});
+        if (pair.apply(null, sparse) !== '5:6') throw 'inherited';
+        let keys = '';
+        const proxy = new Proxy([7, 8], {
+            get(target, key) { keys += key; return target[key]; }
+        });
+        if (pair.apply(null, proxy) !== '7:8' || keys !== 'length01') throw keys;
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn template_integer_conversion_preserves_order_and_lexical_lookup() {
+    Realm::default().evaluate(r#"
+        let n = 4095;
+        const change = {toString() { n++; return 'changed'; }};
+        {
+            let zero = -0;
+            if (`${zero}:${n}:${change}:${n}:${-1}:${0.5}` !== '0:4095:changed:4096:-1:0.5') throw 'conversion';
+        }
+        let caught = false;
+        try { { const read = `${n}`; let n = 2; } }
+        catch (e) { caught = e instanceof ReferenceError; }
+        if (!caught) throw 'shadowing';
+        with ({n: 23}) { if (`${n}` !== '23') throw 'with'; }
+        if (typeof n !== 'number' || typeof change !== 'object') throw 'typeof';
+    "#).unwrap();
+}

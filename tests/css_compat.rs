@@ -1282,3 +1282,148 @@ fn size_containment_tracks_logical_axes_and_canonical_cssom_values() {
         </script>"#,
     );
 }
+
+#[test]
+fn grid_lines_and_areas_expand_and_serialize_without_losing_names() {
+    check(
+        r#"<!doctype html><div></div><script>
+        const el=document.querySelector('div'), s=el.style;
+        s.gridArea='header / 2 nav / header / span 1 footer';
+        if(s.gridRow!=='header' || s.gridColumn!=='2 nav / span footer') throw s.cssText;
+        s.gridColumnEnd='auto';
+        if (s.gridArea!=='header / 2 nav') throw s.gridArea;
+        s.gridTemplateAreas='"a a" "b ..."';
+        if(getComputedStyle(el).gridTemplateAreas!=='"a a" "b ."') throw s.gridTemplateAreas;
+        if (CSS.supports('grid-row','1.0') || CSS.supports('grid-area','a / inherit') ||
+            CSS.supports('grid-column','span -3') || CSS.supports('grid-auto-columns','1fr [line]')) throw 'grammar';
+        s.gridAutoFlow='dense row';
+        if(getComputedStyle(el).gridAutoFlow!=='dense') throw s.cssText;
+    </script>"#,
+    );
+}
+
+#[test]
+fn decorations_columns_and_counters_preserve_units_and_priority() {
+    check(
+        r#"<!doctype html><div style="font-size:20px"><span></span></div><script>
+        const el=document.querySelector('div'), s=el.style;
+        s.setProperty('text-decoration','blue overline underline dotted 0.2em','important');
+        if(s.textDecorationLine!=='underline overline'||s.getPropertyPriority('text-decoration-color')!=='important') throw s.cssText;
+        if(getComputedStyle(el).textDecoration!=='underline overline 4px dotted rgb(0, 0, 255)') throw getComputedStyle(el).textDecoration;
+        s.columns='3 2em / 4em';
+        if(getComputedStyle(el).columns!=='40px 3 / 80px') throw getComputedStyle(el).columns;
+        s.counterReset='Section reversed(chapter) item -1';
+        s.counterIncrement='Section item 2';
+        if(s.counterReset!=='Section 0 reversed(chapter) item -1'||s.counterIncrement!=='Section 1 item 2') throw s.cssText;
+        if(CSS.supports('counter-set','inherit 3')||CSS.supports('text-decoration','red underline green')) throw 'invalid';
+        s.widows='4'; s.breakAfter='avoid-column';
+        const child=getComputedStyle(el.firstElementChild);
+        if(child.widows!=='4'||child.breakAfter!=='auto') throw 'inheritance';
+    </script>"#,
+    );
+}
+
+#[test]
+fn border_axes_shorthand_and_logical_resolution() {
+    check(
+        r#"<!doctype html><div></div><script>
+        const el=document.querySelector('div'), s=el.style;
+        s.borderRadius='10px 20px / 5px 6px 7px';
+        if(s.borderBottomRightRadius!=='10px 7px'||s.borderRadius!=='10px 20px / 5px 6px 7px') throw s.cssText;
+        s.borderImage='fill 20% 30% / 2 / 3px round';
+        if(s.borderImageSlice!=='20% 30% fill'||s.borderImageWidth!=='2') throw s.cssText;
+        s.border='red solid 2px';
+        if(s.borderLeftStyle!=='solid'||s.borderImageSlice!=='100%'||s.border!=='2px solid red') throw s.cssText;
+        s.direction='rtl'; s.scrollPaddingInline='5px 10px'; s.scrollSnapType='x proximity';
+        const cs=getComputedStyle(el);
+        if(cs.scrollPaddingRight!=='5px'||cs.scrollPaddingInline!=='5px 10px'||cs.scrollSnapType!=='x') throw s.cssText;
+        if(CSS.supports('border-block-start-style','solid dashed')||CSS.supports('border-image','1 / / 1%')) throw 'invalid';
+    </script>"#,
+    );
+}
+
+#[test]
+fn grid_template_merges_named_lines_and_grid_resets_implicit_tracks() {
+    check(
+        r#"<!doctype html><div></div><script>
+        const s=document.querySelector('div').style;
+        s.gridTemplate='[start] "a a" 32px [end] [next] "b c" / 1fr 2fr';
+        if(s.gridTemplateRows!=='[start] 32px [end next] auto' ||
+            s.gridTemplateAreas!=='"a a" "b c"' || !s.cssText.startsWith('grid-template:')) throw s.cssText;
+        s.grid='10px / dense auto-flow 3em';
+        if(s.gridAutoFlow!=='column dense'||s.gridAutoColumns!=='3em'||s.gridTemplateAreas!=='none') throw s.cssText;
+        s.grid='auto-flow 8px / 1fr';
+        if(s.gridAutoColumns!=='auto'||s.gridAutoRows!=='8px'||s.gridAutoFlow!=='row') throw s.cssText;
+        const saved=s.cssText;
+        for(const invalid of ['initial / auto','1fr /','"x" / repeat(2, 10px)','auto-flow / auto-flow']){
+            s.grid=invalid;
+            if(s.cssText!==saved || CSS.supports('grid',invalid)) throw invalid;
+        }
+        </script>"#,
+    );
+}
+
+#[test]
+fn vertical_alignment_round_trips_and_resolves_relative_units() {
+    check(
+        r#"<!doctype html><div style="font-size:20px"></div><script>
+        const el = document.querySelector('div'), s = el.style;
+        s.verticalAlign='0px baseline';
+        if (s.verticalAlign!=='baseline'||s.baselineShift!=='0px') throw s.cssText;
+        s.verticalAlign='0.5em middle first';
+        if (s.verticalAlign!=='first middle 0.5em'||s.alignmentBaseline!=='middle'||
+            getComputedStyle(el).verticalAlign!=='first middle 10px') throw s.cssText;
+        s.baselineShift='super';
+        if (s.verticalAlign!=='first middle super'||CSS.supports('vertical-align','super 1em')) throw s.cssText;
+        s.lineHeight='calc(1px - 2em)';
+        if (getComputedStyle(el).lineHeight!=='0px') throw s.cssText;
+        s.flex='1 1 calc(10px + (sign(20cqw - 10px) * 5px))';
+        if (s.flex!=='1 1 calc(10px + (5px * sign(20cqw - 10px)))') throw s.cssText;
+        </script>"#,
+    );
+}
+
+#[test]
+fn intrinsic_sizes_are_scoped_to_auto_repeat() {
+    check(
+        r#"<script>
+        for (const axis of ['grid-template-columns', 'grid-template-rows']) {
+            for (const size of ['auto', 'min-content', 'max-content', 'fit-content(40px)', 'minmax(auto, max-content)']) {
+                const value = 'repeat(auto-fill, [start] ' + size + ' 20px)';
+                if (!CSS.supports(axis, value) || CSS.supports(axis, 'auto ' + value)) throw Error(value);
+            }
+            if (CSS.supports(axis, 'repeat(auto-fit, 1fr)')) throw Error(axis);
+        }
+    </script>"#,
+    );
+}
+
+#[test]
+fn grid_places_leading_implicit_tracks_before_named_explicit_lines() {
+    check(
+        r#"<style>
+        #grid { display:grid; width:1px; height:1px;
+                grid-template-columns:[a] 3px [b]; grid-template-rows: [c] 5px;
+                grid-auto-columns: 7px 9px; }
+        #item { grid-column:span 2 / 1; grid-row:auto / 1; height:10px; }
+    </style><div id="grid"><div id="item"></div></div>
+    <script>
+        const style = getComputedStyle(document.getElementById('grid'));
+        if (style.gridTemplateColumns !== '7px 9px [a] 3px [b]') throw Error(style.gridTemplateColumns);
+        if (style.gridTemplateRows !== '10px [c] 5px') throw Error(style.gridTemplateRows);
+    </script>"#,
+    );
+}
+
+#[test]
+fn auto_repeat_serializes_expanded_line_names_even_on_collapsed_tracks() {
+    check(
+        r#"<style>
+        #grid { display:grid; width:30px; grid-template-columns:repeat(auto-fit, [a] 10px [b]); }
+    </style><div id="grid"><div></div></div>
+    <script>
+        const columns = getComputedStyle(document.getElementById('grid')).gridTemplateColumns;
+        if (columns !== '[a] 10px [b a] 0px [b a] 0px [b]') throw Error(columns);
+    </script>"#,
+    );
+}

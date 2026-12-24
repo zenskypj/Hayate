@@ -378,7 +378,9 @@ internal class Frame(
                     if (android.os.Build.VERSION.SDK_INT >= 29) paint.wordSpacing = wordSpacing
                     val searchable = data.int != 0
                     val spaceBefore = data.int != 0
-                    paint.isUnderlineText = data.int != 0
+                    val decoration = data.int
+                    paint.isUnderlineText = (decoration and 1) != 0
+                    paint.isStrikeThruText = (decoration and 2) != 0
                     val color = data.int
                     paint.color = data.int
                     if (paint.alpha != 0) canvas.drawRect(r, paint)
