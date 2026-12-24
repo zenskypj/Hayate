@@ -43,6 +43,23 @@ fn flags(font: &Font) -> i32 {
     face | i32::from(font.weight >= 600) | (i32::from(font.italic) << 1)
 }
 impl RasterMeasurer {
+    // DOM Range offsets here are UTF-8 byte boundaries. Measure both prefixes
+    // with the same Android font, spacing and width cache used for layout.
+    pub(crate) fn text_ranges(
+        &mut self,
+        font: &Font,
+        text: &str,
+        start: usize,
+        end: usize,
+    ) -> Vec<(f64, f64)> {
+        let Some(_) = text.get(start..end) else {
+            return Vec::new();
+        };
+        let left = self.measure(font, &text[..start]).advance;
+        let right = self.measure(font, &text[..end]).advance;
+        vec![(left.min(right), left.max(right))]
+    }
+
     pub fn new() -> Result<Self, &'static str> {
         Ok(Self {
             widths: HashMap::new(),

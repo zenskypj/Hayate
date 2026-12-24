@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class Entry(val title: String, val url: String, val legacyWebMode: Boolean = false)
+internal data class Entry(val title: String, val url: String)
 internal class Tab(val id: Long, initialWebMode: Boolean = false) {
     var webMode by mutableStateOf(initialWebMode)
     val internalPage get() = url.startsWith("hayate:", true) || url.startsWith("kaze:", true)
@@ -89,6 +89,14 @@ internal class BrowserState(private val context: Context) {
     var showStrip by mutableStateOf(prefs.getBoolean("showStrip", true))
         private set
 
+    var palette by mutableStateOf(Palette.entries.firstOrNull { it.name == prefs.getString("palette", null) } ?: Palette.Sky)
+        private set
+
+    fun choosePalette(value: Palette) {
+        palette = value
+        prefs.edit().putString("palette", value.name).apply()
+    }
+
     fun chooseTheme(value: Int) {
         theme = value
         prefs.edit().putInt("theme", value).apply()
@@ -109,13 +117,13 @@ internal class BrowserState(private val context: Context) {
     fun start(initialUrl: String?) {
         if (started.compareAndSet(false, true)) cleanTemporaryFiles(context.filesDir, context.cacheDir)
         if (restore) {
-            val saved = read("session").filter { it.url.startsWith("https://") || it.url.startsWith("http://") || it.url.isEmpty() }
+            val saved = decodeSession(prefs.getString("session", null).orEmpty())
             if (saved.isNotEmpty()) {
                 val selected = prefs.getInt("selected", 0).coerceIn(saved.indices)
                 engine.migrate(saved[selected].legacyWebMode)
                 tabs.clear()
                 saved.forEach { entry ->
-                    tabs.add(createTab().apply { title = entry.title; url = entry.url })
+                    tabs.add(createTab().apply { restoreFrom(entry) })
                 }
                 current = tabs[selected]
             }
@@ -128,8 +136,8 @@ internal class BrowserState(private val context: Context) {
 
     fun saveSession() {
         if (restore && !disposed) {
-            save("session", tabs.map { Entry(it.title, it.url) })
-            prefs.edit().putInt("selected", tabs.indexOf(current)).apply()
+            prefs.edit().putString("session", encodeSession(tabs.map { it.snapshot() }))
+                .putInt("selected", tabs.indexOf(current)).apply()
         }
     }
 
@@ -148,7 +156,7 @@ internal class BrowserState(private val context: Context) {
         val data = JSONArray(prefs.getString(key, "[]"))
         repeat(data.length()) {
             val row = data.getJSONArray(it)
-            add(Entry(row.getString(0), row.getString(1), row.optBoolean(2)))
+            add(Entry(row.getString(0), row.getString(1)))
         }
     }
 
@@ -172,7 +180,7 @@ internal class BrowserState(private val context: Context) {
     }
 
     var link by mutableStateOf("")
-    val closed = mutableStateListOf<Entry>()
+    val closed = mutableStateListOf<SavedTab>()
     var bottomAddress by mutableStateOf(prefs.getBoolean("bottomAddress", true))
         private set
 
@@ -193,8 +201,14 @@ internal class BrowserState(private val context: Context) {
         tabs.getOrNull(tabs.indexOf(current) + direction)?.let(::activate)
     }
 
-    fun reopen() {
-        if (closed.isNotEmpty()) newTab(closed.removeAt(0).url)
+    fun reopen(index: Int = 0) {
+        if (index in closed.indices) openSnapshot(closed.removeAt(index))
+    }
+
+    fun openSnapshot(saved: SavedTab) {
+        val tab = createTab().apply { restoreFrom(saved) }
+        tabs.add(tab)
+        current = tab
     }
 
     fun copy(value: String) {
@@ -446,8 +460,8 @@ internal class BrowserState(private val context: Context) {
         val index = tabs.indexOfFirst { it.id == id }
         if (index < 0) return
         val tab = tabs[index]
-        if (tab.url.startsWith("https://") || tab.url.startsWith("http://")) {
-            closed.add(0, Entry(tab.displayTitle, tab.url))
+        if (safeWebLink(tab.url) != null) {
+            closed.add(0, tab.snapshot())
             if (closed.size > 10) closed.removeAt(10)
         }
         stop(tabs.removeAt(index))

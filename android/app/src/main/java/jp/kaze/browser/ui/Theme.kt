@@ -1,7 +1,7 @@
 package jp.kaze.browser.ui
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -56,8 +56,15 @@ private val HayateTypography = Typography(
 )
 
 @Composable
-fun HayateTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    val colors = if (dark) DarkColors else LightColors
+internal fun HayateTheme(dark: Boolean, palette: Palette, content: @Composable () -> Unit) {
+    val accent = animateColorAsState(if (dark) palette.glow else palette.ink, label = "テーマカラー")
+    val colors = (if (dark) DarkColors else LightColors).copy(
+        primary = accent.value,
+        onPrimary = if (dark) HayateInk else Color.White,
+        primaryContainer = if (dark) palette.ink else palette.glow,
+        onPrimaryContainer = if (dark) Color.White else HayateInk,
+        surfaceTint = accent.value,
+    )
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

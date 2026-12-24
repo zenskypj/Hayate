@@ -97,8 +97,10 @@ internal data class ScrollPanel(val left: Float, val top: Float, val right: Floa
             (if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) horizontal else vertical)
 }
 
-internal fun matchesPage(title: String, url: String, filter: String): Boolean =
-    filter.trim().split(' ').all { title.contains(it, true) || url.contains(it, true) }
+internal fun searchTerms(filter: String) = filter.split(' ', '　', '\t').filter { it.isNotBlank() }
+
+internal fun matchesPage(title: String, url: String, terms: List<String>): Boolean =
+    terms.all { title.contains(it, true) || url.contains(it, true) }
 
 internal fun safeWebLink(raw: String?): String? {
     if (raw.isNullOrBlank() || raw.any { it.isISOControl() || it == '\\' }) return null
@@ -120,4 +122,17 @@ internal class EnginePreference(private var saved: Boolean?, private val persist
         saved = web
         persist(web)
     }
+}
+
+internal data class AddressCandidate(val title: String, val url: String, val tabId: Long? = null)
+
+internal fun addressCandidates(
+    query: String,
+    open: Sequence<AddressCandidate>,
+    saved: Sequence<AddressCandidate>,
+): List<AddressCandidate> {
+    if (query.isBlank()) return emptyList()
+    val terms = searchTerms(query)
+    return (open + saved).filter { it.url.isNotBlank() && matchesPage(it.title, it.url, terms) }
+        .distinctBy { it.url }.take(4).toList()
 }

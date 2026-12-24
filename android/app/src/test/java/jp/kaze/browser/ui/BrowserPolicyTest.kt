@@ -1,5 +1,6 @@
 package jp.kaze.browser.ui
 
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -9,6 +10,42 @@ import java.io.InputStream
 
 class BrowserPolicyTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun palettesKeepTextLegibleInBothThemes() {
+        for (palette in Palette.entries) {
+            assertTrue(palette.label, 1.05f / (palette.ink.luminance() + .05f) >= 4.5f)
+            assertTrue(palette.label, 1.05f / (palette.end.luminance() + .05f) >= 4.5f)
+            assertTrue(palette.label, (palette.glow.luminance() + .05f) / (HayateInk.luminance() + .05f) >= 4.5f)
+        }
+    }
+
+    @Test fun restoringTabKeepsReadingPositionAtNormalZoom() {
+        val original = Tab(1).apply {
+            url = "https://example.org/"
+            title = "記事"
+            desktop = true
+            scroll = 1800
+            zoom = 2f
+            query = "private"
+        }
+        val restored = Tab(2).apply { restoreFrom(original.snapshot()) }
+        assertEquals(original.url, restored.url)
+        assertEquals(original.title, restored.title)
+        assertTrue(restored.desktop)
+        assertEquals(900, restored.scroll)
+        assertEquals(1f, restored.zoom, 0f)
+        assertEquals("", restored.query)
+    }
+
+    @Test fun addressSuggestionsPreferOpenTabsAndMatchAcrossFields() {
+        val open = AddressCandidate("東京", "https://ja.wikipedia.org/", 7)
+        val saved = listOf(open.copy(tabId = null), AddressCandidate("東京", "https://wiki.example/"))
+        assertEquals(listOf(open, saved.last()),
+            addressCandidates("Wiki 東京", sequenceOf(open), saved.asSequence()))
+        assertTrue(addressCandidates(" ", sequenceOf(open), saved.asSequence()).isEmpty())
+        assertEquals(4, addressCandidates("東京", emptySequence(),
+            (1..10).asSequence().map { AddressCandidate("東京", "https://example.org/$it") }).size)
+    }
 
     @Test fun resizeDuringTapKeepsTheEditorOpen() {
         assertFalse(needsResize(390, 700, 390, 698, true))
@@ -170,7 +207,7 @@ class BrowserPolicyTest {
     }
 
     @Test fun searchMatchesAcrossTitleAndUrl() {
-        assertTrue(matchesPage("東京", "https://ja.wikipedia.org/", "Wiki 東京"))
-        assertFalse(matchesPage("東京", "https://ja.wikipedia.org/", "Wiki 大阪"))
+        assertTrue(matchesPage("東京", "https://ja.wikipedia.org/", searchTerms("Wiki　東京")))
+        assertFalse(matchesPage("東京", "https://ja.wikipedia.org/", searchTerms("Wiki　大阪")))
     }
 }

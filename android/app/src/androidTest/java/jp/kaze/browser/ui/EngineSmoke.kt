@@ -56,6 +56,11 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
     val result = Bundle()
     val profile = java.nio.file.Files.createTempDirectory(root.toPath(), "engine-test").toFile()
     val status = try {
+        val saved = SavedTab("日本語", "https://example.org/page", 1234, desktop = true)
+        val session = encodeSession(listOf(SavedTab("Private", "file:///secret"), saved))
+        check("secret" !in session && decodeSession(session) == listOf(SavedTab("", ""), saved))
+        check(decodeSession("""[["old","https://example.org/",true]]""").single().legacyWebMode)
+        check(decodeSession("broken").isEmpty())
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
             val url = "http://127.0.0.1:${server.localPort}/"
             thread(isDaemon = true) {
@@ -80,6 +85,17 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                             section{height:800px}a{display:block;position:sticky;top:0;height:50px;background:red}
                             footer{height:400px;background:green}</style>
                             <section><div style="height:80px"></div><a href="/next"></a></section><footer></footer>"""
+                        else if (request.startsWith("GET /range ")) """
+                            <!doctype html><p id="sample">Hayate日本語</p><script>
+                            const node = document.getElementById('sample').firstChild;
+                            const r = document.createRange();
+                            r.setStart(node, 6); r.setEnd(node, 8);
+                            const rect = r.getBoundingClientRect();
+                            r.setStart(node, 8);
+                            const caret = r.getBoundingClientRect();
+                            document.title = rect.width > 0 && caret.width === 0 &&
+                                Math.abs(caret.left - rect.right) < 1 ? 'RangeOK' : 'RangeError';
+                            </script>"""
                         else if (request.startsWith("GET /wide ")) """
                             <!doctype html><style>body{margin:0}main{width:960px;height:720px}</style><main></main>"""
                         else if (request.startsWith("GET /pan-viewport ")) """
@@ -161,6 +177,8 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(field.optString("field") == "Start") { field }
             val submitted = send("edit", "Android").first
             check(submitted.optString("title") == "Submitted") { submitted }
+            val range = send("load", url + "range").first
+            check(range.optString("title") == "RangeOK") { range }
             val wide = checkNotNull(send("load", url + "wide").second)
             check(wide.whiteViewport(360, 640))
             check(wide.layoutWidth == 980f && wide.contentWidth == 980f)
@@ -223,7 +241,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(send("load", "file:///invalid").first.has("error"))
             check(!send("clear").first.has("error"))
         }
-        result.putString("stream", "PASS: JNI, HTTP, JS, CSS, paint, touch, navigation, form submission, extension registry, URL policy, clear")
+        result.putString("stream", "PASS: tab session, DOM Range, JNI, HTTP, JS, CSS, paint, touch, navigation, form submission, extension registry, URL policy, clear")
         Activity.RESULT_OK
     } catch (failure: Throwable) {
         result.putString("stream", failure.stackTraceToString())

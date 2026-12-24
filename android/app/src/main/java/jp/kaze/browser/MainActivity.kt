@@ -26,8 +26,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // A recreated activity may already have restored the external link as a tab.
+        val initialUrl = if (savedInstanceState == null ||
+            !getSharedPreferences("browser", MODE_PRIVATE).getBoolean("restore", false)) intent?.webLink() else null
         setContent {
-            BrowserApp(initialUrl = intent?.webLink(), incoming = incoming)
+            BrowserApp(initialUrl = initialUrl, incoming = incoming)
         }
     }
 }

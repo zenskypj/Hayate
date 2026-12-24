@@ -16,8 +16,8 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "jp.kaze.browser.ui.EngineSmoke"
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.4.4-mobile.3"
+        versionCode = 13
+        versionName = "0.5.0-mobile.1"
     }
 
     buildTypes {
