@@ -16,6 +16,7 @@ mod ratio;
 mod reuse;
 mod ruby;
 mod scroll;
+pub(crate) mod search;
 pub(crate) mod space;
 mod shared;
 use ratio::Ratio;

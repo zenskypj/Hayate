@@ -736,7 +736,7 @@ impl Session {
             network.refresh_assets(page, cancel);
             (layout, retry) = page.render_layout(viewport, &mut measurer, density());
         }
-        if !desktop && crate::layout::mobile::search::compact(&mut layout, page.document(), page.url()) {
+        if !desktop && crate::layout::search::compact(&mut layout, page.document(), page.url()) {
             meta["repeatedOverview"] = json!(true);
         }
         let position = layout.clamp_scroll(

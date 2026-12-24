@@ -36,9 +36,9 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "The public Misskey timeline iframe identifier on the two homepages"
+description = "The public Misskey timeline iframe identifier on the homepages and the archived Japanese homepage"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = ['''(^|/)docs/(en/)?index\.html$''']
+paths = ['''(^|/)docs/(en/|archive/v0\.4\.4/)?index\.html$''']
 regexTarget = "match"
 regexes = ['''^data-misskey-embed-id="v1_auzj0tppeg"$''']

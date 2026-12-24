@@ -1,7 +1,7 @@
-//! Bound repeated loading skeletons on mobile Google search pages.
+//! Bound repeated loading skeletons on Google search pages.
 //! Only edit this frame. A later frame with a populated overview uses the
 //! original DOM, styles and cached layout boxes.
-use super::super::{Fragment, FragmentKind, LayoutPage, borders::corner_radii};
+use super::{Fragment, FragmentKind, LayoutPage, borders::corner_radii};
 use crate::html::Document;
 use url::Url;
 
@@ -20,6 +20,8 @@ pub(crate) fn compact(page: &mut LayoutPage, doc: &Document, url: &Url) -> bool 
         return false;
     }
     let width = page.container.width;
+    // Desktop results occupy a column even when the window is maximized.
+    let min_width = (width * 0.55).min(280.);
     let mut bars = Vec::new();
     for (rect, fragment) in page.fragments() {
         let FragmentKind::Box(paint) = &fragment.kind else {
@@ -27,7 +29,7 @@ pub(crate) fn compact(page: &mut LayoutPage, doc: &Document, url: &Url) -> bool 
         };
         if !paint.viewport_fixed
             && (9.0..=36.).contains(&rect.height)
-            && (width * 0.55..=width).contains(&rect.width)
+            && (min_width..=width).contains(&rect.width)
             && rect.x >= 0.
             && rect.right() <= width + 1.
             && (paint.background.3 > 0

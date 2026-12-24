@@ -1034,6 +1034,11 @@ impl Page {
         // The scrollable area of a frame is known only after its document
         // has been painted. Preserve its offset across later host reflows.
         self.document.apply_element_scroll(&mut layout);
+        // Android applies this separately and uses the result for its recovery UI.
+        #[cfg(not(target_os = "android"))]
+        if self.frame_ancestors.is_empty() {
+            crate::layout::search::compact(&mut layout, self.document(), &self.url);
+        }
         (
             layout,
             retry
@@ -3836,6 +3841,31 @@ fn javascript_mime(media: &str) -> bool {
 #[cfg(test)]
 mod loading_tests {
     use super::*;
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn desktop_google_overview_keeps_results_clickable_across_reflows() {
+        let cards = "<section><i></i><i></i><i></i><i></i></section>".repeat(12);
+        let html = format!(
+            "<style>main{{margin-left:160px;width:640px}}section{{height:320px}}
+             i{{display:block;width:95%;height:22px;border-radius:12px;background:blue;margin-bottom:8px}}
+             i:last-child{{width:75%}}a{{display:block;height:48px}}</style>
+             <main>{cards}<a id=result href='/next'>Result</a></main>"
+        );
+        let mut page = Page::internal(
+            Url::parse("https://www.google.co.jp/search?q=test").unwrap(),
+            html,
+        );
+        let mut measure = crate::raster::RasterMeasurer::new().unwrap();
+        let link = page.document().element_by_id("result").unwrap();
+        for width in [1920., 1280., 1920.] {
+            let viewport = crate::css::Viewport { width, height: 900. };
+            let (layout, _) = page.render_layout(viewport, &mut measure, 1.);
+            let rect = layout.box_rect(link).unwrap();
+            assert!((320.0..340.).contains(&rect.y), "{rect:?}");
+            assert_eq!(layout.node_at(rect.x + 4., rect.y + 40.), Some(link));
+        }
+    }
 
     #[test]
     fn custom_search_is_used_by_the_address_bar_and_home_form() {
