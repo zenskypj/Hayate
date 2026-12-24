@@ -1,6 +1,12 @@
 package jp.kaze.browser.ui
 
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -10,6 +16,63 @@ import java.io.InputStream
 
 class BrowserPolicyTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun fastNoPaintTicksKeepPollingUntilThePageSettles() = runBlocking {
+        val tab = Tab(8).apply { pending = true }
+        var ticks = 0
+        val poll = launch {
+            watchPageUpdates(tab) {
+                ticks++
+                tab.pending = false
+                if (ticks < 3) tab.pending = true
+                Snapshot.sendApplyNotifications()
+            }
+        }
+        withTimeout(3000) { while (ticks < 3) delay(10) }
+        delay(150)
+        assertEquals(3, ticks)
+        tab.reader = true
+        tab.pending = true
+        Snapshot.sendApplyNotifications()
+        delay(120)
+        assertEquals(3, ticks)
+        tab.reader = false
+        Snapshot.sendApplyNotifications()
+        withTimeout(3000) { while (ticks < 4) delay(10) }
+        poll.cancelAndJoin()
+    }
+
+    @Test fun googleRecoveryDoesNotChangeTheDefaultEngine() {
+        val tab = Tab(1).apply { url = "https://www.google.com/search?q=test" }
+        assertTrue(googleResults(tab.url))
+        assertTrue(googleResults("https://google.co.jp/search?hl=ja&q=%E5%B1%B1"))
+        for (url in listOf("https://www.google.com.evil.org/search?q=t", "https://google.com/url?q=t",
+                "https://www.google.com/search?q=", "https://www.google.com:9443/search?q=t",
+                "https://accounts.google.com/search?q=t", "http://www.google.com/search?q=t"))
+            assertFalse(url, googleResults(url))
+        tab.compatibility = true
+        assertTrue(tab.useWeb)
+        assertFalse(tab.webMode)
+        tab.compatibility = false
+        assertFalse(tab.useWeb)
+    }
+
+    @Test fun permissionsUseExactHttpsOrigins() {
+        assertEquals("https://example.org", siteOrigin("https://EXAMPLE.ORG:443/a?q=1"))
+        assertEquals("https://example.org:8443", siteOrigin("https://example.org:8443/"))
+        for (invalid in listOf("https://user@example.org", "http://example.org", "file:///a",
+                "https://example.org:0", "https://example.org:99999", "https://a\\@evil.org"))
+            assertNull(invalid, siteOrigin(invalid))
+    }
+
+    @Test fun webAppUsesOnlySameOriginManifestStart() {
+        val page = "https://example.org/news/"
+        assertEquals("https://example.org/app", webApp(page, "App", "https://example.org/app")?.address)
+        for (other in listOf("https://evil.org", "https://example.org:8443", "javascript:alert(1)", "http://example.org"))
+            assertEquals(page, webApp(page, "App", other)?.address)
+        assertNull(webApp("http://example.org", "App", null))
+        assertEquals("example.org", webApp(page, "\u202e", null)?.label)
+    }
 
     @Test fun palettesKeepTextLegibleInBothThemes() {
         for (palette in Palette.entries) {

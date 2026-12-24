@@ -136,3 +136,13 @@ internal fun addressCandidates(
     return (open + saved).filter { it.url.isNotBlank() && matchesPage(it.title, it.url, terms) }
         .distinctBy { it.url }.take(4).toList()
 }
+
+// Only offer a one-tab compatibility view for an actual HTTPS search, never
+// for a lookalike host, an account page, a redirect endpoint or arbitrary input.
+internal fun googleResults(url: String): Boolean {
+    val uri = URI(safeWebLink(url) ?: return false)
+    if (uri.scheme != "https" || uri.port !in listOf(-1, 443) || uri.rawPath != "/search") return false
+    if (uri.host.lowercase(Locale.ROOT) !in setOf("google.com", "www.google.com", "google.co.jp", "www.google.co.jp"))
+        return false
+    return uri.rawQuery?.split('&')?.any { it.startsWith("q=") && it.length > 2 } == true
+}

@@ -51,10 +51,16 @@ internal fun SystemPicker(state: BrowserState) {
 internal fun WebPane(tab: Tab, view: SystemWeb) {
     DisposableEffect(view) {
         view.onResume()
-        onDispose { if (tab.web === view) view.onPause() }
+        onDispose {
+            if (tab.web === view) {
+                view.onPause()
+                view.stopCapture()
+            }
+        }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { view.onPause() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { view.onResume() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (tab.web === view) view.stopCapture() }
     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 }
 
@@ -93,11 +99,29 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
     private val density = resources.displayMetrics.density
     private var restoreY = tab.scroll
     private val active get() = tab.web === this
-    private val foreground get() = active && tab === state.current
+    internal val foreground get() = active && tab === state.current
+    private var capture = false
+    private var lastTap = -5000L
+    private var locationCallback: GeolocationPermissions.Callback? = null
+
+    fun consumeTap(): Boolean {
+        val age = android.os.SystemClock.elapsedRealtime() - lastTap
+        lastTap = -5000L
+        return age in 0L until 5000L
+    }
+
+    fun stopCapture() {
+        if (!capture) return
+        capture = false
+        release()
+        tab.loading = false
+        tab.error = "権限の使用を終了しました。再読み込みでページを開きます。"
+    }
 
     init {
         settings.apply {
             javaScriptEnabled = true
+            setGeolocationEnabled(true)
             domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
@@ -114,6 +138,7 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
             }
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+        installSiteBridge(state, tab)
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!active) return true
@@ -139,6 +164,11 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (!active || safeWebLink(url) == null) return
+                state.access.cancel(tab)
+                lastTap = -5000L
+                capture = false
+                tab.manifestName = null
+                tab.manifestStart = null
                 origin = url
                 tab.url = url
                 tab.title = ""
@@ -186,6 +216,44 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
             }
         }
         webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val resources = request.resources
+                val kinds = resources.map { resource ->
+                    when (resource) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Capability.Camera
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Capability.Microphone
+                        else -> return request.deny()
+                    }
+                }.toSet()
+                if (!foreground || siteOrigin(url) != siteOrigin(request.origin.toString())) return request.deny()
+                state.access.request(tab, request.origin.toString(), kinds, request) { allowed ->
+                    if (allowed && foreground && siteOrigin(url) == siteOrigin(request.origin.toString())) {
+                        capture = true
+                        request.grant(resources)
+                    } else request.deny()
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                state.access.cancel(tab, request)
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(source: String, callback: GeolocationPermissions.Callback) {
+                if (!foreground || siteOrigin(url) != siteOrigin(source)) return callback.invoke(source, false, false)
+                locationCallback = callback
+                state.access.request(tab, source, setOf(Capability.Location), callback) { allowed ->
+                    locationCallback = null
+                    val grant = allowed && foreground && siteOrigin(url) == siteOrigin(source)
+                    if (grant) capture = true
+                    callback.invoke(source, grant, false)
+                }
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                locationCallback?.let { state.access.cancel(tab, it) }
+                locationCallback = null
+            }
+
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (active) tab.title = title.orEmpty()
             }
@@ -212,6 +280,7 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
             }
         }
         setOnLongClickListener {
+            if (state.standalone) return@setOnLongClickListener false
             val link = safeWebLink(hitTestResult.extra)
             if (!foreground || link == null || hitTestResult.type !in
                 setOf(HitTestResult.SRC_ANCHOR_TYPE, HitTestResult.SRC_IMAGE_ANCHOR_TYPE)) false
@@ -285,6 +354,9 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
                 }
             }
         }
+        if (event.actionMasked == MotionEvent.ACTION_UP && foreground && !multi &&
+            kotlin.math.abs(event.x - startX) < 18 * density && kotlin.math.abs(event.y - startY) < 18 * density)
+            lastTap = android.os.SystemClock.elapsedRealtime()
         return super.onTouchEvent(event)
     }
 
@@ -302,6 +374,9 @@ internal class SystemWeb(context: Context, private val state: BrowserState, priv
 
     fun release() {
         if (!active) return
+        tab.manifestName = null
+        tab.manifestStart = null
+        state.access.cancel(tab)
         tab.web = null
         tab.webBack = false
         tab.webForward = false

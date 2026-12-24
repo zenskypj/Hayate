@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -56,9 +57,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 
 @Composable
-fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<String>) {
+fun BrowserApp(initialUrl: String?, incoming: kotlinx.coroutines.flow.Flow<String>, standalone: Boolean = false) {
     val context = LocalContext.current
-    val state = remember { BrowserState(context) }
+    val state = remember { BrowserState(context, standalone) }
     val dark = when (state.theme) {
         0 -> isSystemInDarkTheme()
         2 -> false
@@ -74,6 +75,16 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
     val tab = state.current
     val focus = LocalFocusManager.current
     SystemPicker(state)
+    AccessDialog(state)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { state.access.resumed = true }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { state.access.resumed = false }
+    DisposableEffect(tab) {
+        onDispose { state.access.cancel(tab) }
+    }
+    LaunchedEffect(tab, tab.site) {
+        val request = tab.site ?: return@LaunchedEffect
+        state.handleSite(tab, request)
+    }
     LaunchedEffect(tab, tab.useWeb, tab.url) { state.openWeb(tab) }
     LaunchedEffect(tab, tab.finding) { if (!tab.finding) tab.web?.clearMatches() }
     var download by remember { mutableStateOf<Tab?>(null) }
@@ -98,13 +109,9 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.saveSession() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(tab, lifecycle, tab.pending, tab.field, tab.reader, tab.source, tab.media) {
-        if (!tab.pending || tab.field != null || tab.reader || tab.source != null || tab.media != null) return@LaunchedEffect
+    LaunchedEffect(tab, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (tab.pending) {
-                delay(100)
-                state.tick(tab)
-            }
+            watchPageUpdates(tab) { state.tick(tab) }
         }
     }
     LaunchedEffect(tab, tab.url, state.panel) {
@@ -118,7 +125,8 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
             .imePadding()
     ) {
         val submit: (String) -> Unit = { focus.clearFocus(); if (it.isNotBlank()) state.load(it) }
-        if (!state.bottomAddress && !tab.finding) AddressBar(state, submit)
+        if (state.standalone) WebAppBar(state)
+        else if (!state.bottomAddress && !tab.finding) AddressBar(state, submit)
         if (state.showStrip && state.tabs.size > 1 && !tab.finding) TabStrip(state)
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             when {
@@ -141,8 +149,14 @@ private fun BrowserContent(state: BrowserState, initialUrl: String?, incoming: k
                 }
             }
         }
-        if (tab.finding) FindBar(tab) else if (state.bottomAddress) AddressBar(state, submit)
-        BottomToolbar(state)
+        if (!tab.useWeb && !tab.reader && tab.source == null && !tab.finding && googleResults(tab.url)) {
+            SearchRecovery(state, tab)
+        }
+        if (state.standalone) Spacer(Modifier.navigationBarsPadding())
+        else {
+            if (tab.finding) FindBar(tab) else if (state.bottomAddress) AddressBar(state, submit)
+            BottomToolbar(state)
+        }
     }
     if (state.panel.isNotEmpty()) MenuSheet(state)
     tab.media?.let { file -> MediaPlayerDialog(file) { tab.media = null } }
@@ -175,7 +189,7 @@ private fun AddressBar(state: BrowserState, onSubmit: (String) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (state.current.useWeb && !focused) {
-                        Text("WebView", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp,
+                        Text(if (state.current.compatibility) "WebView・一時" else "WebView", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 8.dp))
                     }
                     val secure = state.current.url.startsWith("https://") && state.current.error.isEmpty()
@@ -527,7 +541,7 @@ private fun MenuSheet(state: BrowserState) {
             } else Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
                 if (state.panel != "メニュー") {
                     MenuRow(Icons.AutoMirrored.Rounded.ArrowBack, state.panel) {
-                        state.panel = if (state.panel == "最近閉じたタブ") "タブ一覧" else "メニュー"
+                        if (state.standalone) close() else state.panel = if (state.panel == "最近閉じたタブ") "タブ一覧" else "メニュー"
                     }
                     HorizontalDivider()
                 }
@@ -561,7 +575,7 @@ private fun MenuSheet(state: BrowserState) {
                     "ページ操作", "メニュー" -> {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
                             listOf("Hayate", "WebView").forEachIndexed { index, name ->
-                                val selected = tab.webMode == (index == 1)
+                                val selected = (tab.webMode || tab.compatibility) == (index == 1)
                                 SegmentedButton(
                                     selected = selected,
                                     onClick = { close(); if (!selected) state.toggleWeb() },
@@ -571,6 +585,10 @@ private fun MenuSheet(state: BrowserState) {
                         }
                         HorizontalDivider()
                         if (tab.frame != null || tab.web != null) {
+                            if (!tab.useWeb && googleResults(tab.url))
+                                MenuRow(Icons.Rounded.Search, "この検索を WebView で再表示") { close(); state.retrySearch(tab) }
+                            if (siteOrigin(tab.url) != null && !tab.loading)
+                                MenuRow(Icons.Rounded.Home, "ホーム画面に追加") { state.panel = "ウェブアプリ" }
                             MenuRow(Icons.Rounded.FavoriteBorder, if (state.bookmarks.any { it.url == tab.url }) "ブックマークを解除" else "ブックマークに追加") { state.bookmark(); close() }
                             MenuRow(Icons.Rounded.Search, "ページ内検索") { close(); tab.source = null; tab.reader = false; tab.finding = true }
                             MenuRow(Icons.Rounded.Edit, "URL をコピー") { close(); state.copy(tab.url) }
@@ -595,10 +613,11 @@ private fun MenuSheet(state: BrowserState) {
                         MenuRow(Icons.Rounded.Star, "ブックマーク") { state.panel = "ブックマーク" }
                         MenuRow(Icons.Rounded.DateRange, "履歴") { state.panel = "履歴" }
                         MenuRow(Icons.Rounded.AddCircle, "拡張機能",
-                            unavailable = if (tab.webMode) "WebView では拡張機能を使えません" else null) {
+                            unavailable = if (tab.webMode || tab.compatibility) "WebView では拡張機能を使えません" else null) {
                             state.panel = "拡張機能"
                             state.extension("extensions")
                         }
+                        MenuRow(Icons.Rounded.Lock, "サイトの権限") { state.panel = "サイトの権限" }
                         MenuRow(Icons.Rounded.Lock, "プライバシーと通信保護") { state.panel = "保護" }
                         MenuRow(Icons.Rounded.Settings, "設定") { state.panel = "設定" }
                         MenuRow(Icons.Rounded.Info, "Hayate ${jp.kaze.browser.BuildConfig.VERSION_NAME} ・ ライセンス") { close(); state.load("hayate:licenses") }
@@ -612,6 +631,8 @@ private fun MenuSheet(state: BrowserState) {
                             }
                         }
                     }
+                    "ウェブアプリ" -> InstallWebApp(state, tab)
+                    "サイトの権限" -> SiteSettings(state)
                     "設定" -> {
                         DefaultBrowserRow()
                         Text("テーマカラー　${state.palette.label}", Modifier.padding(horizontal = 18.dp), fontWeight = FontWeight.Bold)
@@ -820,5 +841,44 @@ private fun FindBar(tab: Tab) {
         ToolButton(Icons.Rounded.KeyboardArrowUp, "前の一致", count > 0) { step(-1) }
         ToolButton(Icons.Rounded.KeyboardArrowDown, "次の一致", count > 0) { step(1) }
         ToolButton(Icons.Rounded.Close, "検索を終了", true) { tab.finding = false }
+    }
+}
+
+// A fast JNI reply can restore pending before Compose has recomposed. The
+// collector must stay alive across that transition, even for a no-paint tick.
+internal suspend fun watchPageUpdates(tab: Tab, tick: () -> Unit) {
+    snapshotFlow {
+        tab.pending && !tab.useWeb && tab.error.isEmpty() && tab.field == null &&
+            !tab.reader && tab.source == null && tab.media == null && tab.site == null
+    }.collectLatest { running ->
+        if (running) while (true) {
+            delay(50)
+            tick()
+        }
+    }
+}
+
+@Composable
+private fun SearchRecovery(state: BrowserState, tab: Tab) {
+    val address = tab.url
+    var dismissed by remember(tab, address) { mutableStateOf(false) }
+    var delayed by remember(tab, address) { mutableStateOf(false) }
+    val repeated = tab.frame?.repeatedOverview == true
+    val missing = repeated || tab.frame?.hasResultsText != true
+    LaunchedEffect(tab, address, missing) {
+        delayed = false
+        if (missing) {
+            delay(6500)
+            delayed = true
+        }
+    }
+    if (!dismissed && delayed && missing && tab.field == null) {
+        Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (repeated) "重複した読み込み表示を省略しました" else "検索結果が表示されませんか？", Modifier.weight(1f), fontSize = 13.sp)
+                TextButton(onClick = { state.retrySearch(tab) }) { Text("WebView で再表示") }
+                IconButton(onClick = { dismissed = true }) { Icon(Icons.Rounded.Close, "案内を閉じる") }
+            }
+        }
     }
 }

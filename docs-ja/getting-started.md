@@ -12,7 +12,7 @@
 
 ## Android デバッグ版を試す
 
-[APK](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/HayateBrowser-0.4.4-mobile.3-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.4.4/SHA256SUMS-Android-mobile.3.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
+[APK](https://github.com/zenskypj/Hayate/releases/download/v0.5.0/HayateBrowser-0.5.0-mobile.4-Android-debug.apk) を [SHA-256](https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt) と照合し、開いてインストールします。開発署名版のため、機密情報の入力は避けてください。
 
 メニューで Hayate または WebView を選ぶと、タブの復元設定にかかわらず、再起動後も選択が残ります。WebView では「拡張機能」がグレーになり、タップすると理由を表示します。切り替えるとページを再読み込みします。入力中の内容は引き継がれません。Cookie は別管理で、拡張機能は Hayate のみで動作します。
 
@@ -22,7 +22,7 @@
 
 **表示と検索を変える**　⋮ → 設定で、検索エンジン、ライト・ダーク・端末の外観、上部タブの表示を選べます。⋮ → テキスト表示で文字の大きさを調整できます。
 
-下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/android-0.4.4-mobile.3/android)
+下部バーを左右に払うとタブを切り替えられます。[操作と制限](https://github.com/zenskypj/Hayate/tree/main/android)
 
 ## Windows・Linux 版を検証して起動する
 

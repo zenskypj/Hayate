@@ -16,9 +16,12 @@ internal data class Entry(val title: String, val url: String)
 internal class Tab(val id: Long, initialWebMode: Boolean = false) {
     var webMode by mutableStateOf(initialWebMode)
     val internalPage get() = url.startsWith("hayate:", true) || url.startsWith("kaze:", true)
-    val useWeb get() = webMode && !internalPage
+    var compatibility by mutableStateOf(false)
+    val useWeb get() = (webMode || compatibility) && !internalPage
     var web by mutableStateOf<SystemWeb?>(null)
     var recovery by mutableStateOf(false)
+    var manifestName by mutableStateOf<String?>(null)
+    var manifestStart by mutableStateOf<String?>(null)
     var webText by mutableStateOf("")
     var webHits by mutableIntStateOf(0)
     var webBack by mutableStateOf(false)
@@ -49,22 +52,25 @@ internal class Tab(val id: Long, initialWebMode: Boolean = false) {
     var height = 0
     var revision = 0L
     var pending by mutableStateOf(false)
+    var site by mutableStateOf<JSONObject?>(null)
+    var lastTap = -5000L
     val back = mutableStateListOf<Pair<String, Int>>()
     val forward = mutableStateListOf<Pair<String, Int>>()
     val displayTitle get() = title.ifBlank { url.ifBlank { "新しいタブ" } }
 }
 
-internal class BrowserState(private val context: Context) {
+internal class BrowserState(private val context: Context, val standalone: Boolean = false) {
     companion object {
         private val nextId = AtomicLong()
         private val started = java.util.concurrent.atomic.AtomicBoolean()
     }
     private val prefs = context.getSharedPreferences("browser", Context.MODE_PRIVATE)
+    val access = SiteAccess(context)
     private var disposed = false
     private val engine = EnginePreference(
         if (prefs.contains("webMode")) prefs.getBoolean("webMode", false) else null
     ) { prefs.edit().putBoolean("webMode", it).apply() }
-    private fun createTab() = Tab(nextId.incrementAndGet(), engine.web)
+    private fun createTab() = Tab(nextId.incrementAndGet(), standalone || engine.web)
     val tabs = mutableStateListOf(createTab())
     var current by mutableStateOf(tabs.first())
         private set
@@ -116,7 +122,7 @@ internal class BrowserState(private val context: Context) {
     val bookmarks = read("bookmarks")
     fun start(initialUrl: String?) {
         if (started.compareAndSet(false, true)) cleanTemporaryFiles(context.filesDir, context.cacheDir)
-        if (restore) {
+        if (restore && !standalone) {
             val saved = decodeSession(prefs.getString("session", null).orEmpty())
             if (saved.isNotEmpty()) {
                 val selected = prefs.getInt("selected", 0).coerceIn(saved.indices)
@@ -135,7 +141,7 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun saveSession() {
-        if (restore && !disposed) {
+        if (restore && !standalone && !disposed) {
             prefs.edit().putString("session", encodeSession(tabs.map { it.snapshot() }))
                 .putInt("selected", tabs.indexOf(current)).apply()
         }
@@ -272,7 +278,19 @@ internal class BrowserState(private val context: Context) {
         }
     }
 
+    fun retrySearch(tab: Tab) {
+        if (current != tab || tab.useWeb || !googleResults(tab.url)) return
+        load(tab.url, push = false, compatibility = true)
+    }
+
     fun toggleWeb() {
+        if (current.compatibility) {
+            current.compatibility = false
+            current.width = 0
+            current.height = 0
+            load(current.url, false)
+            return
+        }
         engine.select(!engine.web)
         activate(current)
     }
@@ -312,6 +330,7 @@ internal class BrowserState(private val context: Context) {
 
     fun record(tab: Tab) {
         if (disposed || tab !in tabs || !tab.url.startsWith("http")) return
+        if (standalone) return
         history.removeAll { it.url == tab.url }
         history.add(0, Entry(tab.displayTitle, tab.url))
         if (history.size > 250) history.removeAt(history.lastIndex)
@@ -319,6 +338,7 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun clear() {
+        access.reset()
         val cleared = runCatching {
             android.webkit.CookieManager.getInstance().removeAllCookies(null)
             android.webkit.WebStorage.getInstance().deleteAllData()
@@ -471,8 +491,13 @@ internal class BrowserState(private val context: Context) {
     }
 
     private fun stop(tab: Tab) {
+        tab.site = null
+        tab.lastTap = -5000L
+        access.cancel(tab)
         if (appPrompt?.tab == tab) appPrompt = null
         tab.web?.release()
+        tab.manifestName = null
+        tab.manifestStart = null
         tab.webText = ""
         tab.webHits = 0
         tab.media?.delete()
@@ -487,10 +512,15 @@ internal class BrowserState(private val context: Context) {
         }
     }
 
-    fun load(input: String, push: Boolean = true, restoreScroll: Int = 0) {
+    fun load(input: String, push: Boolean = true, restoreScroll: Int = 0, compatibility: Boolean = false) {
         val tab = current
         if (input.isNotBlank()) tab.web?.exportHistory()
         stop(tab)
+        if (tab.compatibility != compatibility) {
+            tab.width = 0
+            tab.height = 0
+        }
+        tab.compatibility = compatibility
         tab.recovery = false
         if (push && input != tab.url) {
             if (tab.url.isNotBlank()) tab.back.add(tab.url to (tab.scroll / tab.zoom).toInt())
@@ -527,7 +557,7 @@ internal class BrowserState(private val context: Context) {
     fun reload() {
         val web = current.web
         if (web == null || current.error.isNotEmpty()) {
-            if (current.loading) stop(current) else load(current.url, false)
+            if (current.loading) stop(current) else load(current.url, false, compatibility = current.compatibility)
         } else if (current.loading) {
             web.stopLoading()
             current.loading = false
@@ -551,6 +581,7 @@ internal class BrowserState(private val context: Context) {
             val (url, scroll) = current.back.removeAt(current.back.lastIndex)
             load(url, false, scroll)
         } else if (tabs.size > 1) close(selectedId)
+        else if (standalone) (context as android.app.Activity).finish()
         else home()
     }
 
@@ -573,7 +604,10 @@ internal class BrowserState(private val context: Context) {
         load("", false)
     }
     fun tap(x: Float, y: Float, left: Float, top: Float) {
-        if (!current.loading) send(current, hitRequest("tap", x, y, left, top).put("checkApps", true))
+        if (!current.loading) {
+            current.lastTap = android.os.SystemClock.elapsedRealtime()
+            send(current, hitRequest("tap", x, y, left, top).put("checkApps", true))
+        }
     }
 
     fun choose(indices: List<Int>) {
@@ -648,7 +682,7 @@ internal class BrowserState(private val context: Context) {
     }
 
     fun tick(tab: Tab) {
-        if (!disposed && appPrompt == null && tab == current && tab.pending && !tab.rendering && !tab.loading && tab.field == null && tab.media == null)
+        if (!disposed && appPrompt == null && tab.site == null && tab == current && tab.pending && !tab.rendering && !tab.loading && tab.field == null && tab.media == null)
             send(tab, request("tick"))
     }
 
@@ -660,8 +694,8 @@ internal class BrowserState(private val context: Context) {
         val ticket = ++tab.revision
         tab.rendering = true
         val op = body.getString("op")
-        tab.loading = op !in setOf("tick", "resize", "scroll", "pan")
-        tab.pending = false
+        tab.loading = op !in setOf("tick", "resize", "scroll", "pan", "permission")
+        if (op != "tick") tab.pending = false
         val width = tab.width
         val height = tab.height
         body.put("provider", provider)
@@ -672,6 +706,7 @@ internal class BrowserState(private val context: Context) {
             if (disposed || tab.revision != ticket) return@request
             tab.loading = false
             tab.rendering = false
+            tab.pending = meta.optBoolean("pending")
             blocked = meta.optInt("blocked")
             if (meta.has("error")) {
                 tab.error = meta.getString("error")
@@ -697,7 +732,6 @@ internal class BrowserState(private val context: Context) {
                 if (tab.frame == null) tab.error = "ダウンロード"
                 return@request
             }
-            tab.pending = meta.optBoolean("pending")
             if (meta.has("appLink")) {
                 offerApp(tab, meta.getString("appLink"))
                 return@request
@@ -710,6 +744,7 @@ internal class BrowserState(private val context: Context) {
                     !tab.frame?.text.isNullOrBlank()
                 if (tab.recovery) return@request
                 if (changed && op != "load") {
+                    tab.lastTap = -5000L
                     tab.back.add(tab.url to (tab.scroll / tab.zoom).toInt())
                     tab.forward.clear()
                     tab.horizontalScroll = 0
@@ -722,6 +757,11 @@ internal class BrowserState(private val context: Context) {
                 if (meta.has("scrollX")) tab.pendingScrollX = meta.getDouble("scrollX").toFloat()
                 if (meta.has("scroll")) tab.pendingScroll = meta.getDouble("scroll").toFloat()
                 tab.frame = frame
+                val site = meta.optJSONObject("site")
+                if (site != null && (site.optLong("document") != tab.site?.optLong("document") ||
+                    site.optLong("id") != tab.site?.optLong("id"))) {
+                    tab.site = site
+                } else if (site == null && changed) tab.site = null
                 if (op == "tap") {
                     tab.field = meta.takeIf { it.has("field") || it.has("options") || it.has("upload") }
                 }
@@ -730,6 +770,35 @@ internal class BrowserState(private val context: Context) {
                 if (needsResize(width, height, tab.width, tab.height, tab.field != null))
                     send(tab, request("resize"))
             }
+        }
+    }
+
+    fun handleSite(tab: Tab, site: JSONObject) {
+        if (tab !== current || tab.site !== site || disposed) return
+        val origin = siteOrigin(tab.url)
+        val data = site.getJSONObject("operation")
+        fun reply(value: String) {
+            if (tab.site !== site || disposed || tab !in tabs) return
+            tab.site = null
+            send(tab, request("permission", value).put("document", site.getLong("document")).put("id", site.getLong("id")))
+        }
+        if (origin == null) return reply("deny")
+        val notice = Capability.Notifications
+        when (data.getString("kind")) {
+            "query" -> reply(when (access.decision(origin, notice)) { true -> "allow"; false -> "deny"; null -> "ask" })
+            "queryCopy" -> reply(if (access.decision(origin, Capability.Copy) == false) "deny" else "ask")
+            "request" -> {
+                val recent = android.os.SystemClock.elapsedRealtime() - tab.lastTap in 0L until 5000L
+                tab.lastTap = -5000L
+                if (!recent && access.decision(origin, notice) == null) reply("ask")
+                else access.request(tab, origin, setOf(notice), site) { reply(if (it) "allow" else "deny") }
+            }
+            "notify" -> reply(if (access.notify(tab, origin, data.getString("title"), data.getString("body"))) "done" else "deny")
+            "copy" -> access.request(tab, origin, setOf(Capability.Copy), site) {
+                val copied = it && tab.site === site && runCatching { copy(data.getString("text")) }.isSuccess
+                reply(if (copied) "done" else "deny")
+            }
+            else -> reply("deny")
         }
     }
 

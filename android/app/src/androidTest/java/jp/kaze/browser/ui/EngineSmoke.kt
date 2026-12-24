@@ -85,6 +85,23 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                             section{height:800px}a{display:block;position:sticky;top:0;height:50px;background:red}
                             footer{height:400px;background:green}</style>
                             <section><div style="height:80px"></div><a href="/next"></a></section><footer></footer>"""
+                        else if (request.startsWith("GET /delayed-summary ")) """
+                            <!doctype html><meta name="viewport" content="width=device-width">
+                            <style>body{margin:0}header{height:210px}article{background:#eef3fa;min-height:32px}</style>
+                            <header>Google AI モード すべて 画像 動画</header><article id="result"></article>
+                            <script>
+                            setTimeout(() => fetch('/summary-text').then(r => r.text()).then(text => {
+                                setTimeout(() => { document.getElementById('result').textContent = text; }, 80);
+                            }), 150);
+                            </script>"""
+                        else if (request.startsWith("GET /summary-text ")) "AI による概要：検索結果の読み込みが完了しました。これは遅延表示を確認するテストです。"
+                        else if (request.startsWith("GET /permission ")) """
+                            <!doctype html><title>Waiting</title><p>Permissions</p><script>
+                            Notification.requestPermission().then(value => {
+                                document.title = value;
+                                if (value === "granted") new Notification("Test", {body: "Body"});
+                            });
+                            </script>"""
                         else if (request.startsWith("GET /range ")) """
                             <!doctype html><p id="sample">Hayate日本語</p><script>
                             const node = document.getElementById('sample').firstChild;
@@ -146,6 +163,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                 op: String, value: String = url, width: Int = 360, height: Int = 640,
                 zoom: Int = 1, left: Int = 0, top: Int = 0,
                 x: Int = 12, y: Int = 40, hitViewport: Boolean = false, localScroll: Boolean = false,
+                site: JSONObject? = null,
             ): Pair<JSONObject, Frame?> {
                 val queue = ArrayBlockingQueue<Pair<JSONObject, Frame?>>(1)
                 val body = JSONObject().put("profile", profile.path).put("op", op).put("value", value)
@@ -153,6 +171,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
                     .put("density", 3).put("w", width).put("h", height).put("x", x).put("y", y)
                     .put("zoom", zoom).put("scrollX", left).put("scroll", top)
                     .put("hitViewport", hitViewport).put("localScroll", localScroll)
+                if (site != null) body.put("document", site.getLong("document")).put("id", site.getLong("id"))
                 NativeEngine.request(1, body) { meta, frame -> queue.put(meta to frame) }
                 return checkNotNull(queue.poll(90, TimeUnit.SECONDS)) { "Timeout: $op" }
             }
@@ -177,6 +196,25 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(field.optString("field") == "Start") { field }
             val submitted = send("edit", "Android").first
             check(submitted.optString("title") == "Submitted") { submitted }
+            val (initialSummary, skeleton) = send("load", url + "delayed-summary")
+            check(initialSummary.optBoolean("pending") && skeleton?.hasResultsText == false) { initialSummary }
+            var summary = skeleton
+            for (attempt in 1..40) {
+                Thread.sleep(50)
+                val (update, painted) = send("tick")
+                if (painted != null) summary = painted
+                if (summary?.hasResultsText == true || !update.optBoolean("pending")) break
+            }
+            check(summary?.hasResultsText == true && summary.text.contains("遅延表示")) { summary?.text.toString() }
+            val stale = send("load", url + "permission").first.getJSONObject("site")
+            val prompt = send("load", url + "permission").first.getJSONObject("site")
+            check(prompt.getLong("document") != stale.getLong("document"))
+            check(send("permission", "allow", site = stale).second == null)
+            val granted = send("permission", "allow", site = prompt).first
+            check(granted.getString("title") == "granted") { granted }
+            val notification = granted.getJSONObject("site")
+            check(notification.getJSONObject("operation").getString("body") == "Body")
+            check(!send("permission", "done", site = notification).first.has("site"))
             val range = send("load", url + "range").first
             check(range.optString("title") == "RangeOK") { range }
             val wide = checkNotNull(send("load", url + "wide").second)
@@ -241,7 +279,7 @@ private fun runSmoke(root: java.io.File): Pair<Int, Bundle> {
             check(send("load", "file:///invalid").first.has("error"))
             check(!send("clear").first.has("error"))
         }
-        result.putString("stream", "PASS: tab session, DOM Range, JNI, HTTP, JS, CSS, paint, touch, navigation, form submission, extension registry, URL policy, clear")
+        result.putString("stream", "PASS: delayed summary, permissions, tab session, DOM Range, JNI, HTTP, JS, CSS, paint, touch, navigation, form submission, extension registry, URL policy, clear")
         Activity.RESULT_OK
     } catch (failure: Throwable) {
         result.putString("stream", failure.stackTraceToString())

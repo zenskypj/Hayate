@@ -14,6 +14,7 @@ pub(crate) fn is_private() -> bool {
     false
 }
 
+use crate::browser::permissions::{Decision, Kind, Operation, Request, Result as PermissionResult};
 use crate::{
     browser::{self, Network, Page, Submission, cookies::CookieJar},
     css::Viewport,
@@ -65,6 +66,8 @@ struct Tab {
     visual: crate::js::VisualViewport,
     layout_width: Option<f64>,
     retry_layout: bool,
+    document_id: usize,
+    permissions: std::collections::VecDeque<Request>,
 }
 struct Session {
     network: Network,
@@ -273,6 +276,8 @@ impl Session {
             visual: Default::default(),
             layout_width: None,
             retry_layout: false,
+            document_id: 0,
+            permissions: Default::default(),
         });
         if matches!(op, "load" | "resize") {
             tab.layout_width = None;
@@ -280,10 +285,11 @@ impl Session {
         }
         let mut viewport =
             crate::layout::mobile::viewport(device, tab.layout_width.unwrap_or(device.width));
-        let network = tab
+        let mut network = tab
             .network
             .with_viewport(viewport)
             .mobile_preferences(desktop, req["provider"].as_str());
+        network.site_permissions = true;
         if op == "resolve" {
             let url = browser::address_with_search(value, &network.preferences())?;
             return Ok(packet(json!({"url":url}), None));
@@ -317,6 +323,28 @@ impl Session {
             );
         }
         let page = tab.page.as_mut().ok_or("ページを再読み込みしてください")?;
+        // Request IDs are local to a JS realm. Never resolve a reply in a replacement page.
+        if op == "permission" {
+            if req["document"] != tab.document_id
+                || tab.permissions.front().is_none_or(|r| req["id"] != r.id)
+            {
+                return Ok(packet(json!({"pending": true}), None));
+            }
+            let request = tab.permissions.pop_front().unwrap();
+            let result = match (&request.operation, value) {
+                (Operation::AskNotifications | Operation::Query(_), "allow") => {
+                    PermissionResult::Decision(Decision::Allow)
+                }
+                (Operation::AskNotifications | Operation::Query(_), "ask") => {
+                    PermissionResult::Decision(Decision::Ask)
+                }
+                (Operation::Notify { .. } | Operation::ClipboardWrite(_), "done") => {
+                    PermissionResult::Complete
+                }
+                _ => PermissionResult::Denied,
+            };
+            page.scripts().resolve_site_permission(request.id, result);
+        }
         if op == "saveSource" {
             let download = page.save_html_source().ok_or("HTML を保存できません")?;
             meta["download"] = json!(download.name);
@@ -621,6 +649,7 @@ impl Session {
                     || paint
                     || fetch
                     || timers
+                    || page.scripts().has_site_permission_requests()
                     || page.scripts().has_navigation())
                 {
                     return Ok(packet(
@@ -707,6 +736,9 @@ impl Session {
             network.refresh_assets(page, cancel);
             (layout, retry) = page.render_layout(viewport, &mut measurer, density());
         }
+        if !desktop && crate::layout::mobile::search::compact(&mut layout, page.document(), page.url()) {
+            meta["repeatedOverview"] = json!(true);
+        }
         let position = layout.clamp_scroll(
             viewport,
             requested.unwrap_or([page.viewport_left(), tab.scroll]),
@@ -722,6 +754,29 @@ impl Session {
         meta["title"] = json!(page.title());
         meta["url"] = json!(page.url());
         meta["height"] = json!(layout.container.height.max(viewport.height));
+        if op == "load" || navigated {
+            static NEXT_DOCUMENT: AtomicUsize = AtomicUsize::new(1);
+            tab.document_id = NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed);
+            tab.permissions.clear();
+        }
+        tab.permissions
+            .extend(page.scripts().take_site_permission_requests());
+        if let Some(request) = tab.permissions.front() {
+            let operation = match &request.operation {
+                Operation::AskNotifications => json!({"kind":"request"}),
+                Operation::Notify { title, body } => {
+                    json!({"kind":"notify","title":title,"body":body})
+                }
+                Operation::ClipboardWrite(text) if text.len() <= 65536 => {
+                    json!({"kind":"copy","text":text})
+                }
+                Operation::Query(Kind::Notifications) => json!({"kind":"query"}),
+                Operation::Query(Kind::ClipboardWrite) => json!({"kind":"queryCopy"}),
+                _ => json!({"kind":"deny"}),
+            };
+            meta["site"] =
+                json!({"id":request.id,"document":tab.document_id,"operation":operation});
+        }
         tab.retry_layout = retry;
         meta["pending"] = json!(retry || pending(page));
         if op == "tick"
@@ -735,13 +790,14 @@ impl Session {
         Ok(packet(meta, tab.layout.as_ref()))
     }
 }
-fn pending(page: &Page) -> bool {
+fn pending(page: &mut Page) -> bool {
     page.has_pending_images()
         || page.has_pending_fetch()
         || page.next_timer_delay().is_some()
         || page.next_embedded_task_delay().is_some()
         || page.animation_frame_delay().is_some()
         || page.intersection_sample_delay().is_some()
+        || page.scripts().has_site_permission_requests()
 }
 
 // stacker 0.1.25 uses its fallback backend on Android and otherwise moves

@@ -1,6 +1,7 @@
 //! Mobile layout width and document extents in CSS pixels.
 use super::{FragmentKind, LayoutPage, Viewport};
 use crate::html::Document;
+pub(crate) mod search;
 
 pub(crate) fn width_hint(doc: &Document, device: f64) -> Option<f64> {
     let content = doc.walk(Document::ROOT).find_map(|(_, node)| {

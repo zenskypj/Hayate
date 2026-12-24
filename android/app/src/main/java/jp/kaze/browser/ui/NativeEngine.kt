@@ -87,7 +87,8 @@ internal object NativeEngine {
                     },
                     meta.getJSONArray("userScroll").getBoolean(0),
                     meta.getJSONArray("userScroll").getBoolean(1),
-                    body.optInt("h").toFloat() / body.optInt("w").coerceAtLeast(1)
+                    body.optInt("h").toFloat() / body.optInt("w").coerceAtLeast(1),
+                    meta.optBoolean("repeatedOverview")
                 ) else null
                 if (frame != null && meta.optBoolean("checkBlank")) {
                     meta.put("blank", frame.whiteViewport(body.optInt("w"), body.optInt("h")))
@@ -227,7 +228,8 @@ private fun ByteBuffer.rect() = RectF(float, float, float, float)
 // without parsing HTML, crossing JNI or rebuilding bitmaps on the UI thread.
 internal class Frame(
     data: ByteBuffer, val height: Float, val layoutWidth: Float, val contentWidth: Float,
-    val panels: List<ScrollPanel>, val userScrollX: Boolean, val userScrollY: Boolean, viewportRatio: Float
+    val panels: List<ScrollPanel>, val userScrollX: Boolean, val userScrollY: Boolean, viewportRatio: Float,
+    val repeatedOverview: Boolean
 ) {
     private val recordedX = data.float
     private val recordedY = data.float
@@ -256,6 +258,10 @@ internal class Frame(
         }
     }
     val text = StringBuilder()
+    // A search header and loading bars are not result text. Check only the
+    // opening viewport, ignoring related searches and footers far below it.
+    var hasResultsText = false
+        private set
     // Sample the opening viewport on the engine worker. Text can still be
     // present in the display list beneath a white overlay or transparent group.
     fun whiteViewport(width: Int, height: Int): Boolean {
@@ -279,6 +285,7 @@ internal class Frame(
         return bounds.getOrNull(if (index >= 0) index else -index - 2)
     }
     init {
+        var bodyCharacters = 0
         val bitmaps = ArrayList<Bitmap>()
         var pixelBuffer = ByteArray(0)
         val w = ceil(contentWidth).toInt().coerceIn(1, 16384)
@@ -395,6 +402,11 @@ internal class Frame(
                         offsets.add(text.length)
                         bounds.add(r)
                         text.append(run)
+                        if (!hasResultsText && r.top >= layoutWidth * viewportRatio * .30f &&
+                            r.top < layoutWidth * viewportRatio && r.right > 0f && r.left < layoutWidth) {
+                            bodyCharacters += run.trim().length
+                            hasResultsText = bodyCharacters >= 32
+                        }
                     }
                 }
                 4 -> {
