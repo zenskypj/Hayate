@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Hayate v0.5.0 — Super Fast!</title>
 <link rel="icon" href="assets/v050/mark.png">
+<link rel="stylesheet" href="assets/v040/contact.css">
 <style>
 @font-face{font-family:Rush;src:url(assets/v050/Lato-BlackItalic.ttf)}
 *{box-sizing:border-box}
@@ -202,6 +203,63 @@ footer{flex-wrap:wrap}
 .stable-strip div{width:100%}
 .stable{width:100%}
 }
+/* Fit the visible viewport, including mobile browser controls. */
+.sky{min-height:100vh;min-height:100dvh;display:grid;grid-template-rows:auto 1fr}
+.sky header{margin-block:0;height:clamp(56px,10dvh,89px)}
+.hero{margin-block:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:2dvh 0 5dvh}
+.hero>*{flex-shrink:0}
+.bird{top:48%;transform:translateY(-50%) rotate(-4deg);width:min(56%,83dvh)}
+h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px)}
+.lead{margin-bottom:min(3dvh,28px)}
+.hero .countdown{margin-top:min(2.6dvh,24px)}
+@media(max-width:760px) and (orientation:portrait){
+ .sky header{height:clamp(54px,9dvh,78px)}
+ .hero{padding:1dvh 0 3dvh}
+ .headline{position:relative;width:100%;padding-bottom:min(37vw,20dvh);margin-block:2.5dvh}
+ h1{font-size:min(24vw,13dvh);margin:0}
+ .bird{width:min(58%,31dvh);right:-4%;top:auto;bottom:0;transform:rotate(-4deg)}
+ .lead{font-size:min(5.3vw,3.1dvh)}
+}
+@media(orientation:landscape) and (max-height:600px){
+ .sky header{height:clamp(50px,13dvh,62px)}
+ .hero{padding:1dvh 0 2dvh}
+ .hero .version{font-size:clamp(12px,3dvh,16px)}
+ .bird{width:min(48%,78dvh)}
+ h1{font-size:min(13vw,16dvh);margin:2dvh 0 3dvh}
+ .lead{font-size:clamp(14px,4dvh,21px);margin-bottom:2dvh}
+ .actions{gap:16px}
+ .actions>*{font-size:13px}
+ .actions .pill{padding:7px 14px}
+ .hero .countdown{padding:6px 10px;font-size:12px;gap:10px;width:min(340px,100%);justify-content:space-between}
+ .hero .digits{width:49%;padding:5px}
+ .hero time{font-size:10px}
+}
+@media(max-height:380px) and (orientation:landscape){
+ .hero .countdown{width:min(300px,100%);margin-top:6px;padding:4px 9px}
+ .hero .digits{width:44%}
+ .hero .lead{line-height:1.3}
+ .hero h1{font-size:14dvh}
+}
+#contact{--rule:#cdd9ed;--surface:#f3f7ff;--paper:white;--muted:#50617f;--yellow:var(--blue)}
+#contact .contact-grid{max-width:none;margin-top:28px}
+#contact .contact-grid p:first-child{margin-top:0}
+#contact svg{stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round}
+#contact-form button:hover{background:#103bbb}
+#contact [data-copy].copied{color:var(--blue)}
+#contact [hidden]{display:none}
+.sky .lead{font-size:clamp(17px,1.85vw,27px);letter-spacing:0}
+@media(max-width:1100px){.sky nav{gap:14px;font-size:13px}}
+@media(max-width:920px){.sky nav a[href="#layout"],.sky nav a[href="#pv"]{display:none}}
+@media(max-width:760px){.sky .lead{font-size:min(4.8vw,23px)}}
+@media(orientation:landscape) and (max-height:600px){.sky .lead{font-size:clamp(13px,2.3vw,19px)}}
+@media(orientation:portrait) and (max-height:565px){
+ .hero .headline{margin-block:1.5dvh;padding-bottom:17dvh}
+ .hero .bird{width:26dvh}
+ .hero h1{font-size:12dvh}
+ .hero .lead{margin-bottom:8px}
+}
+@media(max-width:760px){.sky nav a[href="#contact"]{display:inline;font-size:12px}.sky nav{gap:12px}}
+@media(max-width:365px){.sky nav{gap:8px}.sky nav .pill{padding-inline:10px}.sky .brand{font-size:21px;gap:4px}.sky .brand img{width:28px}}
 </style>
 <div class="sky">
 <svg class="wind" viewBox="0 0 1440 740" preserveAspectRatio="none" aria-hidden="true">
@@ -218,12 +276,11 @@ footer{flex-wrap:wrap}
 <path fill="#eeff64" d="M326 710L840 461L836 476ZM1274 220L1440 137V143ZM848 692L1217 531L1209 540Z"/>
 </svg>
 <header class="wrap"><a class="brand" href="#"><img src="assets/v050/mark.png" alt="">Hayate</a>
-<nav><a href="#speed">速度比較</a><a href="#pv">PV</a><a href="#memory">メモリ</a><a href="#layout">互換性</a><a class="pill" href="#download">ダウンロード ↓</a></nav></header>
+<nav><a href="#speed">速度比較</a><a href="#pv">PV</a><a href="#memory">メモリ</a><a href="#layout">互換性</a><a href="#contact">ご意見</a><a class="pill" href="#download">ダウンロード ↓</a></nav></header>
 <div class="wrap hero">
-<img class="bird" src="assets/v050/mark.png" alt="">
 <div class="version">Hayate Browser　v0.5.0</div>
-<h1>Super <i>Fast!</i></h1>
-<div class="lead">いつものページを、もっと速く。</div>
+<div class="headline"><img class="bird" src="assets/v050/mark.png" alt=""><h1>Super <i>Fast!</i></h1></div>
+<div class="lead">シンプルさはそのままに、もっと速く。</div>
 <div class="actions"><a class="pill" href="#speed">速さを比べる <span>↓</span></a><button class="play" id="watch">PVを見る（46秒）</button></div>
 <a hidden class="countdown before-open" href="#download"><span>v0.5.0 公開まで<time datetime="2026-12-24T22:00:00+09:00">2026.12.24 22:00 JST</time></span><span class="digits" role="timer"></span></a>
 </div></div>
@@ -259,6 +316,10 @@ footer{flex-wrap:wrap}
 <div class="pair"><figure><figcaption>v0.4.0</figcaption><img src="assets/v050/4.png" alt="以前の表の表示"></figure><figure><figcaption>v0.5.0</figcaption><img src="assets/v050/5.png" alt="罫線と配置を改善した表"></figure></div></div></section>
 <section class="wrap cpu"><div><div class="label">JavaScript</div><h2>CPU時間も短縮。</h2><p>CPU時間は数値3万件を配列に追加して合計する処理で、CLIの起動を含む各版20回の中央値です。</p>
 </div><div class="stats"><div><strong>v0.4.0 比</strong><b>−37.9%</b>52.806 → 32.796 ms</div></div></section>
+<section class="tint"><div class="wrap split">
+<div><div class="label">Truly Simple.</div><h2>使う機能を、自分で選ぶ。</h2></div>
+<div><p>これまでと同じように、設定の「モジュールストア」で使う機能を選べます。タブバーやブックマークバーを外せば、画面に残るのは一段のツールバーと、いま読んでいるページだけ。</p></div>
+</div></section>
 <section class="end" id="download"><div class="wrap">
 <div class="label">Hayate Browser</div><h2>ダウンロード</h2>
 <p id="availability" aria-live="polite">PC 版 v0.5.0 ／ 12月24日 22:00 JST 解禁</p>
@@ -280,8 +341,75 @@ footer{flex-wrap:wrap}
 <p>Windows 版は未署名です。Linux 版の実行には Landlock が必要です。</p>
 <div class="links"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.4.4">リリースノート ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.4/SHA256SUMS">PC 版 SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.4.4/SHA256SUMS-Android-mobile.3.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
 </div></section>
+  <section id="contact" class="wrap" aria-labelledby="contact-title">
+    <div class="label">Hayate Browser</div>
+    <h2 id="contact-title">ご意見・ご質問</h2>
+    <div class="contact-grid">
+      <div>
+        <p>Hayate や他社のブラウザー、HeSearch をはじめとする検索エンジンについて、質問や疑問、使いづらい点、不満、機能のご要望をお寄せください。ウェブ全体への期待や、こんなことができたらというアイデアも歓迎します。</p>
+        <h3>メールでの送付先</h3>
+        <a id="contact-email" href="mailto:askey-zs@outlook.jp">askey-zs@outlook.jp</a> <button type="button" hidden data-copy="contact-email" aria-label="メールアドレスをコピー"></button><span role="status"></span>
+      </div>
+      <form id="contact-form" hidden>
+        <label for="contact-topic">話題</label>
+        <select id="contact-topic">
+          <option>Hayate Browser</option>
+          <option data-picker="browser">他社のブラウザー</option>
+          <option data-picker="engine">検索エンジン</option>
+          <option>ウェブ全体</option>
+        </select>
+        <fieldset class="service-fields" id="browser-fields" hidden disabled>
+          <legend>ブラウザー名</legend>
+          <div id="browser-picker">
+            <label class="service-filter" for="browser-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input id="browser-search" type="search" autocomplete="off" aria-label="名前で絞り込み"
+                placeholder="名前で検索" aria-controls="browser-list">
+              <span id="browser-count" role="status"></span>
+            </label>
+            <select id="browser-list" aria-label="ブラウザーを選択" required>
+              <option value="">一覧から選択</option>
+            </select>
+          </div>
+          <div id="custom-browser" hidden>
+            <input type="text" id="browser-name" maxlength="120" required disabled
+              aria-label="ブラウザー名を入力" placeholder="ブラウザー名を入力">
+          </div>
+          <label class="contact-choice"><input type="checkbox" id="browser-other"> その他のブラウザー（自由記入）</label>
+        </fieldset>
+        <fieldset class="service-fields" id="engine-fields" hidden disabled>
+          <legend>検索エンジン名</legend>
+          <div id="engine-picker">
+            <label class="service-filter" for="engine-search">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input id="engine-search" type="search" autocomplete="off" aria-label="名前で絞り込み"
+                placeholder="名前で検索" aria-controls="engine-list">
+              <span id="engine-count" role="status"></span>
+            </label>
+            <select id="engine-list" aria-label="検索エンジンを選択" required>
+              <option value="">一覧から選択</option>
+            </select>
+          </div>
+          <div id="custom-engine" hidden>
+            <input type="text" id="engine-name" maxlength="120" required disabled
+              aria-label="検索エンジン名を入力" placeholder="検索エンジン名を入力">
+          </div>
+          <label class="contact-choice"><input type="checkbox" id="engine-other"> その他の検索エンジン（自由記入）</label>
+        </fieldset>
+        <label for="contact-body">ご意見・ご質問</label>
+        <textarea id="contact-body" rows="5" required aria-describedby="contact-help"></textarea>
+        <fieldset>
+          <legend>このメールに返信してもよいですか？</legend>
+          <label class="contact-choice"><input type="radio" name="reply" value="yes" required checked> 返信してもよい</label>
+          <label class="contact-choice"><input type="radio" name="reply" value="no"> 返信しないでほしい</label>
+        </fieldset>
+        <p id="contact-help">メールアプリで下書きを確認して送信してください。アプリが開かない場合は、本文をコピーして記載のメールアドレスにお送りください。</p>
+        <button type="submit">メールアプリで下書きを開く</button>
+      </form>
+    </div>
+  </section>
 </main>
-<footer class="wrap"><a href="./en/" lang="en">English</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/guide/README.md">利用ガイド</a><a href="./archive/v0.4.4/">旧サイト</a><a href="https://github.com/zenskypj/Hayate/issues">フィードバック</a><a href="https://github.com/zenskypj/Hayate">Hayate on GitHub ↗</a><details><summary>PVのクレジット</summary>
+<footer class="wrap"><a href="#contact">ご意見・ご質問</a><a href="./en/" lang="en">English</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/guide/README.md">利用ガイド</a><a href="./archive/v0.4.4/">旧サイト</a><a href="https://github.com/zenskypj/Hayate/issues">不具合の報告</a><a href="https://github.com/zenskypj/Hayate">Hayate on GitHub ↗</a><details><summary>PVのクレジット</summary>
 <p><a href="https://ja.wikipedia.org/wiki/メインページ">日本語版ウィキペディア「メインページ」</a> 各執筆者の本文を抜粋・縮小し、比較画面に合成。<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>。Wikipedia とロゴは Wikimedia Foundation の商標。</p>
 <p>- <a href="https://commons.wikimedia.org/wiki/File:Cave_26,_Ajanta.jpg">Cave 26, Ajanta.jpg</a> © Dey.sandip、<a href="https://commons.wikimedia.org/wiki/File:Amarube_bridge_20110812.jpg">Amarube bridge 20110812.jpg</a> © Rsa。画面内に縮小。写真部分は <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>。</p>
 <p>- <a href="https://commons.wikimedia.org/wiki/File:Amarube-tekkyo_bridge-1.JPG">Amarube-tekkyo bridge-1.JPG</a> Fe-Taq、パブリックドメイン。</p>
@@ -479,4 +607,7 @@ function burst(panel){
 })()
 
 </script>
+<script src="assets/v040/browsers.js"></script>
+<script src="assets/v040/search-engines.js"></script>
+<script src="assets/v040/contact.js"></script>
 </html>
