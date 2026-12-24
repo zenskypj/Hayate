@@ -964,8 +964,10 @@ mod tests {
 
     #[test]
     fn effects_do_not_depend_on_the_visible_part() {
+        // Cairo can rasterize LCD glyph fringes differently when the run is
+        // clipped. Compare the blurred shadow independently of that foreground.
         let source = "<div style='padding: 9px; perspective: 300px'>
-            <b style='font: 30px serif; text-shadow: 3px 2px 5px red'>Shadow</b>
+            <b style='font: 30px serif; color: transparent; text-shadow: 3px 2px 5px red'>Shadow</b>
             <i style='display: block; width: 90px; height: 20px; background: green;
                 filter: blur(5px) drop-shadow(8px 9px 4px blue)'></i>
             <i style='display: block; width: 90px; height: 30px; background: conic-gradient(red, blue)'></i>
@@ -991,6 +993,16 @@ mod tests {
                     None,
                 )
                 .unwrap();
+            if area == [0, 0, 60, 50] {
+                assert!(
+                    part.chunks_exact(4).any(|pixel| {
+                        let [_, r, g, b] =
+                            u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
+                        r > g && r > b
+                    }),
+                    "the red text shadow must be visible in the first clip"
+                );
+            }
             for row in y..y + height {
                 for column in x..x + width {
                     let at = ((row * 200 + column) * 4) as usize;
