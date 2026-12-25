@@ -179,6 +179,12 @@ jobs:
         run: |
           cd release-assets
           sha256sum --check SHA256SUMS
+          # A manually reviewed release may have been published during the build.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "Release or draft already exists for $GITHUB_REF_NAME. Keeping the verified build in the workflow artifacts."
+            exit 0
+          fi
           cat >> RELEASE_NOTES.md <<'EOF'
 
           ### Release review
@@ -190,5 +196,5 @@ jobs:
           native-source links before publishing. Code signing is not configured.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --draft --title "Kaze Browser $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
+            --draft --title "Hayate Browser $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
             ./*.AppImage ./*.deb ./*.exe ./SHA256SUMS ./OPEN_SOURCE_LICENSES.html ./NATIVE_LICENSE_NOTICES.tar.gz

@@ -1,4 +1,4 @@
-name: Nightly conformance sample
+name: Nightly conformance
 
 on:
   schedule:
@@ -116,4 +116,78 @@ jobs:
           name: conformance-results
           path: conformance-results/
           retention-days: 90
+          if-no-files-found: warn
+
+  test262-full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_RELEASE_LTO: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Read Test262 pin
+        id: pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re
+          revision = json.load(open('tools/ci/corpora.json'))['test262']
+          assert re.fullmatch('[0-9a-f]{40}', revision)
+          print(f'revision={revision}')
+          PY
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: tc39/test262
+          ref: ${{ steps.pin.outputs.revision }}
+          path: .ci-corpora/test262
+          persist-credentials: false
+      - name: Build release adapter
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libgtk-3-0t64 libpulse0 python3-yaml
+          cargo build --locked --release --example test262
+      - name: Run all Test262 variants including async tests
+        run: |
+          mkdir test262-full
+          status=0
+          /usr/bin/python3 tools/check_js.py .ci-corpora/test262 test \
+            --adapter target/release/examples/test262 --jobs 2 --run-async --timeout 30 \
+            --json-lines test262-full/cases.jsonl --json test262-full/report.json || status=$?
+          if (( status > 1 )); then exit "$status"; fi
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, subprocess
+          from collections import Counter
+          from pathlib import Path
+          report = json.load(open('test262-full/report.json'))
+          revision = json.load(open('tools/ci/corpora.json'))['test262']
+          # Compare against the commit tree, so an accidental sparse checkout
+          # cannot silently turn this job into another sample.
+          paths = subprocess.check_output([
+              'git', '-C', '.ci-corpora/test262', 'ls-tree', '-rz', '--name-only',
+              revision, '--', 'test'
+          ]).decode().split('\0')
+          expected = {p for p in paths if p.endswith('.js') and '_FIXTURE' not in Path(p).name}
+          records = report['results']
+          variants = {(r['path'], r['variant']) for r in records}
+          counts = report['counts']
+          print(f"### Test262 ({report['selected_files']} files, {report['variants']} variants)")
+          for name, count in counts.items():
+              print(f"- {name} {count}")
+          if (report['test262_revision'] != revision or not report['run_async']
+                  or len(expected) != report['selected_files'] or {p for p, _ in variants} != expected
+                  or len(variants) != len(records) or len(records) != report['variants']
+                  or Counter(r['status'] for r in records) != Counter(counts)
+                  or not counts['passed']
+                  or any(counts[key] for key in ('harness_error', 'runner_error', 'timeout', 'crash'))):
+              raise SystemExit(1)
+          PY
+      - name: Preserve full Test262 results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: test262-full
+          path: test262-full/
+          retention-days: 14
           if-no-files-found: warn
