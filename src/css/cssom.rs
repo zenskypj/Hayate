@@ -879,38 +879,28 @@ pub(crate) fn serialize(declarations: &[Declaration]) -> String {
     output
 }
 
-pub(crate) fn valid_selector_text(text: &str, nested: bool) -> Option<String> {
-    let (parts, balanced) = syntax::group_with_balance(text);
-    if !balanced {
-        return None;
-    }
+mod selector;
+pub(crate) use super::selectors::{Namespaces, namespace_declaration};
+pub(crate) use selector::{namespace_text, selector_text};
+
+pub(crate) fn valid_selector(
+    parts: &[Component],
+    nested: bool,
+    namespaces: Option<&Namespaces>,
+) -> bool {
     if nested {
-        super::selectors::nested_selectors(&parts, &std::sync::Arc::from([]))?;
+        super::selectors::nested_selectors(parts, &std::sync::Arc::from([]), namespaces).is_some()
     } else {
-        super::parse_selector_list(&parts)?;
+        super::selectors::stylesheet_selectors(parts, namespaces).is_some()
     }
-    Some(selector_text(&parts, nested))
 }
 
-pub(crate) fn selector_text(parts: &[Component], nested: bool) -> String {
-    fn contains_parent(items: &[Component]) -> bool {
-        items.iter().any(|v| match v {
-            Component::Token(Token::Delim('&')) => true,
-            Component::Function { arguments, .. } => contains_parent(arguments),
-            _ => false,
-        })
-    }
-    parts
-        .split(|v| matches!(v, Component::Token(Token::Comma)))
-        .map(|items| {
-            let text = serialize_components(items);
-            let text = text.trim();
-            if nested && (text.starts_with(['>', '+', '~']) || !contains_parent(items)) {
-                format!("& {text}")
-            } else {
-                text.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+pub(crate) fn valid_selector_text(
+    text: &str,
+    nested: bool,
+    namespaces: Option<&Namespaces>,
+) -> Option<String> {
+    let (parts, balanced) = syntax::group_with_balance(text);
+    (balanced && valid_selector(&parts, nested, namespaces))
+        .then(|| selector_text(&parts, nested, namespaces))
 }

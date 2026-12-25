@@ -179,9 +179,11 @@ def exercise_wide():
     finally:
         x('keyup', 'Shift_L')
     check(48, 0, 'page', 72, 200, blue)
-    x('key', 'Right')
+    # Closing find must return keyboard scrolling to the page.
+    x('key', 'ctrl+f', 'Escape', 'Right')
     check(96, 0, 'page', 12, 200, blue)
-    x('key', 'Left')
+    # Cancel an empty address edit, then leave the restored address.
+    x('key', 'ctrl+l', 'BackSpace', 'Escape', 'Escape', 'Left')
     check(48, 0, 'page', 12, 200, green)
     for start, middle, end in [
         ((55, height - 6), (width // 2, height - 6), (width - 2, height - 6)),

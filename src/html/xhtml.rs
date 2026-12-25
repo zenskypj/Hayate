@@ -82,13 +82,8 @@ pub(crate) fn parse_xml_with_scripts(
         let kind = match node.node_type() {
             roxmltree::NodeType::Element => {
                 let tag = node.tag_name();
-                let namespace = match tag.namespace() {
-                    Some("http://www.w3.org/1999/xhtml") => Namespace::Html,
-                    Some("http://www.w3.org/2000/svg") => Namespace::Svg,
-                    Some("http://www.w3.org/1998/Math/MathML") => Namespace::MathMl,
-                    _ => Namespace::Other,
-                };
-                let attributes = node
+                let namespace = Namespace::from_uri(tag.namespace().unwrap_or_default());
+                let mut attributes: Vec<_> = node
                     .attributes()
                     .map(|attribute| {
                         let namespace = attribute.namespace().map(AttributeNamespace::from_uri);
@@ -99,6 +94,22 @@ pub(crate) fn parse_xml_with_scripts(
                         }
                     })
                     .collect();
+                // roxmltree reports in-scope namespaces separately from
+                // attributes. Materialize declarations introduced here only.
+                for ns in node.namespaces() {
+                    if node.parent_element().is_some_and(|parent| {
+                        parent.lookup_namespace_uri(ns.name()) == Some(ns.uri())
+                    }) {
+                        continue;
+                    }
+                    attributes.push(Attribute {
+                        namespace: Some(AttributeNamespace::Xmlns),
+                        name: ns
+                            .name()
+                            .map_or_else(|| "xmlns".to_owned(), |prefix| format!("xmlns:{prefix}")),
+                        value: ns.uri().to_owned(),
+                    });
+                }
                 NodeKind::Element {
                     namespace,
                     name: tag.name().to_owned(),
@@ -118,10 +129,17 @@ pub(crate) fn parse_xml_with_scripts(
         };
         let template = matches!(&kind, NodeKind::Element { namespace: Namespace::Html, name, .. } if name == "template");
         let mut parent = document.insert(parent, None, kind);
-        if document.node(parent).namespace() == Some(Namespace::Other)
-            && let Some(uri) = node.tag_name().namespace()
-        {
-            document.set_node_namespace(parent, uri);
+        if node.is_element() {
+            // Multiple prefixes may denote the same URI. The source QName
+            // identifies the prefix actually used on this element.
+            let qualified = source[node.range().start + 1..]
+                .split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+                .next()
+                .unwrap_or_default();
+            let prefix = qualified.split_once(':').map(|(prefix, _)| prefix);
+            if prefix.is_some() || document.node(parent).namespace() == Some(Namespace::Other) {
+                document.set_node_namespace(parent, node.tag_name().namespace(), prefix);
+            }
         }
         if !inert
             && document.node(parent).name() == Some("script")

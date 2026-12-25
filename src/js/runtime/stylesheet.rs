@@ -54,6 +54,8 @@ impl LiveRule {
             self.kind,
             "CSSNestedDeclarations"
                 | "CSSRule"
+                | "CSSImportRule"
+                | "CSSNamespaceRule"
                 | "CSSPropertyRule"
                 | "CSSFontFaceRule"
                 | "CSSFontPaletteValuesRule"
@@ -134,6 +136,8 @@ impl Realm {
             ("CSSStartingStyleRule", "CSSGroupingRule"),
             ("CSSNestedDeclarations", "CSSRule"),
             ("CSSPropertyRule", "CSSRule"),
+            ("CSSImportRule", "CSSRule"),
+            ("CSSNamespaceRule", "CSSRule"),
             ("CSSFontFaceRule", "CSSRule"),
             ("CSSFontPaletteValuesRule", "CSSRule"),
             ("CSSRuleList", ""),
@@ -475,15 +479,11 @@ impl Realm {
         }
         self.charge(1 + source.len())?;
         self.forget_sheet_rules(node);
-        let rules = parse_stylesheet(&source)
-            .rules
-            .iter()
-            .filter(|rule| valid_registration(rule))
-            .map(cssom_rule)
-            .collect();
+        let (rules, namespaces) = sheet_rules(&source, false);
         self.dom.as_mut().unwrap().document.cssom_sheets.insert(
             node,
             CssomSheet {
+                namespaces,
                 source,
                 rules,
                 media: None,
@@ -599,7 +599,9 @@ impl Realm {
         self.objects[id.0].prototype = Some(self.dom.as_ref().unwrap().rule_prototypes[kind]);
         let code = match kind {
             "CSSStyleRule" => 1,
+            "CSSImportRule" => 3,
             "CSSFontFaceRule" => 5,
+            "CSSNamespaceRule" => 10,
             "CSSMediaRule" => 4,
             "CSSSupportsRule" => 12,
             _ => 0,
@@ -618,6 +620,24 @@ impl Realm {
             .descriptors
             .insert(name.into(), Attributes::data(false, true, true));
     }
+    fn rule_namespaces(&self, mut list: Option<List>) -> Option<&cssom::Namespaces> {
+        loop {
+            match list? {
+                List::Sheet(node) => {
+                    return self
+                        .dom
+                        .as_ref()?
+                        .document
+                        .cssom_sheets
+                        .get(&node)?
+                        .namespaces
+                        .as_deref();
+                }
+                List::Rule(id) => list = self.live_rule(id).parent,
+            }
+        }
+    }
+
     fn build_rule(
         &mut self,
         owner: List,
@@ -627,8 +647,40 @@ impl Realm {
     ) -> RuntimeResult<ObjectId> {
         let mut container_queries = None;
         let (kind, prelude, block) = match source {
-            Rule::Qualified { prelude, block } => {
-                ("CSSStyleRule", cssom::selector_text(prelude, nested), block)
+            Rule::Qualified { prelude, block } => (
+                "CSSStyleRule",
+                cssom::selector_text(prelude, nested, self.rule_namespaces(Some(owner))),
+                block,
+            ),
+            Rule::At {
+                name,
+                prelude,
+                block: None,
+            } if name.eq_ignore_ascii_case("import") => {
+                let id =
+                    self.alloc_rule(owner, "CSSImportRule", serialize_rule(source), Vec::new())?;
+                if let Some(import) = crate::css::import_prelude(prelude) {
+                    self.rule_constant(id, "href", Value::String(import.path.into()));
+                }
+                return Ok(id);
+            }
+            Rule::At {
+                name,
+                prelude,
+                block: None,
+            } if name.eq_ignore_ascii_case("namespace") => {
+                let Some((prefix, uri)) = cssom::namespace_declaration(prelude) else {
+                    return self.alloc_rule(owner, "CSSRule", serialize_rule(source), Vec::new());
+                };
+                let id = self.alloc_rule(
+                    owner,
+                    "CSSNamespaceRule",
+                    cssom::namespace_text(prefix, uri),
+                    Vec::new(),
+                )?;
+                self.rule_constant(id, "prefix", Value::String(prefix.into()));
+                self.rule_constant(id, "namespaceURI", Value::String(uri.into()));
+                return Ok(id);
             }
             Rule::At {
                 name,
@@ -762,7 +814,10 @@ impl Realm {
                     block,
                 } => {
                     let rule = if let Some(name) = name {
-                        if nested && !is_nested_at_rule(name) {
+                        if name.eq_ignore_ascii_case("namespace")
+                            || name.eq_ignore_ascii_case("import")
+                            || nested && !is_nested_at_rule(name)
+                        {
                             continue;
                         }
                         Rule::At {
@@ -771,6 +826,13 @@ impl Realm {
                             block: Some(block.to_vec()),
                         }
                     } else {
+                        if !cssom::valid_selector(
+                            prelude,
+                            nested,
+                            self.rule_namespaces(Some(owner)),
+                        ) {
+                            continue;
+                        }
                         Rule::Qualified {
                             prelude: prelude.to_vec(),
                             block: block.to_vec(),
@@ -937,7 +999,11 @@ impl Realm {
                 let selector = self.as_string(first)?.to_string_lossy();
                 self.charge(1 + selector.len())?;
                 let (_, nested) = self.rule_context(self.live_rule(id).parent);
-                if let Some(text) = cssom::valid_selector_text(&selector, nested) {
+                if let Some(text) = cssom::valid_selector_text(
+                    &selector,
+                    nested,
+                    self.rule_namespaces(self.live_rule(id).parent),
+                ) {
                     self.live_rule_mut(id).prelude = text;
                     self.sync_rule(id);
                 }
@@ -977,7 +1043,13 @@ impl Realm {
                 let result = if insert {
                     let (depth, nested) = self.rule_context(Some(List::Rule(id)));
                     let mut rules = parse_stylesheet(&text).rules;
-                    let child = if depth < 32 && rules.len() == 1 && valid_rule(&rules[0], nested) {
+                    let child = if depth < 32
+                        && rules.len() == 1
+                        && valid_rule(
+                            &rules[0],
+                            nested,
+                            self.rule_namespaces(Some(List::Rule(id))),
+                        ) {
                         self.build_rule(List::Rule(id), &rules.pop().unwrap(), depth, nested)?
                     } else if nested
                         && rules.is_empty()
@@ -1078,14 +1150,23 @@ impl Realm {
                 let text = self.as_string(first)?.to_string_lossy();
                 self.charge(1 + text.len())?;
                 let mut rules = parse_stylesheet(&text).rules;
-                if rules.len() != 1 || !valid_rule(&rules[0], false) {
+                self.update_sheet_source(node)?;
+                if rules.len() != 1
+                    || !valid_rule(
+                        &rules[0],
+                        false,
+                        self.rule_namespaces(Some(List::Sheet(node))),
+                    )
+                {
                     return Err(Fault::Throw(self.dom_exception(
                         "SyntaxError".into(),
                         "Expected one CSS rule".into(),
                     )?));
                 }
                 (
-                    rules.pop().as_ref().map(cssom_rule),
+                    rules.pop().as_ref().map(|rule| {
+                        cssom_rule(rule, self.rule_namespaces(Some(List::Sheet(node))))
+                    }),
                     to_u32(self.as_number(args.next().unwrap_or(Value::Undefined))?) as usize,
                 )
             }
@@ -1102,6 +1183,34 @@ impl Realm {
                 "CSS rule index is out of range".into(),
             )?));
         }
+        let order = if let Some(new) = &rule {
+            let order = rule_order(new);
+            if (index > 0 && rule_order(&sheet.rules[index - 1]) > order)
+                || sheet
+                    .rules
+                    .get(index)
+                    .is_some_and(|next| rule_order(next) < order)
+            {
+                return Err(Fault::Throw(self.dom_exception(
+                    "HierarchyRequestError".into(),
+                    "Invalid rule order".into(),
+                )?));
+            }
+            order
+        } else {
+            rule_order(&sheet.rules[index])
+        };
+        if order == RuleOrder::Namespace
+            && sheet
+                .rules
+                .last()
+                .is_some_and(|last| rule_order(last) == RuleOrder::Style)
+        {
+            return Err(Fault::Throw(self.dom_exception(
+                "InvalidStateError".into(),
+                "Cannot change namespace bindings after style rules".into(),
+            )?));
+        }
         self.charge(1 + (sheet.rules.len() - index) / 16)?;
         self.shift_sheet_rules(node, index, rule.is_some());
         let document = &mut self.dom.as_mut().unwrap().document;
@@ -1113,6 +1222,15 @@ impl Realm {
             sheet.rules.remove(index);
             Value::Undefined
         };
+        if order == RuleOrder::Namespace {
+            let declarations = sheet
+                .rules
+                .iter()
+                .filter(|rule| rule_order(rule) == RuleOrder::Namespace)
+                .flat_map(|rule| parse_stylesheet(&rule.text).rules)
+                .collect::<Vec<_>>();
+            sheet.namespaces = cssom::Namespaces::for_sheet(&declarations);
+        }
         document.revision = document.revision.wrapping_add(1);
         Ok(result)
     }
@@ -1133,15 +1251,12 @@ impl Realm {
         let source = self.as_string(value)?.to_string_lossy();
         self.charge(1 + source.len())?;
         self.forget_sheet_rules(node);
-        let rules = parse_stylesheet(&source).rules.iter()
-            .filter(|rule| !matches!(rule, Rule::At { name, .. } if name.eq_ignore_ascii_case("import")))
-            .filter(|rule|valid_registration(rule))
-            .map(cssom_rule)
-            .collect();
+        let (rules, namespaces) = sheet_rules(&source, true);
         let document = &mut self.dom.as_mut().unwrap().document;
         document.cssom_sheets.insert(
             node,
             CssomSheet {
+                namespaces,
                 media: None,
                 source: String::new(),
                 rules,
@@ -1192,29 +1307,97 @@ fn valid_registration(rule: &Rule) -> bool {
         _ => true,
     }
 }
-fn valid_rule(rule: &Rule, nested: bool) -> bool {
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+enum RuleOrder {
+    Import,
+    Namespace,
+    Style,
+}
+
+fn rule_order(rule: &CssomRule) -> RuleOrder {
+    if rule.text.starts_with('@') {
+        let name = rule
+            .text
+            .split_ascii_whitespace()
+            .next()
+            .unwrap_or_default();
+        if name.eq_ignore_ascii_case("@import") {
+            return RuleOrder::Import;
+        }
+        if name.eq_ignore_ascii_case("@namespace") {
+            return RuleOrder::Namespace;
+        }
+    }
+    RuleOrder::Style
+}
+
+fn sheet_rules(
+    source: &str,
+    constructed: bool,
+) -> (Vec<CssomRule>, Option<std::sync::Arc<cssom::Namespaces>>) {
+    let sheet = parse_stylesheet(source);
+    let namespaces = cssom::Namespaces::for_sheet(&sheet.rules);
+    let mut previous = RuleOrder::Import;
+    let rules = sheet
+        .rules
+        .iter()
+        .filter(|rule| {
+            !constructed
+                || !matches!(rule, Rule::At { name, .. } if name.eq_ignore_ascii_case("import"))
+        })
+        .filter(|rule| valid_rule(rule, false, namespaces.as_deref()))
+        .map(|rule| cssom_rule(rule, namespaces.as_deref()))
+        .filter(|rule| {
+            let current = rule_order(rule);
+            if current < previous {
+                return false;
+            }
+            previous = current;
+            true
+        })
+        .collect();
+    (rules, namespaces)
+}
+
+fn valid_rule(rule: &Rule, nested: bool, namespaces: Option<&cssom::Namespaces>) -> bool {
     match rule {
-        Rule::Qualified { prelude, .. } => {
-            cssom::valid_selector_text(&serialize_components(prelude), nested).is_some()
+        Rule::Qualified { prelude, .. } => cssom::valid_selector(prelude, nested, namespaces),
+        Rule::At {
+            name,
+            block,
+            prelude,
+        } if name.eq_ignore_ascii_case("namespace") => {
+            !nested && block.is_none() && cssom::namespace_declaration(prelude).is_some()
+        }
+        Rule::At {
+            name,
+            block,
+            prelude,
+        } if name.eq_ignore_ascii_case("import") => {
+            !nested && block.is_none() && crate::css::import_prelude(prelude).is_some()
         }
         Rule::At { name, .. } => (!nested || is_nested_at_rule(name)) && valid_registration(rule),
         _ => false,
     }
 }
 
-fn cssom_rule(rule: &Rule) -> CssomRule {
-    CssomRule {
-        text: serialize_rule(rule),
-    }
+fn cssom_rule(rule: &Rule, namespaces: Option<&cssom::Namespaces>) -> CssomRule {
+    let text = match rule {
+        Rule::Qualified { prelude, block } => format!(
+            "{} {{{}}}",
+            cssom::selector_text(prelude, false, namespaces),
+            serialize_components(block)
+        ),
+        _ => serialize_rule(rule),
+    };
+    CssomRule { text }
 }
 
 fn serialize_rule(rule: &Rule) -> String {
     match rule {
-        Rule::Qualified { prelude, block } => format!(
-            "{} {{{}}}",
-            serialize_components(prelude),
-            serialize_components(block)
-        ),
+        Rule::Qualified { .. } => {
+            unreachable!("qualified rules are serialized with their namespaces")
+        }
         Rule::At {
             name,
             prelude,

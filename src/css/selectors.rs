@@ -1,4 +1,7 @@
+mod namespaces;
 use crate::hash::HashSet;
+use namespaces::Filter as NamespaceFilter;
+pub(crate) use namespaces::{Namespaces, declaration as namespace_declaration};
 use std::sync::Arc;
 
 use super::{
@@ -25,7 +28,7 @@ impl Specificity {
 
 #[derive(Clone, Debug)]
 pub struct Selector {
-    boundary_selector: Option<Box<Selector>>,
+    boundary_selector: Option<Box<(PseudoElement, Selector)>>,
     compounds: Vec<Vec<Simple>>,
     combinators: Vec<Combinator>,
     pub specificity: Specificity,
@@ -66,10 +69,12 @@ enum Combinator {
 #[derive(Clone, Debug)]
 enum Simple {
     Universal,
-    NoNamespace,
+    Namespace(NamespaceFilter),
     Tag(String),
     Id(String),
     Class(String),
+    ClassPrefix(String),
+    Heading(u16),
     Attribute(Attribute),
     Lang(Vec<String>),
     Dir(String),
@@ -100,6 +105,7 @@ enum Simple {
     Valid(bool),
     UserValid(bool),
     PopoverOpen,
+    Playing(bool),
     Fullscreen,
     State(String),
     Focus,
@@ -117,6 +123,7 @@ enum Simple {
     Any(Vec<Selector>, bool),
     Not(Vec<Selector>),
     Has(Vec<(Combinator, Selector)>),
+    HasSlotted(Vec<Selector>),
     InScope(Arc<Scoped>),
 }
 
@@ -146,9 +153,9 @@ struct Nth {
 
 #[derive(Clone, Debug)]
 struct Attribute {
-    any_namespace: bool,
-    name: String,
-    comparison: Option<(AttributeOperator, String)>,
+    namespace: NamespaceFilter,
+    name: Box<str>,
+    comparison: Option<(AttributeOperator, Box<str>)>,
     ignore_case: Option<bool>,
 }
 
@@ -166,7 +173,7 @@ fn space(value: &Component) -> bool {
     matches!(value, Component::Token(Token::Whitespace))
 }
 
-fn trim(values: &[Component]) -> &[Component] {
+pub(super) fn trim(values: &[Component]) -> &[Component] {
     let start = values
         .iter()
         .position(|value| !space(value))
@@ -178,8 +185,33 @@ fn trim(values: &[Component]) -> &[Component] {
     &values[start..end]
 }
 
+#[derive(Default, Clone, Copy)]
+struct Context<'a> {
+    namespaces: Option<&'a Namespaces>,
+    strict: bool,
+    in_has: bool,
+    compound_only: bool,
+    part: bool,
+    logical: bool,
+}
+
 pub fn parse_selector_list(prelude: &[Component]) -> Option<Vec<Selector>> {
-    parse_list(prelude, false, 0, false)
+    stylesheet_selectors(prelude, None)
+}
+
+pub(super) fn stylesheet_selectors(
+    prelude: &[Component],
+    namespaces: Option<&Namespaces>,
+) -> Option<Vec<Selector>> {
+    parse_list(
+        prelude,
+        false,
+        0,
+        Context {
+            namespaces,
+            ..Context::default()
+        },
+    )
 }
 
 // A reference to the complete parent list has :is() specificity. Sharing
@@ -187,6 +219,7 @@ pub fn parse_selector_list(prelude: &[Component]) -> Option<Vec<Selector>> {
 pub(super) fn nested_selectors(
     prelude: &[Component],
     parent: &Arc<[Selector]>,
+    namespaces: Option<&Namespaces>,
 ) -> Option<Vec<Selector>> {
     fn contains_nesting(parts: &[Component]) -> bool {
         parts.iter().any(|part| match part {
@@ -218,7 +251,10 @@ pub(super) fn nested_selectors(
                     item
                 },
                 0,
-                false,
+                Context {
+                    namespaces,
+                    ..Context::default()
+                },
             )?;
             if leading.is_some() || !contains_nesting(item) {
                 selector.compounds.insert(0, vec![Simple::Nesting]);
@@ -249,6 +285,7 @@ impl Selector {
                     };
                 }
                 Simple::Any(list, _)
+                | Simple::HasSlotted(list)
                 | Simple::Not(list)
                 | Simple::HostLike(list, _)
                 | Simple::Nth(Nth {
@@ -292,6 +329,7 @@ impl Scoping {
         prelude: &[Component],
         outer: Option<&Arc<Self>>,
         parent: Option<&Arc<[Selector]>>,
+        namespaces: Option<&Namespaces>,
     ) -> Option<Arc<Self>> {
         let parts = prelude
             .iter()
@@ -307,7 +345,15 @@ impl Scoping {
             [roots, to, limits] if is_to(to) => (block(roots)?, Some(block(limits)?)),
             _ => return None,
         };
-        let mut roots = parse_list(&roots, true, 0, false)?;
+        let mut roots = parse_list(
+            &roots,
+            true,
+            0,
+            Context {
+                namespaces,
+                ..Context::default()
+            },
+        )?;
         for root in &mut roots {
             root.bind_context(None, parent);
         }
@@ -321,17 +367,21 @@ impl Scoping {
             limits
                 .split(|part| matches!(part, Component::Token(Token::Comma)))
                 .filter(|item| !trim(item).is_empty())
-                .map(|item| Some(scope_relative(item)?.0))
+                .map(|item| Some(scope_relative(item, namespaces)?.0))
                 .collect()
         })?;
         Some(Arc::new(Self { roots, limits }))
     }
 
-    pub(super) fn selectors(self: &Arc<Self>, prelude: &[Component]) -> Option<Vec<Selector>> {
+    pub(super) fn selectors(
+        self: &Arc<Self>,
+        prelude: &[Component],
+        namespaces: Option<&Namespaces>,
+    ) -> Option<Vec<Selector>> {
         prelude
             .split(|item| matches!(item, Component::Token(Token::Comma)))
             .map(|item| {
-                let (selector, implicit) = scope_relative(item)?;
+                let (selector, implicit) = scope_relative(item, namespaces)?;
                 Some(self.contain(selector, implicit))
             })
             .collect()
@@ -404,7 +454,7 @@ impl Scoping {
 
 /// Selectors inside of a scope select descendants of its root, unless they
 /// mention it. The flag tells whether this added the root.
-fn scope_relative(item: &[Component]) -> Option<(Selector, bool)> {
+fn scope_relative(item: &[Component], namespaces: Option<&Namespaces>) -> Option<(Selector, bool)> {
     fn mentions(selector: &Selector) -> bool {
         selector
             .compounds
@@ -413,6 +463,7 @@ fn scope_relative(item: &[Component]) -> Option<(Selector, bool)> {
             .any(|simple| match simple {
                 Simple::Scope(_) | Simple::Nesting => true,
                 Simple::Any(list, _)
+                | Simple::HasSlotted(list)
                 | Simple::Not(list)
                 | Simple::Nth(Nth {
                     filter: Some(list), ..
@@ -428,7 +479,14 @@ fn scope_relative(item: &[Component]) -> Option<(Selector, bool)> {
     } else {
         item
     };
-    let mut selector = parse_selector(source, 0, false)?;
+    let mut selector = parse_selector(
+        source,
+        0,
+        Context {
+            namespaces,
+            ..Context::default()
+        },
+    )?;
     let implicit =
         selector.boundary_selector.is_none() && (leading.is_some() || !mentions(&selector));
     if implicit {
@@ -460,21 +518,29 @@ impl Scoped {
 }
 
 pub(super) fn supports_selector(prelude: &[Component]) -> bool {
-    parse_selector(trim(prelude), 0, true).is_some()
+    parse_selector(
+        trim(prelude),
+        0,
+        Context {
+            strict: true,
+            ..Context::default()
+        },
+    )
+    .is_some()
 }
 
 fn parse_list(
     prelude: &[Component],
     forgiving: bool,
     depth: u8,
-    strict: bool,
+    ctx: Context<'_>,
 ) -> Option<Vec<Selector>> {
     if depth > 32 {
         return None;
     }
     let mut selectors = Vec::new();
     for item in prelude.split(|value| matches!(value, Component::Token(Token::Comma))) {
-        if let Some(selector) = parse_selector(trim(item), depth, strict) {
+        if let Some(selector) = parse_selector(trim(item), depth, ctx) {
             selectors.push(selector);
         } else if !forgiving {
             return None;
@@ -483,64 +549,12 @@ fn parse_list(
     Some(selectors)
 }
 
-fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selector> {
+fn parse_selector(source: &[Component], depth: u8, ctx: Context<'_>) -> Option<Selector> {
     let mut pseudo = None;
     let mut subject = Vec::new();
     let mut source = source;
     if let [prefix @ .., Component::Token(Token::Colon), last] = source {
         pseudo = match last {
-            Component::Function { name, arguments }
-                if (name.eq_ignore_ascii_case("slotted") || name.eq_ignore_ascii_case("part"))
-                    && matches!(prefix.last(), Some(Component::Token(Token::Colon))) =>
-            {
-                if depth != 0 {
-                    return None;
-                }
-                let mut prefix = prefix[..prefix.len() - 1].to_vec();
-                if prefix
-                    .last()
-                    .is_none_or(|c| space(c) || explicit_combinator(c).is_some())
-                {
-                    prefix.push(Component::Token(Token::Delim('*')));
-                }
-                let boundary = parse_selector(&prefix, depth + 1, strict)?;
-                let mut specificity = boundary.specificity.add(Specificity(0, 0, 1));
-                let (pseudo, compound) = if name.eq_ignore_ascii_case("part") {
-                    let mut parts = Vec::new();
-                    for arg in trim(arguments).iter().filter(|c| !space(c)) {
-                        let Component::Token(Token::Ident(part)) = arg else {
-                            return None;
-                        };
-                        parts.push(Simple::Attribute(Attribute {
-                            name: "part".into(),
-                            any_namespace: false,
-                            comparison: Some((AttributeOperator::Includes, part.clone())),
-                            ignore_case: Some(false),
-                        }));
-                    }
-                    if parts.is_empty() {
-                        return None;
-                    }
-                    (PseudoElement::Part, parts)
-                } else {
-                    let (compound, rest) = parse_compound(trim(arguments), depth + 1, strict)?;
-                    if !rest.is_empty() {
-                        return None;
-                    }
-                    for simple in &compound {
-                        specificity = specificity.add(simple.specificity());
-                    }
-                    (PseudoElement::Slotted, compound)
-                };
-                return Some(Selector {
-                    specificity,
-                    relational: true,
-                    boundary_selector: Some(Box::new(boundary)),
-                    pseudo: Some(pseudo),
-                    compounds: vec![compound],
-                    combinators: Vec::new(),
-                });
-            }
             Component::Token(Token::Ident(name)) => match name.to_ascii_lowercase().as_str() {
                 "first-line" => Some(PseudoElement::FirstLine),
                 "first-letter" => Some(PseudoElement::FirstLetter),
@@ -584,11 +598,21 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
             }
         }
     }
+    if depth == 0
+        && let Some(i) = source.windows(3).position(|window| {
+            matches!(window, [
+        Component::Token(Token::Colon), Component::Token(Token::Colon),
+        Component::Function { name, .. }
+    ] if name.eq_ignore_ascii_case("part") || name.eq_ignore_ascii_case("slotted"))
+        })
+    {
+        return shadow_selector(&source[..i], &source[i + 2], &source[i + 3..], pseudo, ctx);
+    }
     let mut compounds = Vec::new();
     let mut combinators = Vec::new();
     let mut specificity = Specificity(0, 0, u32::from(pseudo.is_some()));
     loop {
-        let (compound, remaining) = parse_compound(source, depth, strict)?;
+        let (compound, remaining) = parse_compound(source, depth, ctx)?;
         for simple in &compound {
             specificity = specificity.add(simple.specificity());
         }
@@ -596,6 +620,9 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
         let next = trim(remaining);
         if next.is_empty() {
             break;
+        }
+        if ctx.compound_only {
+            return None;
         }
         let explicit = explicit_combinator(&next[0]);
         if let Some(combinator) = explicit {
@@ -618,6 +645,114 @@ fn parse_selector(source: &[Component], depth: u8, strict: bool) -> Option<Selec
     })
 }
 
+// Match the host/slot and the exposed element in separate tree scopes.
+// A trailing pseudo-element (e.g. ::part(icon)::before) is the actual
+// style target and must not turn the rule into a style for the element.
+fn shadow_selector(
+    prefix: &[Component],
+    function: &Component,
+    tail: &[Component],
+    target: Option<PseudoElement>,
+    ctx: Context<'_>,
+) -> Option<Selector> {
+    let Component::Function { name, arguments } = function else {
+        return None;
+    };
+    let mut implicit;
+    let prefix = if prefix
+        .last()
+        .is_none_or(|c| space(c) || explicit_combinator(c).is_some())
+    {
+        implicit = prefix.to_vec();
+        implicit.push(Component::Token(Token::Delim('*')));
+        &implicit
+    } else {
+        prefix
+    };
+    let boundary = parse_selector(prefix, 1, ctx)?;
+    let mut specificity =
+        boundary
+            .specificity
+            .add(Specificity(0, 0, 1 + u32::from(target.is_some())));
+    let mut compound = Vec::new();
+    let kind = if name.eq_ignore_ascii_case("part") {
+        for arg in trim(arguments).iter().filter(|c| !space(c)) {
+            let Component::Token(Token::Ident(part)) = arg else {
+                return None;
+            };
+            compound.push(Simple::Attribute(Attribute {
+                name: "part".into(),
+                namespace: NamespaceFilter::None,
+                comparison: Some((AttributeOperator::Includes, part.as_str().into())),
+                ignore_case: Some(false),
+            }));
+        }
+        if compound.is_empty() {
+            return None;
+        }
+        if !tail.is_empty() {
+            let (states, rest) = parse_compound(
+                tail,
+                1,
+                Context {
+                    part: true,
+                    compound_only: true,
+                    ..ctx
+                },
+            )?;
+            if !rest.is_empty() {
+                return None;
+            }
+            for simple in states {
+                specificity = specificity.add(simple.specificity());
+                compound.push(simple);
+            }
+        }
+        PseudoElement::Part
+    } else {
+        if matches!(
+            target,
+            Some(PseudoElement::FirstLine | PseudoElement::FirstLetter | PseudoElement::Backdrop)
+        ) {
+            return None;
+        }
+        let (filter, rest) = parse_compound(
+            trim(arguments),
+            1,
+            Context {
+                compound_only: true,
+                ..ctx
+            },
+        )?;
+        if !rest.is_empty() {
+            return None;
+        }
+        for simple in filter {
+            specificity = specificity.add(simple.specificity());
+            compound.push(simple);
+        }
+        // No pseudo-class applies to ::slotted() itself. A forgiving
+        // logical selector is still valid, with no matching arguments.
+        for pair in tail.chunks(2) {
+            if ctx.strict
+                || !matches!(pair, [Component::Token(Token::Colon), Component::Function { name, .. }] if name.eq_ignore_ascii_case("is") || name.eq_ignore_ascii_case("where"))
+            {
+                return None;
+            }
+            compound.push(Simple::Any(Vec::new(), true));
+        }
+        PseudoElement::Slotted
+    };
+    Some(Selector {
+        specificity,
+        relational: true,
+        boundary_selector: Some(Box::new((kind, boundary))),
+        pseudo: Some(target.unwrap_or(kind)),
+        compounds: vec![compound],
+        combinators: Vec::new(),
+    })
+}
+
 fn explicit_combinator(token: &Component) -> Option<Combinator> {
     match token {
         Component::Token(Token::Delim('>')) => Some(Combinator::Child),
@@ -630,20 +765,16 @@ fn explicit_combinator(token: &Component) -> Option<Combinator> {
 fn relative_selectors(
     arguments: &[Component],
     depth: u8,
-    strict: bool,
+    ctx: Context<'_>,
 ) -> Option<Vec<(Combinator, Selector)>> {
     if depth > 32 {
         return None;
     }
-    let mut components = arguments.iter().collect::<Vec<_>>();
-    while let Some(component) = components.pop() {
-        match component {
-            Component::Function { name, .. } if name.eq_ignore_ascii_case("has") => return None,
-            Component::Function { arguments, .. } => components.extend(arguments),
-            Component::Block { values, .. } => components.extend(values),
-            _ => {}
-        }
-    }
+    let ctx = Context {
+        in_has: true,
+        compound_only: false,
+        ..ctx
+    };
     arguments
         .split(|value| matches!(value, Component::Token(Token::Comma)))
         .map(|item| {
@@ -652,38 +783,39 @@ fn relative_selectors(
                 Some(leading) => (leading, trim(&item[1..])),
                 None => (Combinator::Descendant, item),
             };
-            Some((leading, parse_selector(source, depth, strict)?))
+            Some((leading, parse_selector(source, depth, ctx)?))
         })
         .collect()
 }
 
-fn parse_compound(
-    mut source: &[Component],
+fn parse_compound<'a>(
+    mut source: &'a [Component],
     depth: u8,
-    strict: bool,
-) -> Option<(Vec<Simple>, &[Component])> {
+    ctx: Context<'_>,
+) -> Option<(Vec<Simple>, &'a [Component])> {
     let mut compound = Vec::new();
-    // No default namespace is declared for querySelector. An explicit
-    // empty prefix matches only elements without a namespace.
-    let (qualified, rest) = match source {
+    let (namespace, rest) = match source {
         [
             Component::Token(Token::Delim('*')),
             Component::Token(Token::Delim('|')),
             rest @ ..,
-        ] => (true, rest),
-        [Component::Token(Token::Delim('|')), rest @ ..] => {
-            compound.push(Simple::NoNamespace);
-            (true, rest)
-        }
-        _ => (false, source),
+        ] => (Some(NamespaceFilter::Any), rest),
+        [
+            Component::Token(Token::Ident(prefix)),
+            Component::Token(Token::Delim('|')),
+            rest @ ..,
+        ] => (Some(ctx.namespaces?.resolve(prefix)?), rest),
+        [Component::Token(Token::Delim('|')), rest @ ..] => (Some(NamespaceFilter::None), rest),
+        _ => (None, source),
     };
-    match rest.first()? {
-        Component::Token(Token::Ident(tag)) => compound.push(Simple::Tag(tag.clone())),
-        Component::Token(Token::Delim('*')) => compound.push(Simple::Universal),
-        _ if qualified => return None,
-        _ => {}
-    }
-    if !compound.is_empty() {
+    let tag = match rest.first()? {
+        Component::Token(Token::Ident(tag)) => Some(Simple::Tag(tag.clone())),
+        Component::Token(Token::Delim('*')) => Some(Simple::Universal),
+        _ if namespace.is_some() => return None,
+        _ => None,
+    };
+    if let Some(tag) = tag {
+        compound.push(tag);
         source = &rest[1..];
     }
     while let Some((first, tail)) = source.split_first() {
@@ -694,23 +826,53 @@ fn parse_compound(
                 let Component::Token(Token::Ident(name)) = tail.first()? else {
                     return None;
                 };
-                (Simple::Class(name.clone()), 2)
+                if name.ends_with('-')
+                    && matches!(tail.get(1), Some(Component::Token(Token::Delim('*'))))
+                {
+                    (Simple::ClassPrefix(name.clone()), 3)
+                } else {
+                    (Simple::Class(name.clone()), 2)
+                }
             }
-            Component::Block { open: '[', values } => {
-                (Simple::Attribute(parse_attribute(values)?), 1)
-            }
-            Component::Token(Token::Colon) => (parse_pseudo(tail.first()?, depth, strict)?, 2),
+            Component::Block { open: '[', values } => (
+                Simple::Attribute(parse_attribute(values, ctx.namespaces)?),
+                1,
+            ),
+            Component::Token(Token::Colon) => (parse_pseudo(tail.first()?, depth, ctx)?, 2),
             _ => break,
         };
         compound.push(simple);
         source = &source[consumed..];
     }
-    (!compound.is_empty()).then_some((compound, source))
+    if compound.is_empty() {
+        return None;
+    }
+    if ctx.part {
+        if !compound.iter().all(Simple::allowed_after_part) {
+            return None;
+        }
+        return Some((compound, source));
+    }
+    let explicit = matches!(compound.first(), Some(Simple::Tag(_) | Simple::Universal));
+    if let Some(ns) = namespace.or_else(|| {
+        // An implicit universal selector in the subject of :is() or :not()
+        // is not restricted by the default namespace.
+        if !explicit && ctx.logical && trim(source).is_empty() {
+            return None;
+        }
+        ctx.namespaces?.resolve("")
+    }) && !matches!(ns, NamespaceFilter::Any)
+    {
+        compound.push(Simple::Namespace(ns));
+    }
+    Some((compound, source))
 }
 
-fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
+fn parse_pseudo(value: &Component, depth: u8, ctx: Context<'_>) -> Option<Simple> {
     match value {
         Component::Token(Token::Ident(name)) => match name.to_ascii_lowercase().as_str() {
+            "has-slotted" => Some(Simple::HasSlotted(Vec::new())),
+            "heading" => Some(Simple::Heading(ALL_HEADINGS)),
             "root" => Some(Simple::Root),
             "target" => Some(Simple::Target),
             "scope" => Some(Simple::Scope(None)),
@@ -727,6 +889,8 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             "out-of-range" => Some(Simple::InRange(false)),
             "focus-visible" => Some(Simple::FocusVisible),
             "open" => Some(Simple::Open),
+            "playing" => Some(Simple::Playing(true)),
+            "paused" => Some(Simple::Playing(false)),
             "popover-open" => Some(Simple::PopoverOpen),
             "fullscreen" => Some(Simple::Fullscreen),
             "modal" => Some(Simple::Modal),
@@ -753,6 +917,21 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
             _ => None,
         },
         Component::Function { name, arguments } => match name.to_ascii_lowercase().as_str() {
+            "heading" => {
+                let mut levels = 0;
+                for arg in arguments.split(|item| matches!(item, Component::Token(Token::Comma))) {
+                    let [Component::Token(Token::Number(level))] = trim(arg) else {
+                        return None;
+                    };
+                    if !level.integer {
+                        return None;
+                    }
+                    if (1.0..=9.0).contains(&level.value) {
+                        levels |= 1 << level.value as u32;
+                    }
+                }
+                Some(Simple::Heading(levels))
+            }
             "state" => match trim(arguments) {
                 [Component::Token(Token::Ident(name))] => Some(Simple::State(name.clone())),
                 _ => None,
@@ -782,12 +961,12 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
                 }) {
                     Some(index) if !of_type => (
                         &arguments[..index],
-                        Some(parse_list(&arguments[index + 1..], false, depth + 1, strict)?),
+                        Some(parse_list(&arguments[index + 1..], false, depth + 1, ctx)?),
                     ),
                     Some(_) => return None,
                     None => (arguments.as_slice(), None),
                 };
-                let (step, offset) = parse_nth_formula(trim(formula))?;
+                let (step, offset) = parse_nth_formula(formula)?;
                 Some(Simple::Nth(Nth {
                     step,
                     offset,
@@ -797,7 +976,15 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
                 }))
             }
             "host" | "host-context" => {
-                let list = parse_list(arguments, false, depth + 1, strict)?;
+                let list = parse_list(
+                    arguments,
+                    false,
+                    depth + 1,
+                    Context {
+                        compound_only: true,
+                        ..ctx
+                    },
+                )?;
                 let [selector] = list.as_slice() else {
                     return None;
                 };
@@ -806,37 +993,55 @@ fn parse_pseudo(value: &Component, depth: u8, strict: bool) -> Option<Simple> {
                 })
             }
             "is" | "where" => Some(Simple::Any(
-                parse_list(arguments, !strict, depth + 1, strict)?,
+                parse_list(
+                    arguments,
+                    !ctx.strict,
+                    depth + 1,
+                    Context {
+                        logical: true,
+                        ..ctx
+                    },
+                )?,
                 name.eq_ignore_ascii_case("where"),
             )),
             "not" => Some(Simple::Not(parse_list(
                 arguments,
                 false,
                 depth + 1,
-                strict,
+                Context {
+                    logical: true,
+                    ..ctx
+                },
             )?)),
-            "has" => Some(Simple::Has(relative_selectors(
-                arguments,
-                depth + 1,
-                strict,
-            )?)),
+            "has-slotted" => {
+                let filters = parse_list(arguments, false, depth + 1, ctx)?;
+                if filters.iter().any(|selector| {
+                    selector.combinators.iter().any(|combinator| {
+                        matches!(combinator, Combinator::Child | Combinator::Descendant)
+                    })
+                }) {
+                    return None;
+                }
+                Some(Simple::HasSlotted(filters))
+            }
+            "has" if !ctx.in_has => {
+                Some(Simple::Has(relative_selectors(arguments, depth + 1, ctx)?))
+            }
             _ => None,
         },
         _ => None,
     }
 }
 
-fn parse_nth_formula(values: &[Component]) -> Option<(i64, i64)> {
-    let (first, rest) = values.split_first()?;
-    let number = |number: &super::Number| {
-        number
-            .integer
-            .then(|| number.spelling.parse::<i64>().ok())
-            .flatten()
-    };
+pub(super) fn parse_nth_formula(values: &[Component]) -> Option<(i64, i64)> {
+    let (first, rest) = trim(values).split_first()?;
+    // CSS integer coefficients are clamped after applying a separate sign.
+    // Saturating float-to-integer casts also cover long runs of digits.
+    let number = |n: &super::Number| n.integer.then_some(n.value as i64);
+    let bounded = |n: i64| n.clamp(i32::MIN.into(), i32::MAX.into());
     let (step, name, rest) = match first {
         Component::Token(Token::Number(value)) if rest.is_empty() => {
-            return Some((0, number(value)?));
+            return Some((0, bounded(number(value)?)));
         }
         Component::Token(Token::Ident(name))
             if name.eq_ignore_ascii_case("odd") && rest.is_empty() =>
@@ -895,22 +1100,29 @@ fn parse_nth_formula(values: &[Component]) -> Option<(i64, i64)> {
                 !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
             }) =>
         {
-            suffix.parse().ok()?
+            suffix.parse::<i32>().unwrap_or(i32::MIN) as i64
         }
         _ => return None,
     };
-    Some((step, offset))
+    Some((bounded(step), bounded(offset)))
 }
 
-fn parse_attribute(values: &[Component]) -> Option<Attribute> {
-    let (any_namespace, values) = match trim(values) {
+fn parse_attribute(values: &[Component], namespaces: Option<&Namespaces>) -> Option<Attribute> {
+    let (namespace, values) = match trim(values) {
         [
             Component::Token(Token::Delim('*')),
             Component::Token(Token::Delim('|')),
             rest @ ..,
-        ] => (true, rest),
-        [Component::Token(Token::Delim('|')), rest @ ..] => (false, rest),
-        rest => (false, rest),
+        ] => (NamespaceFilter::Any, rest),
+        [
+            Component::Token(Token::Ident(prefix)),
+            Component::Token(Token::Delim('|')),
+            rest @ ..,
+        ] if !matches!(rest.first(), Some(Component::Token(Token::Delim('=')))) => {
+            (namespaces?.resolve(prefix)?, rest)
+        }
+        [Component::Token(Token::Delim('|')), rest @ ..] => (NamespaceFilter::None, rest),
+        rest => (NamespaceFilter::None, rest),
     };
     let (first, rest) = values.split_first()?;
     let Component::Token(Token::Ident(name)) = first else {
@@ -919,8 +1131,8 @@ fn parse_attribute(values: &[Component]) -> Option<Attribute> {
     let rest = trim(rest);
     if rest.is_empty() {
         return Some(Attribute {
-            any_namespace,
-            name: name.clone(),
+            namespace,
+            name: name.as_str().into(),
             comparison: None,
             ignore_case: None,
         });
@@ -955,9 +1167,9 @@ fn parse_attribute(values: &[Component]) -> Option<Attribute> {
         _ => return None,
     };
     Some(Attribute {
-        any_namespace,
-        name: name.clone(),
-        comparison: Some((operator, expected.clone())),
+        namespace,
+        name: name.as_str().into(),
+        comparison: Some((operator, expected.as_str().into())),
         ignore_case,
     })
 }
@@ -983,6 +1195,45 @@ fn ancestors(document: &Document, node: NodeId) -> impl Iterator<Item = NodeId> 
     std::iter::successors(document.node(node).parent, |&node| {
         document.node(node).parent
     })
+}
+
+// HTML computes heading levels from the original DOM parent chain, including
+// shadow hosts and the heading itself. Assigned slots do not contribute.
+const ALL_HEADINGS: u16 = 0b11_1111_1110;
+
+fn heading_matches(document: &Document, id: NodeId, levels: u16) -> bool {
+    let node = document.node(id);
+    let Some([b'h', digit @ b'1'..=b'6']) = node.name().map(str::as_bytes) else {
+        return false;
+    };
+    if node.namespace() != Some(Namespace::Html) {
+        return false;
+    }
+    if levels == ALL_HEADINGS {
+        return true;
+    }
+    let mut level = u32::from(*digit - b'0');
+    let mut current = Some(id);
+    while let Some(parent) = current {
+        let entry = document.node(parent);
+        if entry.namespace() == Some(Namespace::Html) {
+            if let Some(offset) = entry
+                .attribute("headingoffset")
+                .and_then(crate::html::numbers::non_negative_integer)
+            {
+                level = level.saturating_add(offset).min(9);
+            }
+            if level == 9 || entry.attribute("headingreset").is_some() {
+                break;
+            }
+        }
+        current = if matches!(entry.kind, NodeKind::Fragment) {
+            document.containing_shadow_host(parent)
+        } else {
+            document.dom_parent(parent)
+        };
+    }
+    levels & (1 << level) != 0
 }
 
 fn strong_direction(text: &str) -> Option<bool> {
@@ -1354,24 +1605,11 @@ impl Selector {
         if self.pseudo != pseudo {
             return false;
         }
-        if let Some(selector) = &self.boundary_selector {
-            let boundary = if pseudo == Some(PseudoElement::Part) {
+        if let Some((kind, selector)) = self.boundary_selector.as_deref() {
+            let boundary = if *kind == PseudoElement::Part {
                 document.containing_shadow_host(node)
             } else {
-                let name = document.node(node).attribute("slot").unwrap_or("");
-                document
-                    .node(node)
-                    .parent
-                    .and_then(|host| document.shadow_root(host))
-                    .and_then(|root| {
-                        document
-                            .walk(root)
-                            .find(|(_, n)| {
-                                forms::is_html(n, "slot")
-                                    && n.attribute("name").unwrap_or("") == name
-                            })
-                            .map(|(slot, _)| slot)
-                    })
+                document.assigned_slot(node).map(|(slot, _)| slot)
             };
             if !boundary.is_some_and(|id| selector.matches_target(document, id, forms, None)) {
                 return false;
@@ -1590,6 +1828,9 @@ fn matches_host(
     };
     compound.iter().all(|simple| match simple {
         Simple::Host => true,
+        Simple::Has(_) => document
+            .shadow_root(host)
+            .is_some_and(|root| simple.matches(document, root, forms)),
         Simple::HostLike(list, false) => list
             .iter()
             .any(|selector| selector.matches_with_forms(document, host, forms)),
@@ -1604,6 +1845,41 @@ fn matches_host(
 }
 
 impl Simple {
+    fn allowed_after_part(&self) -> bool {
+        matches!(
+            self,
+            Self::Active
+                | Self::Any(..)
+                | Self::Checked
+                | Self::DefaultControl
+                | Self::Defined
+                | Self::Dir(_)
+                | Self::Disabled(_)
+                | Self::Focus
+                | Self::FocusVisible
+                | Self::FocusWithin
+                | Self::Fullscreen
+                | Self::Hover
+                | Self::Indeterminate
+                | Self::InRange(_)
+                | Self::Lang(_)
+                | Self::Link
+                | Self::Modal
+                | Self::Not(_)
+                | Self::Open
+                | Self::PlaceholderShown
+                | Self::Playing(_)
+                | Self::PopoverOpen
+                | Self::ReadWrite(_)
+                | Self::Required(_)
+                | Self::State(_)
+                | Self::Target
+                | Self::UserValid(_)
+                | Self::Valid(_)
+                | Self::Visited
+        )
+    }
+
     fn collect_dependencies(
         &self,
         key: Option<Subject<'_>>,
@@ -1617,6 +1893,9 @@ impl Simple {
             }
             Self::Class(name) if reach == Reach::Tree => {
                 found.classes.insert(name.to_ascii_lowercase());
+            }
+            Self::ClassPrefix(_) if reach == Reach::Tree => {
+                found.attributes.insert("class".into());
             }
             Self::Attribute(attribute) if reach == Reach::Tree => {
                 found.attributes.insert(attribute.name.to_ascii_lowercase());
@@ -1651,6 +1930,7 @@ impl Simple {
             | Self::Valid(_)
             | Self::ReadWrite(_)
             | Self::PlaceholderShown
+            | Self::Playing(_)
             | Self::Dir(_) => found.add(Condition::Controls, key, reach),
             Self::Parent(list) => {
                 for selector in list.iter() {
@@ -1674,16 +1954,18 @@ impl Simple {
                 }
                 scoped.selector.collect_dependencies(None, reach, found);
             }
-            Self::Has(_) => found.add(Condition::Relational, key, reach),
+            Self::Has(_) | Self::HasSlotted(_) => found.add(Condition::Relational, key, reach),
             // Read from the element itself, its ancestors' generic
             // attributes, or document state that resets the snapshot.
             Self::Universal
             | Self::PopoverOpen
             | Self::Fullscreen
-            | Self::NoNamespace
+            | Self::Namespace(_)
             | Self::Tag(_)
             | Self::Id(_)
             | Self::Class(_)
+            | Self::ClassPrefix(_)
+            | Self::Heading(_)
             | Self::Attribute(_)
             | Self::Lang(_)
             | Self::Root
@@ -1700,7 +1982,7 @@ impl Simple {
 
     fn relational(&self) -> bool {
         match self {
-            Self::Has(_) => true,
+            Self::Has(_) | Self::HasSlotted(_) => true,
             Self::InScope(scoped) => {
                 let scope = &scoped.scope;
                 scoped.selector.relational
@@ -1722,7 +2004,7 @@ impl Simple {
     }
     fn specificity(&self) -> Specificity {
         match self {
-            Self::Universal | Self::NoNamespace | Self::Nesting | Self::Any(_, true) => {
+            Self::Universal | Self::Namespace(_) | Self::Nesting | Self::Any(_, true) => {
                 Specificity::default()
             }
             Self::InScope(scoped) => scoped.specificity,
@@ -1770,15 +2052,17 @@ impl Simple {
         match self {
             Self::Universal => true,
             Self::InScope(scoped) => scoped.distance(document, id, forms).is_some(),
-            Self::NoNamespace => {
-                node.namespace() == Some(Namespace::Other) && document.node_namespace(id).is_none()
-            }
+            Self::Namespace(ns) => ns.matches(document.node_namespace(id)),
             Self::Target => {
                 document.target == Some(id) && ancestors(document, id).any(|p| p == Document::ROOT)
             }
             // Document-scope selectors cannot match a shadow host.
             Self::Host | Self::HostLike(..) => false,
             Self::Defined => true,
+            Self::Playing(playing) => {
+                (forms::is_html(node, "audio") || forms::is_html(node, "video"))
+                    && document.media_state(id).playing == *playing
+            }
             Self::Tag(expected) => node.name().is_some_and(|name| {
                 name == expected || (html && name.eq_ignore_ascii_case(expected))
             }),
@@ -1790,14 +2074,37 @@ impl Simple {
                     .split_ascii_whitespace()
                     .any(|class| eq(class, expected))
             }),
+            Self::ClassPrefix(prefix) => node.attribute("class").is_some_and(|value| {
+                value.split_ascii_whitespace().any(|class| {
+                    class
+                        .as_bytes()
+                        .get(prefix.len())
+                        .is_some_and(|&next| next != b'-')
+                        && class.get(..prefix.len()).is_some_and(|start| {
+                            if document.quirks_mode {
+                                start
+                                    .bytes()
+                                    .map(|b| b.to_ascii_lowercase())
+                                    .eq(prefix.bytes())
+                            } else {
+                                start == prefix
+                            }
+                        })
+                })
+            }),
+            Self::Heading(levels) => heading_matches(document, id, *levels),
             Self::Attribute(attribute) => {
                 let NodeKind::Element { attributes, .. } = &node.kind else {
                     return false;
                 };
                 attributes.iter().any(|a| {
-                    (attribute.any_namespace || a.namespace.is_none())
-                        && (a.local_name() == attribute.name
-                            || html && a.local_name().eq_ignore_ascii_case(&attribute.name))
+                    attribute
+                        .namespace
+                        .matches(a.namespace.as_ref().map(AttributeNamespace::uri))
+                        && (a.local_name() == attribute.name.as_ref()
+                            || html
+                                && !a.local_name().bytes().any(|b| b.is_ascii_uppercase())
+                                && a.local_name().eq_ignore_ascii_case(&attribute.name))
                         && attribute.matches(
                             &a.value,
                             html && a.namespace.is_none(),
@@ -2047,6 +2354,15 @@ impl Simple {
             Self::Not(selectors) => selectors
                 .iter()
                 .all(|selector| !selector.matches_with_forms(document, id, forms)),
+            Self::HasSlotted(selectors) => {
+                forms::is_html(node, "slot")
+                    && document.slotted_nodes(id, true, false).any(|id| {
+                        selectors.is_empty()
+                            || selectors
+                                .iter()
+                                .any(|selector| selector.matches_with_forms(document, id, forms))
+                    })
+            }
             Self::Has(selectors) => selectors.iter().any(|(leading, selector)| {
                 selector.matches_relative(document, id, *leading, forms)
             }),

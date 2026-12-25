@@ -202,6 +202,11 @@ pub(super) enum Command {
     },
     SelectAll(u64),
     CopySelection(u64),
+    Inspect {
+        version: u64,
+        serial: u64,
+        selector: String,
+    },
     PrintPage(u64),
     PageSource {
         version: u64,
@@ -308,6 +313,7 @@ pub(super) struct View {
     pub selection: Option<find::TextSelection>,
     pub clipboard: Option<String>,
     pub page_source: Option<String>,
+    pub inspection: Option<(u64, String)>,
     pub clipboard_image: Option<Vec<u8>>,
     pub context_menu: Option<ContextMenu>,
     pub drag_target: Option<DragTarget>,
@@ -477,6 +483,7 @@ impl Command {
         matches!(
             self,
             Self::AgentPage { .. }
+                | Self::Inspect { .. }
                 | Self::Keyboard { .. }
                 | Self::Click { .. }
                 | Self::ViewportOffset { .. }
@@ -1463,6 +1470,24 @@ impl Session {
             } if version == session.version => {
                 session.extend_selection(point, released);
             }
+            Command::Inspect {
+                version,
+                serial,
+                selector,
+            } => {
+                if version == session.version {
+                    let text = match &session.page {
+                        Some(page) => super::console::elements::inspect(
+                            page.document(),
+                            session.layout.as_deref(),
+                            &selector,
+                        ),
+                        None => crate::ui!("ページがありません。", "No page available.").into(),
+                    };
+                    session.inspection = Some((serial, text));
+                    session.emit(None, None, false);
+                }
+            }
             Command::PrintPage(version) => {
                 if version == session.version {
                     session.print_pdf();
@@ -1661,6 +1686,7 @@ struct Session {
     selected_text: String,
     clipboard: Option<String>,
     page_source: Option<String>,
+    inspection: Option<(u64, String)>,
     clipboard_image: Option<Vec<u8>>,
     selected_image: Option<NodeId>,
     selection_rects: Vec<Rect>,
@@ -1788,6 +1814,7 @@ impl Session {
             selected_text: String::new(),
             clipboard: None,
             page_source: None,
+            inspection: None,
             clipboard_image: None,
             selected_image: None,
             selection_rects: Vec::new(),
@@ -2946,24 +2973,20 @@ impl Session {
                         if let Some([x, y]) = input.viewport_point
                             && let Some(layout) = &self.layout
                         {
-                            let mut offset = 0;
-                            let mut caret = 0;
-                            for (rect, f) in
-                                layout.fragments().filter(|(_, f)| f.node == Some(control))
-                            {
-                                if let FragmentKind::Text(t) = &f.kind {
-                                    let count = t.text.chars().count();
-                                    if y + scroll >= rect.y {
-                                        let ratio =
-                                            ((x - rect.x) / rect.width.max(1.)).clamp(0., 1.);
-                                        caret = offset + (count as f64 * ratio).round() as usize;
-                                    }
-                                    offset += count + 1;
-                                }
+                            if self.measurer.is_none() {
+                                self.measurer = RasterMeasurer::new().ok();
                             }
-                            let len = page.forms().value(doc, control).chars().count();
-                            page.scripts()
-                                .set_caret(control, caret.min(len), caret.min(len));
+                            if let Some(measure) = &mut self.measurer
+                                && let Some(caret) = keyboard::field_caret(
+                                    layout,
+                                    measure,
+                                    control,
+                                    &page.forms().value(doc, control),
+                                    (x + self.viewport_left, y + scroll),
+                                )
+                            {
+                                page.scripts().set_caret(control, caret, caret);
+                            }
                         }
                     }
                     Some(Input::File) => {
@@ -4068,6 +4091,7 @@ impl Session {
             selection: self.selection_update.take(),
             clipboard: self.clipboard.take(),
             page_source: self.page_source.take(),
+            inspection: self.inspection.take(),
             clipboard_image: self.clipboard_image.take(),
             context_menu: self.context_menu.take(),
             drag_target: self.drag_target.take(),
@@ -4373,6 +4397,37 @@ mod history_tests {
             scroll_to(&mut session, 2_900.);
             assert_eq!(session.motion_deadline(), None, "{body}");
         }
+    }
+
+    #[test]
+    fn console_inspects_live_page_and_rejects_stale_requests() {
+        crate::fonts::initialize();
+        let (sender, views) = mpsc::channel();
+        let mut session = Session::new(sender, Network::default(), 100);
+        let mut page = session
+            .network
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts()
+            .evaluate(r#"document.body.innerHTML = '<div id="probe" style="padding:7px;background:#123456">live</div>'"#)
+            .unwrap();
+        session.page = Some(page);
+        session.handle(Command::RefreshPeriod(16_667));
+        let inspect = |version| Command::Inspect {
+            version,
+            serial: 42,
+            selector: "#probe".into(),
+        };
+        session.handle(inspect(session.version + 1));
+        assert!(views.try_iter().all(|view| view.inspection.is_none()));
+        session.handle(inspect(session.version));
+        let (serial, text) = views.try_iter().find_map(|view| view.inspection).unwrap();
+        assert_eq!(serial, 42);
+        assert!(
+            text.contains("live") && text.contains("#123456ff"),
+            "{text}"
+        );
+        assert!(text.contains("padding: [7.0"), "{text}");
     }
 
     #[test]

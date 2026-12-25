@@ -1,6 +1,6 @@
 use super::{
-    Error, ErrorKind, JsString, Native, ObjectKind, Realm, RuntimeResult, Value, primitive_kind,
-    symbols::WellKnown, to_u32,
+    Error, ErrorKind, JsString, Native, ObjectId, ObjectKind, PropertyKey, Realm, RuntimeResult,
+    Value, primitive_kind, symbols::WellKnown, to_u32,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -70,7 +70,7 @@ fn integer_or_infinity(value: f64) -> f64 {
 }
 
 impl Realm {
-    fn is_regexp_value(&mut self, value: &Value) -> RuntimeResult<bool> {
+    pub(super) fn is_regexp_value(&mut self, value: &Value) -> RuntimeResult<bool> {
         let Value::Object(id) = value else {
             return Ok(false);
         };
@@ -78,7 +78,7 @@ impl Realm {
         if matcher != Value::Undefined {
             return Ok(matcher.truthy());
         }
-        Ok(matches!(self.objects[id.0].kind, ObjectKind::RegExp(_)))
+        Ok(matches!(self.objects[id.0].kind, ObjectKind::RegExp { .. }))
     }
 
     fn normalize_string(&mut self, text: JsString, form: Value) -> RuntimeResult<Value> {
@@ -289,7 +289,7 @@ impl Realm {
                 Method::MatchAll => WellKnown::MatchAll,
                 _ => WellKnown::Match,
             });
-            if !first.nullish() {
+            if matches!(first, Value::Object(_)) {
                 if all && self.is_regexp_value(&first)? {
                     let flags = self.read_property(&first, &"flags".into())?;
                     if flags.nullish() || !self.as_string(flags)?.units().contains(&(b'g' as u16)) {
@@ -306,13 +306,12 @@ impl Realm {
                 }
             }
             let text = self.as_string(receiver)?;
-            let pattern = self.regexp_native(
-                super::regexp::Method::Constructor,
-                Value::Undefined,
+            let pattern = self.create_regexp(
+                first,
                 if all {
-                    vec![first, Value::String("g".into())]
+                    Value::String("g".into())
                 } else {
-                    vec![first]
+                    Value::Undefined
                 },
             )?;
             let matcher = self.read_property(&pattern, &key)?;
@@ -324,7 +323,7 @@ impl Realm {
         }
         if matches!(method, Method::Replace) {
             let replacement = args.get(1).cloned().unwrap_or(Value::Undefined);
-            if !first.nullish() {
+            if matches!(first, Value::Object(_)) {
                 let method = self.read_property(&first, &self.symbol_key(WellKnown::Replace))?;
                 if !method.nullish() {
                     return self.call(method, first, vec![receiver, replacement]);
@@ -343,7 +342,7 @@ impl Realm {
         }
         if matches!(method, Method::ReplaceAll) {
             let replacement = args.get(1).cloned().unwrap_or(Value::Undefined);
-            if !first.nullish() {
+            if matches!(first, Value::Object(_)) {
                 if self.is_regexp_value(&first)? {
                     let flags = self.read_property(&first, &"flags".into())?;
                     if flags.nullish() || !self.as_string(flags)?.units().contains(&(b'g' as u16)) {
@@ -363,29 +362,37 @@ impl Realm {
             let needle = self.as_string(first)?;
             let replacement = self.prepare_replacement(replacement)?;
             self.charge(1 + text.units().len())?;
-            if needle.units().is_empty() {
-                let mut matches = Vec::new();
-                for start in 0..=text.units().len() {
-                    matches.push(ReplacementMatch {
-                        start,
-                        end: start,
-                        captures: Vec::new(),
-                    });
-                }
-                return self.replace_matches(text, replacement, matches.into_iter(), &[]);
-            }
-            let mut matches = Vec::new();
-            let mut cursor = 0;
-            while let Some(start) = find_utf16(&text.units()[cursor..], needle.units()) {
-                let start = cursor + start;
-                matches.push(ReplacementMatch {
+            // The source and needle are immutable. Stream the non-overlapping
+            // matches, even when the replacement calls back into JavaScript.
+            let needle = needle.units();
+            if needle.is_empty() {
+                let matches = (0..=text.units().len()).map(|start| ReplacementMatch {
                     start,
-                    end: start + needle.units().len(),
+                    end: start,
                     captures: Vec::new(),
                 });
-                cursor = start + needle.units().len();
+                return self.replace_matches(text, replacement, matches, &[]);
             }
-            return self.replace_matches(text, replacement, matches.into_iter(), &[]);
+            let fallback = prefix_table(needle);
+            let mut input = text.units().iter().enumerate();
+            let matches = std::iter::from_fn(|| {
+                let mut equal = 0;
+                for (index, &unit) in input.by_ref() {
+                    while equal > 0 && needle[equal] != unit {
+                        equal = fallback[equal - 1];
+                    }
+                    equal += usize::from(needle[equal] == unit);
+                    if equal == needle.len() {
+                        return Some(ReplacementMatch {
+                            start: index + 1 - equal,
+                            end: index + 1,
+                            captures: Vec::new(),
+                        });
+                    }
+                }
+                None
+            });
+            return self.replace_matches(text.clone(), replacement, matches, &[]);
         }
         let text = self.as_string(receiver)?;
         if let Method::CreateHtml(definition) = method {
@@ -660,7 +667,7 @@ impl Realm {
         self.string_from_units(units)
     }
 
-    fn string_from_units(&self, units: Vec<u16>) -> RuntimeResult<Value> {
+    pub(super) fn string_from_units(&self, units: Vec<u16>) -> RuntimeResult<Value> {
         if units.len() > self.string_units {
             return Err(Error::new(ErrorKind::Limit, "string exceeds the code unit limit").into());
         }
@@ -673,7 +680,7 @@ impl Realm {
         separator: Value,
         limit: Value,
     ) -> RuntimeResult<Value> {
-        if !separator.nullish() {
+        if matches!(separator, Value::Object(_)) {
             let method = self.read_property(&separator, &self.symbol_key(WellKnown::Split))?;
             if !method.nullish() {
                 return self.call(method, separator, vec![receiver, limit]);
@@ -696,7 +703,7 @@ impl Realm {
                 units
                     .iter()
                     .take(limit)
-                    .map(|&unit| Value::String(JsString::from_units(vec![unit]))),
+                    .map(|&unit| Value::String(JsString::from_code_unit(unit))),
             );
         }
         self.charge(units.len() + separator.len())?;
@@ -735,10 +742,21 @@ impl Realm {
     }
 }
 
+#[derive(Default)]
 pub(super) struct ReplacementMatch {
     pub(super) start: usize,
     pub(super) end: usize,
     pub(super) captures: Vec<Option<std::ops::Range<usize>>>,
+}
+
+// The ordinary matcher can borrow its capture text directly. A user
+// supplied exec method may instead return values unrelated to the input.
+enum Captures<'a> {
+    Ranges(
+        &'a [Option<std::ops::Range<usize>>],
+        &'a [(JsString, usize)],
+    ),
+    Values(&'a [Value], Option<ObjectId>),
 }
 
 impl Realm {
@@ -764,12 +782,11 @@ impl Realm {
             self.charge(1 + found.captures.len())?;
             self.append_replacement(&mut result, &units[end..found.start])?;
             if let Value::String(template) = &replacement {
-                self.expand_replacement(&mut result, units, &found, template.units(), names)?;
+                self.expand_match(&mut result, units, &found, template, names)?;
             } else {
                 let mut args =
                     Vec::with_capacity(3 + found.captures.len() + usize::from(!names.is_empty()));
-                let matched =
-                    |start, end| Value::String(JsString::from_units(units[start..end].to_vec()));
+                let matched = |start, end| Value::String(JsString::from_slice(&units[start..end]));
                 args.push(matched(found.start, found.end));
                 args.extend(found.captures.iter().map(|capture| {
                     capture
@@ -782,7 +799,12 @@ impl Realm {
                     let groups = self.object(ObjectKind::Ordinary)?;
                     self.objects[groups.0].prototype = None;
                     for (name, index) in names {
-                        self.set_property(groups, name.clone().into(), args[*index].clone())?;
+                        let key = PropertyKey::from(name.clone());
+                        if args[*index] != Value::Undefined
+                            || !self.objects[groups.0].properties.contains_key(&key)
+                        {
+                            self.create_data_property(groups, key, args[*index].clone())?;
+                        }
                     }
                     args.push(Value::Object(groups));
                 }
@@ -796,7 +818,85 @@ impl Realm {
         self.string_from_units(result)
     }
 
-    fn append_replacement(&mut self, result: &mut Vec<u16>, units: &[u16]) -> RuntimeResult<()> {
+    pub(super) fn replace_exec_results(
+        &mut self,
+        text: JsString,
+        replacement: Value,
+        results: &[ObjectId],
+    ) -> RuntimeResult<Value> {
+        let mut output = Vec::new();
+        let mut end = 0;
+        let input = text.units();
+        let mut substitution = Vec::new();
+        for &id in results {
+            let result = Value::Object(id);
+            let count =
+                usize::try_from((self.array_like_length(id)? - 1).max(0)).unwrap_or(usize::MAX);
+            let matched = self.read_property(&result, &PropertyKey::index(0))?;
+            let matched = self.as_string(matched)?;
+            let index = self.read_property(&result, &"index".into())?;
+            let start = (self.as_number(index)? as usize).min(input.len());
+            let mut values = vec![Value::String(matched.clone())];
+            for i in 1..=count {
+                self.charge(1)?;
+                if i > self.limits.value_units() {
+                    return Err(Error::new(ErrorKind::Limit, "too many RegExp captures").into());
+                }
+                let value = self.read_property(&result, &PropertyKey::index(i))?;
+                values.push(if value == Value::Undefined {
+                    value
+                } else {
+                    Value::String(self.as_string(value)?)
+                });
+            }
+            let groups = self.read_property(&result, &"groups".into())?;
+            // A result can move backwards. Its replacement is still evaluated
+            // (including getters), but it contributes no text to the output.
+            substitution.clear();
+            let replaced = if let Value::String(template) = &replacement {
+                let groups = if groups == Value::Undefined {
+                    None
+                } else {
+                    Some(self.to_object(groups)?)
+                };
+                self.expand_replacement(
+                    &mut substitution,
+                    input,
+                    start,
+                    matched.units(),
+                    template.units(),
+                    Captures::Values(&values[1..], groups),
+                )?;
+                None
+            } else {
+                values.push(Value::Number(start as f64));
+                values.push(Value::String(text.clone()));
+                if groups != Value::Undefined {
+                    values.push(groups);
+                }
+                let value = self.call(replacement.clone(), Value::Undefined, values)?;
+                Some(self.as_string(value)?)
+            };
+            if start >= end {
+                self.append_replacement(&mut output, &input[end..start])?;
+                self.append_replacement(
+                    &mut output,
+                    replaced
+                        .as_ref()
+                        .map_or(substitution.as_slice(), JsString::units),
+                )?;
+                end = start.saturating_add(matched.units().len());
+            }
+        }
+        self.append_replacement(&mut output, &input[end.min(input.len())..])?;
+        self.string_from_units(output)
+    }
+
+    pub(super) fn append_replacement(
+        &mut self,
+        result: &mut Vec<u16>,
+        units: &[u16],
+    ) -> RuntimeResult<()> {
         if result.len().saturating_add(units.len()) > self.string_units {
             return Err(
                 Error::new(ErrorKind::Limit, "replacement exceeds the code unit limit").into(),
@@ -807,56 +907,105 @@ impl Realm {
         Ok(())
     }
 
+    pub(super) fn expand_match(
+        &mut self,
+        output: &mut Vec<u16>,
+        units: &[u16],
+        found: &ReplacementMatch,
+        template: &JsString,
+        names: &[(JsString, usize)],
+    ) -> RuntimeResult<()> {
+        self.expand_replacement(
+            output,
+            units,
+            found.start,
+            &units[found.start..found.end],
+            template.units(),
+            Captures::Ranges(&found.captures, names),
+        )
+    }
+
     fn expand_replacement(
         &mut self,
         result: &mut Vec<u16>,
         input: &[u16],
-        found: &ReplacementMatch,
+        start: usize,
+        matched: &[u16],
         template: &[u16],
-        names: &[(JsString, usize)],
+        captures: Captures<'_>,
     ) -> RuntimeResult<()> {
         self.charge(1 + template.len())?;
-        let capture = |index: usize| {
-            found
-                .captures
+        let (count, named) = match &captures {
+            Captures::Ranges(values, names) => (values.len(), !names.is_empty()),
+            Captures::Values(values, groups) => (values.len(), groups.is_some()),
+        };
+        let capture = |index: usize| match &captures {
+            Captures::Ranges(values, _) => values
                 .get(index - 1)
                 .and_then(Option::as_ref)
-                .map_or(&[][..], |span| &input[span.clone()])
+                .map_or(&[][..], |span| &input[span.clone()]),
+            Captures::Values(values, _) => match &values[index - 1] {
+                Value::String(value) => value.units(),
+                _ => &[][..],
+            },
         };
         let mut cursor = 0;
         while cursor < template.len() {
             let rest = &template[cursor..];
             if rest[0] != u16::from(b'$') || rest.len() < 2 {
-                self.append_replacement(result, &rest[..1])?;
-                cursor += 1;
+                let len = rest[1..]
+                    .iter()
+                    .position(|&ch| ch == u16::from(b'$'))
+                    .map_or(rest.len(), |i| i + 1);
+                self.append_replacement(result, &rest[..len])?;
+                cursor += len;
                 continue;
             }
             let (part, used) = match rest[1] {
                 36 => (&rest[..1], 2),
-                38 => (&input[found.start..found.end], 2),
-                96 => (&input[..found.start], 2),
-                39 => (&input[found.end..], 2),
+                38 => (matched, 2),
+                96 => (&input[..start], 2),
+                39 => (
+                    &input[start.saturating_add(matched.len()).min(input.len())..],
+                    2,
+                ),
                 48..=57 => {
                     let first = usize::from(rest[1] - 48);
                     let pair = rest
                         .get(2)
                         .filter(|&&unit| (48..=57).contains(&unit))
                         .map(|&unit| first * 10 + usize::from(unit - 48));
-                    match pair.filter(|&index| (1..=found.captures.len()).contains(&index)) {
+                    match pair.filter(|&index| (1..=count).contains(&index)) {
                         Some(index) => (capture(index), 3),
-                        None if (1..=found.captures.len()).contains(&first) => (capture(first), 2),
+                        None if (1..=count).contains(&first) => (capture(first), 2),
                         None => (&rest[..1], 1),
                     }
                 }
-                60 if !names.is_empty() => {
+                60 if named => {
                     self.charge(1 + rest.len() / 16)?;
                     if let Some(close) = rest[2..].iter().position(|&unit| unit == u16::from(b'>'))
                     {
                         let name = &rest[2..2 + close];
-                        let part = names
-                            .iter()
-                            .find(|(key, _)| key.units() == name)
-                            .map_or(&[][..], |(_, index)| capture(*index));
+                        let part = match &captures {
+                            Captures::Ranges(values, names) => names
+                                .iter()
+                                .find(|(key, index)| {
+                                    key.units() == name && values[*index - 1].is_some()
+                                })
+                                .map_or(&[][..], |(_, index)| capture(*index)),
+                            Captures::Values(_, Some(groups)) => {
+                                let key = JsString::from_slice(name);
+                                let value =
+                                    self.read_property(&Value::Object(*groups), &key.into())?;
+                                if value != Value::Undefined {
+                                    let value = self.as_string(value)?;
+                                    self.append_replacement(result, value.units())?;
+                                }
+                                cursor += close + 3;
+                                continue;
+                            }
+                            Captures::Values(_, None) => unreachable!(),
+                        };
                         (part, close + 3)
                     } else {
                         (&rest[..1], 1)

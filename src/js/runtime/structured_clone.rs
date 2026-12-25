@@ -46,7 +46,7 @@ enum StoredObject {
     Plain(Vec<(StoredString, StoredValue)>),
     Array(u32, Vec<(StoredString, StoredValue)>),
     Date(#[serde(with = "persistent::number")] f64),
-    RegExp(#[serde(with = "persistent::pattern")] Box<super::regexp::Pattern>),
+    RegExp(#[serde(with = "persistent::pattern")] std::sync::Arc<super::regexp::Pattern>),
     Buffer(
         #[serde(with = "persistent::bytes")] Vec<u8>,
         Option<usize>,
@@ -74,6 +74,7 @@ enum StoredObject {
         name: String,
         properties: Vec<(StoredString, StoredValue)>,
     },
+    DomException(Box<[StoredString; 3]>),
     Point(#[serde(with = "persistent::point")] [f64; 4], bool),
     #[serde(skip)]
     Port(u64),
@@ -170,7 +171,14 @@ impl Builder {
                 let extra = match &realm.objects[id.0].kind {
                     ObjectKind::ArrayBuffer(bytes) => bytes.len(),
                     ObjectKind::Blob(blob) => blob.bytes.len() + blob.mime.len(),
-                    ObjectKind::RegExp(pattern) => pattern.serialized_size(),
+                    ObjectKind::RegExp { pattern, .. } => pattern.serialized_size(),
+                    ObjectKind::DomException(data) => data
+                        .name
+                        .units()
+                        .len()
+                        .saturating_add(data.message.units().len())
+                        .saturating_add(data.stack.units().len())
+                        .saturating_mul(2),
                     _ => 0,
                 };
                 self.charge(realm, extra)?;
@@ -215,7 +223,9 @@ impl Builder {
                         }
                         Shape::Ready(StoredObject::Blob(data, mime, file))
                     }
-                    ObjectKind::RegExp(value) => Shape::Ready(StoredObject::RegExp(value.clone())),
+                    ObjectKind::RegExp { pattern: value, .. } => {
+                        Shape::Ready(StoredObject::RegExp(value.clone()))
+                    }
                     ObjectKind::SharedArrayBuffer(store) => {
                         Shape::Ready(StoredObject::Shared(store.clone()))
                     }
@@ -232,6 +242,14 @@ impl Builder {
                     },
                     ObjectKind::Boxed(value) => Shape::Boxed(value.clone()),
                     ObjectKind::Error(_) => Shape::Error,
+                    // Web IDL serializes the internal fields, even if script
+                    // has shadowed the accessors with throwing getters.
+                    ObjectKind::DomException(data) => {
+                        Shape::Ready(StoredObject::DomException(Box::new(
+                            [&data.name, &data.message, &data.stack]
+                                .map(|s| StoredString::capture(realm, s)),
+                        )))
+                    }
                     ObjectKind::DomPoint(value, mutable) => {
                         Shape::Ready(StoredObject::Point(*value, *mutable))
                     }
@@ -456,7 +474,10 @@ impl Graph {
                     realm.intrinsics.clone_prototypes.get("Date").copied(),
                 ),
                 StoredObject::RegExp(pattern) => (
-                    ObjectKind::RegExp(pattern.clone()),
+                    ObjectKind::RegExp {
+                        pattern: pattern.clone(),
+                        legacy: true,
+                    },
                     realm.intrinsics.regexp_prototype,
                 ),
                 StoredObject::Shared(store) => (
@@ -533,6 +554,18 @@ impl Graph {
                         .get(name.as_str())
                         .copied(),
                 ),
+                StoredObject::DomException(data) => {
+                    let [name, message, stack] = data.as_ref();
+                    let value = super::abort::Exception {
+                        name: name.restore(realm),
+                        message: message.restore(realm),
+                        stack: stack.restore(realm),
+                    };
+                    (
+                        ObjectKind::DomException(Box::new(value)),
+                        realm.exception_prototype(),
+                    )
+                }
                 StoredObject::Point(value, mutable) => (
                     ObjectKind::DomPoint(*value, *mutable),
                     Some(realm.intrinsics.point_prototypes[usize::from(*mutable)]),
@@ -541,12 +574,7 @@ impl Graph {
             realm.objects[id.0].kind = kind;
             realm.objects[id.0].prototype = prototype;
             if matches!(object, StoredObject::RegExp(_)) {
-                realm.objects[id.0]
-                    .properties
-                    .insert("lastIndex".into(), Value::Number(0.0));
-                realm.objects[id.0]
-                    .descriptors
-                    .insert("lastIndex".into(), Attributes::data(true, false, false));
+                realm.initialize_regexp_index(id);
             }
         }
         for (&id, object) in objects.iter().zip(&self.objects) {
@@ -800,7 +828,8 @@ mod tests {
             let workerResult = false, workerError = "";
             const source = `onmessage = event => {
                 const value = event.data;
-                value.valid = value.item.self === value.item && value.map.get(value.item) === value.item &&
+                value.valid = value.exception instanceof DOMException && value.exception.code === DOMException.ABORT_ERR &&
+                    value.item.self === value.item && value.map.get(value.item) === value.item &&
                     value.set.has(value.item) && value.bytes instanceof Uint8Array && value.bytes[1] === 41;
                 value.bytes[1]++;
                 postMessage(value, {transfer:[value.bytes.buffer]});
@@ -811,13 +840,15 @@ mod tests {
             worker.onerror = event => { workerError = event.message; };
             worker.onmessage = event => {
                 const value = event.data;
-                workerResult = value.valid && value.item.self === value.item && value.map.get(value.item) === value.item &&
+                workerResult = value.valid && value.exception instanceof DOMException && value.exception.message === "cancelled" &&
+                    value.item.self === value.item && value.map.get(value.item) === value.item &&
                     value.set.has(value.item) && value.bytes instanceof Uint8Array && value.bytes[1] === 42;
                 worker.terminate();
             };
             const item = {value:7}; item.self = item;
             const bytes = new Uint8Array([9,41]);
-            worker.postMessage({item, map:new Map([[item,item]]), set:new Set([item]), bytes}, [bytes.buffer]);
+            const exception = new DOMException("cancelled", "AbortError");
+            worker.postMessage({item, exception, map:new Map([[item,item]]), set:new Set([item]), bytes}, [bytes.buffer]);
             bytes.byteLength === 0;
         "#).unwrap(), Value::Boolean(true));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

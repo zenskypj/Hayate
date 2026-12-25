@@ -607,8 +607,11 @@ fn exchange(
         );
         let event_stream = request
             .headers
-            .get("accept")
-            .is_some_and(|h| h == "text/event-stream");
+            .get_all("accept")
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|h| h.split(','))
+            .any(is_event_stream);
         let cached = if event_stream {
             super::cache::Lookup::Miss
         } else {
@@ -625,6 +628,15 @@ fn exchange(
         } else {
             match request.body.clone() {
                 Some(body) => send(&agent, builder.body(body), timeout, events.is_some()),
+                // An absent POST/PUT payload has known length zero. Passing ()
+                // makes the transport send a separate chunk terminator, which
+                // can race an early streaming response and reset the socket.
+                None if matches!(request.method, Method::POST | Method::PUT) => send(
+                    &agent,
+                    builder.body(Vec::<u8>::new()),
+                    timeout,
+                    events.is_some(),
+                ),
                 None => send(&agent, builder.body(()), timeout, events.is_some()),
             }
             .map_err(|_| NETWORK_ERROR)?
@@ -730,6 +742,12 @@ fn exchange(
             return Ok(FetchResponse::opaque());
         }
         let response_headers = response.headers().clone();
+        // Fetch and XHR clients may ask for */* even on an SSE endpoint.
+        let event_stream = event_stream
+            || response_headers
+                .get("content-type")
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(is_event_stream);
         let mut headers = response_headers.clone();
         headers.remove("set-cookie");
         headers.remove("set-cookie2");
@@ -804,7 +822,10 @@ fn exchange(
             (events.is_none() || cache_copy).then_some(bytes)
         };
         cancel.check()?;
-        if !from_cache && let Some(bytes) = &body {
+        if !from_cache
+            && !event_stream
+            && let Some(bytes) = &body
+        {
             network
                 .cache
                 .store(&cache_request, status.as_u16(), &response_headers, bytes);
@@ -821,6 +842,15 @@ fn exchange(
         });
     }
     Err("Too many fetch redirects")
+}
+
+fn is_event_stream(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("text/event-stream")
 }
 
 fn time_left(deadline: Instant) -> Result<Duration, &'static str> {

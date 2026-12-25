@@ -29,10 +29,12 @@ pub(super) mod pattern {
     pub fn serialize<S: Serializer>(v: &Pattern, s: S) -> Result<S::Ok, S::Error> {
         v.serialized_pattern().serialize(s)
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Box<Pattern>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<std::sync::Arc<Pattern>, D::Error> {
         let (source, flags) = <(String, String)>::deserialize(d)?;
         Pattern::parse(source, flags)
-            .map(Box::new)
+            .map(std::sync::Arc::new)
             .map_err(|_| D::Error::custom("invalid regular expression"))
     }
 }

@@ -34,7 +34,7 @@ mod registration;
 pub(super) use query::QueryStyle;
 mod rollback;
 pub(crate) use registration::Registration;
-mod serialized;
+pub(in crate::css) mod serialized;
 mod svg;
 mod text;
 pub(crate) use svg::ATTRIBUTES as SVG_ATTRIBUTES;
@@ -57,7 +57,6 @@ use crate::html::{Document, NodeId, forms::FormState};
 pub use grid::{GridArea, GridAreas, GridAutoFlow, GridLine, GridPlacement, Track, TrackBreadth};
 pub(crate) use grid::{GridRepeat, MAX_TRACKS};
 pub(crate) use paint_image::{PaintImage, PaintSize, Repeat};
-pub(crate) use playback::MotionEvent;
 pub use values::{BoxShadow, Color, Length, ObjectFit, Outline, Size, TransformOp};
 use values::{
     box_shadow as box_shadow_value, color, corner_radius, deferred_size, ident, length, non_space,

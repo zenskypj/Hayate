@@ -197,8 +197,8 @@ pub(super) fn guide(id: &str) -> &'static str {
         }
         "console" => {
             crate::ui!(
-                "調べたいページで開発者コンソールを開き、操作を再現してエラーを確認します。共有するログに個人情報が含まれないか確認してください。",
-                "Open the developer console and reproduce the issue to check for errors. Remove personal information before sharing logs."
+                "F12 で開発者ツールを開き、警告・エラーや通信を絞り込めます。「要素 (DOM)」では CSS セレクターを入力して Enter で調査します。共有前に個人情報を確認してください。",
+                "Press F12 to filter issues or network logs. In Elements (DOM), enter a CSS selector and press Enter. Check for private information before sharing."
             )
         }
         "updates" => {

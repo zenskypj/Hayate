@@ -592,6 +592,10 @@ impl Realm {
         }
     }
 
+    pub(super) fn frame_load_queued(&self) -> bool {
+        !self.windows.loads.is_empty()
+    }
+
     pub(super) fn window_task_pending(&self) -> bool {
         let mailbox = self.windows.own.lock().unwrap();
         !self.windows.loads.is_empty()

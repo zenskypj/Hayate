@@ -111,7 +111,7 @@ impl ManagedRelay {
             .build()
     }
 
-    pub(crate) fn policy(&self) -> &ExternalGrant {
+    pub(super) fn policy(&self) -> &ExternalGrant {
         &self.grant
     }
 }

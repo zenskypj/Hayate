@@ -28,6 +28,7 @@ impl Fragments {
     }
 
     /// Whether both are the same untouched list.
+    #[cfg(test)]
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

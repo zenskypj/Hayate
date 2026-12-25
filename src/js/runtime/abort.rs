@@ -12,6 +12,9 @@ pub(super) enum Method {
     Controller,
     Signal,
     DomException,
+    ExceptionName,
+    ExceptionMessage,
+    ExceptionCode,
     GetSignal,
     AbortController,
     StaticAbort,
@@ -20,6 +23,55 @@ pub(super) enum Method {
     Aborted,
     Reason,
     ThrowIfAborted,
+}
+
+// The position is the legacy code, starting at 1. Retired names still
+// have constants, but no longer map to an exception code.
+const LEGACY_ERRORS: [(&str, &str); 25] = [
+    ("INDEX_SIZE_ERR", "IndexSizeError"),
+    ("DOMSTRING_SIZE_ERR", ""),
+    ("HIERARCHY_REQUEST_ERR", "HierarchyRequestError"),
+    ("WRONG_DOCUMENT_ERR", "WrongDocumentError"),
+    ("INVALID_CHARACTER_ERR", "InvalidCharacterError"),
+    ("NO_DATA_ALLOWED_ERR", ""),
+    ("NO_MODIFICATION_ALLOWED_ERR", "NoModificationAllowedError"),
+    ("NOT_FOUND_ERR", "NotFoundError"),
+    ("NOT_SUPPORTED_ERR", "NotSupportedError"),
+    ("INUSE_ATTRIBUTE_ERR", "InUseAttributeError"),
+    ("INVALID_STATE_ERR", "InvalidStateError"),
+    ("SYNTAX_ERR", "SyntaxError"),
+    ("INVALID_MODIFICATION_ERR", "InvalidModificationError"),
+    ("NAMESPACE_ERR", "NamespaceError"),
+    ("INVALID_ACCESS_ERR", "InvalidAccessError"),
+    ("VALIDATION_ERR", ""),
+    ("TYPE_MISMATCH_ERR", "TypeMismatchError"),
+    ("SECURITY_ERR", "SecurityError"),
+    ("NETWORK_ERR", "NetworkError"),
+    ("ABORT_ERR", "AbortError"),
+    ("URL_MISMATCH_ERR", "URLMismatchError"),
+    ("QUOTA_EXCEEDED_ERR", "QuotaExceededError"),
+    ("TIMEOUT_ERR", "TimeoutError"),
+    ("INVALID_NODE_TYPE_ERR", "InvalidNodeTypeError"),
+    ("DATA_CLONE_ERR", "DataCloneError"),
+];
+
+fn exception_code(name: &JsString) -> Value {
+    let code = LEGACY_ERRORS
+        .iter()
+        .position(|(_, text)| {
+            !text.is_empty()
+                && name.units().len() == text.len()
+                && super::is_ascii(name.units(), text)
+        })
+        .map_or(0, |i| i + 1);
+    Value::Number(code as f64)
+}
+
+#[derive(Debug)]
+pub(super) struct Exception {
+    pub name: JsString,
+    pub message: JsString,
+    pub stack: JsString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,6 +152,27 @@ impl Realm {
                 .descriptors
                 .insert("prototype".into(), Attributes::data(false, false, false));
             self.define_global(name, id);
+            if matches!(kind, Method::DomException) {
+                // All documents and workers can share the immutable UTF-16 keys.
+                static KEYS: std::sync::LazyLock<[super::PropertyKey; LEGACY_ERRORS.len()]> =
+                    std::sync::LazyLock::new(|| LEGACY_ERRORS.map(|(key, _)| key.into()));
+                for (index, key) in KEYS.iter().enumerate() {
+                    for owner in [id, prototype] {
+                        self.symbol_property(
+                            owner,
+                            key.clone(),
+                            Value::Number((index + 1) as f64),
+                            Attributes::data(false, true, false),
+                        );
+                    }
+                }
+            }
+            self.symbol_property(
+                prototype,
+                self.symbol_key(super::symbols::WellKnown::ToStringTag),
+                Value::String(name.into()),
+                Attributes::data(false, false, true),
+            );
             if matches!(kind, Method::Signal) {
                 for (name, length, method) in [
                     ("abort", 0, Method::StaticAbort),
@@ -118,6 +191,9 @@ impl Realm {
             }
         }
         for (owner, name, method) in [
+            (exception, "get name", Method::ExceptionName),
+            (exception, "get message", Method::ExceptionMessage),
+            (exception, "get code", Method::ExceptionCode),
             (controller, "abort", Method::AbortController),
             (controller, "get signal", Method::GetSignal),
             (signal, "get aborted", Method::Aborted),
@@ -202,39 +278,25 @@ impl Realm {
         name: JsString,
         message: JsString,
     ) -> RuntimeResult<Value> {
-        let code = match name.to_string_lossy().as_str() {
-            "IndexSizeError" => 1,
-            "HierarchyRequestError" => 3,
-            "WrongDocumentError" => 4,
-            "InvalidCharacterError" => 5,
-            "NoModificationAllowedError" => 7,
-            "NotFoundError" => 8,
-            "NotSupportedError" => 9,
-            "InvalidStateError" => 11,
-            "SyntaxError" => 12,
-            "InvalidModificationError" => 13,
-            "NamespaceError" => 14,
-            "InvalidAccessError" => 15,
-            "TypeMismatchError" => 17,
-            "SecurityError" => 18,
-            "NetworkError" => 19,
-            "AbortError" => 20,
-            "URLMismatchError" => 21,
-            "QuotaExceededError" => 22,
-            "TimeoutError" => 23,
-            "InvalidNodeTypeError" => 24,
-            "DataCloneError" => 25,
-            _ => 0,
-        };
-        let id = self.object(ObjectKind::Error(name.clone()))?;
-        let prototype = self
-            .abort_interfaces()
-            .map(|interfaces| interfaces.exception)
-            .or_else(|| self.intrinsics.clone_prototypes.get("Error").copied());
+        let stack = self.capture_error_stack(name.units().iter().copied(), Some(&message));
+        if let Some(prototype) = self.exception_prototype() {
+            let id = self.object(ObjectKind::DomException(Box::new(Exception {
+                name,
+                message,
+                stack,
+            })))?;
+            self.objects[id.0].prototype = Some(prototype);
+            return Ok(Value::Object(id));
+        }
+        // Standalone ECMAScript realms expose structuredClone without the
+        // Web IDL interface. Keep their errors usable without installing DOM globals.
+        let code = exception_code(&name);
+        let id = self.object(ObjectKind::Error(stack))?;
+        let prototype = self.intrinsics.clone_prototypes.get("Error").copied();
         let object = &mut self.objects[id.0];
         object.prototype = prototype;
         for (key, value) in [
-            ("code", Value::Number(f64::from(code))),
+            ("code", code),
             ("name", Value::String(name)),
             ("message", Value::String(message)),
         ] {
@@ -244,6 +306,11 @@ impl Realm {
                 .insert(key.into(), Attributes::data(false, true, true));
         }
         Ok(Value::Object(id))
+    }
+
+    pub(super) fn exception_prototype(&self) -> Option<ObjectId> {
+        self.abort_interfaces()
+            .map(|interfaces| interfaces.exception)
     }
 
     fn new_signal(&mut self) -> RuntimeResult<ObjectId> {
@@ -290,6 +357,19 @@ impl Realm {
         match method {
             Method::Controller | Method::Signal | Method::DomException => {
                 Err(type_error("Illegal invocation without new").into())
+            }
+            Method::ExceptionName | Method::ExceptionMessage | Method::ExceptionCode => {
+                let Value::Object(id) = receiver else {
+                    return Err(type_error("DOMException receiver required").into());
+                };
+                let ObjectKind::DomException(data) = &self.objects[id.0].kind else {
+                    return Err(type_error("DOMException receiver required").into());
+                };
+                Ok(match method {
+                    Method::ExceptionName => Value::String(data.name.clone()),
+                    Method::ExceptionMessage => Value::String(data.message.clone()),
+                    _ => exception_code(&data.name),
+                })
             }
             Method::GetSignal | Method::AbortController => {
                 let Value::Object(id) = receiver else {

@@ -109,6 +109,10 @@ def exercise(events, stop, started):
           lambda: 'BusyTest' not in x('getwindowname', window))
     check('switch back', ('key', '--delay', '1', 'ctrl+1'),
           lambda: 'BusyTest' in x('getwindowname', window))
+    check('next tab', ('key', '--delay', '1', 'ctrl+Page_Down'),
+          lambda: 'BusyTest' not in x('getwindowname', window))
+    check('previous tab', ('key', '--delay', '1', 'ctrl+Page_Up'),
+          lambda: 'BusyTest' in x('getwindowname', window))
     if events['/done'].is_set() or events['/alive'].is_set():
         raise RuntimeError('expected JavaScript to still be running')
     if not events['/done'].wait(5) or not events['/alive'].wait(2):

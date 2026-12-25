@@ -70,6 +70,9 @@ pub(super) fn refresh(page: &mut Page, network: &Network) {
         return;
     }
     page.inline_frames.revision = Some(revision);
+    if !page.document().may_have_iframes && page.inline_frames.slots.is_empty() {
+        return;
+    }
     page.document.prune_frame_windows();
     let base = document_base(page.document(), &page.url);
     let candidates = page
@@ -423,6 +426,25 @@ impl Page {
         self.document.queue_frame_load(node);
     }
 
+    /// Pending work stays in the existing frame queue. A failed, removed
+    /// or budget-limited frame must never keep the parent interactive forever.
+    pub(super) fn update_frame_load_state(&mut self) {
+        if !self.document.waiting_for_frames() {
+            return;
+        }
+        let waiting = self.inline_frames.slots.iter().any(|(&node, slot)| {
+            slot.pending
+                && !self
+                    .document()
+                    .node(node)
+                    .attribute("loading")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
+        });
+        if !waiting || self.frame_count() >= MAX_INLINE_FRAMES {
+            self.document.frames_ready();
+        }
+    }
+
     pub(super) fn load_pending_frames(
         &mut self,
         limit: usize,
@@ -489,6 +511,7 @@ impl Page {
             changed |= child.is_some();
             self.install_frame_page(node, child);
         }
+        self.update_frame_load_state();
         changed
     }
 

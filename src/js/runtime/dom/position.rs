@@ -70,6 +70,8 @@ impl Realm {
                     let a_children = doc.dom_children(a);
                     let b_children = doc.dom_children(b);
                     if a_children.len() != b_children.len()
+                        || doc.node_prefix(a) != doc.node_prefix(b)
+                        || doc.node_namespace(a) != doc.node_namespace(b)
                         || dom.shadow_hosts.contains_key(&a) != dom.shadow_hosts.contains_key(&b)
                     {
                         return Ok(Value::Boolean(false));

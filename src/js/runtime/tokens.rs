@@ -24,6 +24,8 @@ pub(super) enum Method {
     Constructor,
     GetClass,
     SetClass,
+    GetPart,
+    SetPart,
     Length,
     Value,
     SetValue,
@@ -57,6 +59,7 @@ impl Realm {
                 Method::GetClass,
                 Some(Method::SetClass),
             ),
+            (element, "part", Method::GetPart, Some(Method::SetPart)),
             (prototype, "length", Method::Length, None),
             (prototype, "value", Method::Value, Some(Method::SetValue)),
         ] {
@@ -171,7 +174,10 @@ impl Realm {
         let Value::Object(id) = receiver else {
             return Err(type_error("incompatible DOM receiver"));
         };
-        if matches!(method, Method::GetClass | Method::SetClass) {
+        if matches!(
+            method,
+            Method::GetClass | Method::SetClass | Method::GetPart | Method::SetPart
+        ) {
             let ObjectKind::DomNode(node) = self.objects[id.0].kind else {
                 return Err(type_error("expected an element"));
             };
@@ -186,11 +192,16 @@ impl Realm {
             {
                 return Err(type_error("expected an element"));
             }
-            if matches!(method, Method::GetClass) {
-                return self.token_list((node, "class"));
+            let name = if matches!(method, Method::GetPart | Method::SetPart) {
+                "part"
+            } else {
+                "class"
+            };
+            if matches!(method, Method::GetClass | Method::GetPart) {
+                return self.token_list((node, name));
             }
             let text = self.token_text(first(args)?)?;
-            return self.update_tokens((node, "class"), text);
+            return self.update_tokens((node, name), text);
         }
         let ObjectKind::DomTokenList(node) = self.objects[id.0].kind else {
             return Err(type_error("expected a DOMTokenList"));

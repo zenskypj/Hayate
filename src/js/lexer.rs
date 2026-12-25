@@ -615,7 +615,7 @@ fn in_ranges(ch: char, ranges: &[(u32, u32)]) -> bool {
         .is_some_and(|&(start, _)| start <= codepoint)
 }
 
-fn identifier_start(ch: char) -> bool {
+pub(super) fn identifier_start(ch: char) -> bool {
     if ch.is_ascii() {
         ch.is_ascii_alphabetic() || matches!(ch, '$' | '_')
     } else {
@@ -623,7 +623,7 @@ fn identifier_start(ch: char) -> bool {
     }
 }
 
-fn identifier_continue(ch: char) -> bool {
+pub(super) fn identifier_continue(ch: char) -> bool {
     if ch.is_ascii() {
         ch.is_ascii_alphanumeric() || matches!(ch, '$' | '_')
     } else {

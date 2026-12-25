@@ -125,7 +125,19 @@ fn rsa_operations_and_public_import() {
 }
 
 fn request(listener: &TcpListener) -> (TcpStream, String) {
-    let (stream, _) = listener.accept().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    listener.set_nonblocking(true).unwrap();
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => panic!("waiting for test request: {e}"),
+        }
+    };
+    listener.set_nonblocking(false).unwrap();
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(4)))
         .unwrap();
@@ -251,6 +263,33 @@ fn opaque_and_reconnecting_events() {
 }
 
 #[test]
+fn current_entry_events_keep_the_source_entry_and_navigation_type() {
+    network_check(
+        r#"
+        const start=navigation.currentEntry;
+        const init=new NavigationCurrentEntryChangeEvent("test",{from:start,cancelable:true});
+        if(!(init instanceof Event) || !init.cancelable || init.navigationType!==null || init.from!==start) return false;
+        for(const bad of [{},{from:{}},{from:start,navigationType:'other'}]){
+          try{new NavigationCurrentEntryChangeEvent("test",bad);return false}
+          catch(e){if(!(e instanceof TypeError))return false}
+        }
+        const seen=[];
+        navigation.addEventListener('currententrychange',e=>seen.push(e));
+        navigation.updateCurrentEntry({state:7});
+        if(navigation.currentEntry!==start || start.getState()!==7)return false;
+        const pushed=await navigation.navigate('#one',{state:8}).committed;
+        await navigation.navigate('#two',{history:'replace',state:9}).committed;
+        return seen.length===3 && seen.every(e=>e instanceof NavigationCurrentEntryChangeEvent) &&
+            seen[0].from===start && seen[0].navigationType===null &&
+            seen[1].from===start && seen[1].navigationType==='push' &&
+            seen[2].from===pushed && seen[2].navigationType==='replace' &&
+            pushed.getState()===8 && navigation.currentEntry.getState()===9;
+        "#,
+        |_| {},
+    );
+}
+
+#[test]
 fn storage_scheduler_and_navigation() {
     network_check(
         r#"
@@ -300,4 +339,269 @@ fn event_source_cross_origin_credentials_require_explicit_consent() {
             .unwrap();
         }
     });
+}
+
+/// The server withholds the next chunk until the page acknowledges the previous
+/// one. A client that buffers until EOF cannot pass this test.
+fn await_stream_ack(listener: &TcpListener) {
+    let (mut socket, headers) = request(listener);
+    assert!(headers.starts_with("GET /ack"));
+    write!(
+        socket,
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+}
+
+#[test]
+fn xhr_exposes_split_utf8_and_bom_before_eof() {
+    network_check(
+        r#"
+        return new Promise((resolve,reject)=>{
+            const x = new XMLHttpRequest(), seen = [];
+            x.open("POST", "/answer");
+            x.overrideMimeType("text/plain;charset=windows-1252");
+            x.onerror = () => reject("xhr error");
+            x.onprogress = e => {
+                if (!(e instanceof ProgressEvent) || !e.lengthComputable || e.total !== 10 ||
+                    x.readyState !== 3 || x.response !== x.responseText) return reject("bad progress");
+                seen.push(e.loaded + ":" + x.responseText);
+                if (e.loaded === 1 || e.loaded === 7) fetch("/ack" + e.loaded);
+            };
+            x.onload = e => resolve(e.loaded === 10 && x.responseText === "概要\n" &&
+                seen.includes("1:") && seen.includes("7:概") && !seen.join().includes("�"));
+            x.send();
+        });
+        "#,
+        |listener| {
+            let (mut socket, headers) = request(&listener);
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("\r\ncontent-length: 0\r\n"));
+            assert!(!headers.contains("transfer-encoding:"));
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").unwrap();
+            let bytes = "\u{feff}概要\n".as_bytes();
+            socket.write_all(&bytes[..1]).unwrap();
+            await_stream_ack(&listener);
+            socket.write_all(&bytes[1..7]).unwrap();
+            await_stream_ack(&listener);
+            socket.write_all(&bytes[7..]).unwrap();
+        },
+    );
+}
+
+#[test]
+fn event_source_dispatches_before_eof_and_handles_split_crlf() {
+    network_check(
+        r#"
+        return new Promise((resolve,reject)=>{
+            const source = new EventSource("/sse");
+            const seen = [];
+            source.onerror = () => { source.close(); reject("sse error") };
+            source.onmessage = e => {
+                seen.push(e.data);
+                if (seen.length === 1) fetch("/ack");
+                else { source.close(); resolve(seen.join("|") === "概要|次\n行"); }
+            };
+        });
+        "#,
+        |listener| {
+            let (mut socket, _) = request(&listener);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n:data\r\ndata:概要\r\n\r").unwrap();
+            await_stream_ack(&listener);
+            write!(socket, "\ndata:次\r\ndata:行\r\n\r\n").unwrap();
+        },
+    );
+}
+
+#[test]
+fn worker_receives_xhr_progress_and_sse_before_eof() {
+    network_check(
+        r#"
+        return new Promise((resolve, reject) => {
+            const worker = new Worker("/stream-worker.js");
+            worker.onerror = e => { worker.terminate(); reject(e.message) };
+            worker.onmessage = e => {
+                if (e.data === "部分") fetch("/ack");
+                else { worker.terminate(); fetch("/ack").then(() => resolve(e.data === "部分完了")); }
+            };
+        });
+        "#,
+        |listener| {
+            let (mut socket, _) = request(&listener);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nConnection: close\r\n\r\n").unwrap();
+            socket
+                .write_all(
+                    br#"
+                const x = new XMLHttpRequest();
+                x.open("GET", "/chunks");
+                x.addEventListener("progress", () => {
+                    if (x.responseText.length === 2) postMessage(x.responseText);
+                });
+                x.onload = () => {
+                    const s = new EventSource("/events");
+                    s.onmessage = e => { s.close(); postMessage(x.responseText + e.data) };
+                };
+                x.send();
+            "#,
+                )
+                .unwrap();
+            drop(socket);
+            let (mut socket, _) = request(&listener);
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n部分").unwrap();
+            await_stream_ack(&listener);
+            write!(socket, "完").unwrap();
+            drop(socket);
+            let (mut socket, _) = request(&listener);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata:了\n\n").unwrap();
+            await_stream_ack(&listener);
+        },
+    );
+}
+
+#[test]
+fn fetch_decodes_chunked_ndjson_before_eof() {
+    network_check(
+        r#"
+        const reply = await fetch("/answer", {method:"POST"});
+        const reader = reply.body.pipeThrough(new TextDecoderStream()).getReader();
+        let text = "", ack = false;
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            text += value;
+            if (!ack && text.endsWith("\n")) {
+                ack = true;
+                await fetch("/ack");
+            }
+        }
+        return ack && text.trim().split("\n").map(line => JSON.parse(line).t).join("") === "回答";
+        "#,
+        |listener| {
+            let (mut socket, headers) = request(&listener);
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("\r\ncontent-length: 0\r\n"));
+            assert!(!headers.contains("transfer-encoding:"));
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+            let body = "{\"t\":\"回\"}\n{\"t\":\"答\"}\n";
+            let (first, second) = body.as_bytes().split_at(body.find('\n').unwrap() + 1);
+            // The first chunk ends inside the multibyte character.
+            for (index, part) in [&first[..7], &first[7..], second].into_iter().enumerate() {
+                write!(socket, "{:x}\r\n", part.len()).unwrap();
+                socket.write_all(part).unwrap();
+                write!(socket, "\r\n").unwrap();
+                if index == 1 {
+                    await_stream_ack(&listener);
+                }
+            }
+            write!(socket, "0\r\n\r\n").unwrap();
+        },
+    );
+}
+
+#[test]
+fn fetch_does_not_replay_cached_sse() {
+    network_check(
+        r#"
+        const first = await (await fetch("/events")).text();
+        const second = await (await fetch("/events")).text();
+        return first === "data:1\n\n" && second === "data:2\n\n";
+        "#,
+        |listener| {
+            for n in 1..=2 {
+                let (mut socket, _) = request(&listener);
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream; charset=utf-8\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\ndata:{n}\n\n").unwrap();
+            }
+        },
+    );
+}
+
+#[test]
+fn abort_during_xhr_progress_does_not_complete_the_old_request() {
+    network_check(
+        r#"
+        return new Promise((resolve, reject) => {
+            const x = new XMLHttpRequest(), events = [];
+            x.open("GET", "/old");
+            x.onabort = () => events.push("abort");
+            x.onerror = () => reject("xhr error");
+            x.onprogress = () => {
+                if (x.responseText !== "old") return;
+                x.abort();
+                x.open("GET", "/new");
+                x.send();
+            };
+            x.onload = () => resolve(events.join() === "abort" && x.responseText === "new");
+            x.send();
+        });
+        "#,
+        |listener| {
+            let (mut old, _) = request(&listener);
+            write!(old, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nold").unwrap();
+            let (mut new, headers) = request(&listener);
+            assert!(headers.starts_with("GET /new"));
+            write!(new, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nnew").unwrap();
+        },
+    );
+}
+
+#[test]
+fn streaming_capture_loads_scripts_inserted_by_progress_handlers_before_eof() {
+    // Every byte needs an external script request to unlock the next byte.
+    // Nine handshakes exceed the capture loop's five layout passes.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut page, _) = request(&listener);
+        write!(
+            page,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        page.write_all(
+            br#"<!doctype html><style>
+@keyframes reveal {from{opacity:0}to{opacity:1}}
+.ready {animation:reveal 80ms both}
+</style><body><section></section><script>
+const answer = document.querySelector("section");
+answer.addEventListener("animationend", () => document.body.style.background = "green");
+const x = new XMLHttpRequest();
+x.open("GET", "/data");
+x.onprogress = () => {
+    const n = x.responseText.length;
+    const tag = document.createElement("script");
+    if (n % 3 === 0) tag.src = "/step" + n;
+    document.body.appendChild(tag);
+    if (n % 3 === 1) tag.src = "/step" + n;
+    if (n % 3 === 2) tag.setAttribute("src", "/step" + n);
+};
+x.onload = () => { if (x.responseText === "123456789") answer.className = "ready"; };
+x.send();
+</script>"#,
+        )
+        .unwrap();
+        drop(page);
+        let (mut data, headers) = request(&listener);
+        assert!(headers.starts_with("GET /data "));
+        write!(data, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\n").unwrap();
+        for n in 1..=9 {
+            write!(data, "{n}").unwrap();
+            let (mut script, headers) = request(&listener);
+            assert!(headers.starts_with(&format!("GET /step{n} ")));
+            write!(script, "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\nvoid 0;").unwrap();
+        }
+    });
+    let profile = tempfile::tempdir().unwrap();
+    let capture = profile.path().join("stream.png");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hayate"))
+        .env("XDG_DATA_HOME", profile.path())
+        .env("LOCALAPPDATA", profile.path())
+        .args(["--render-url", &url])
+        .arg(&capture)
+        .args(["120", "80"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = image::open(capture).unwrap().to_rgb8();
+    assert_eq!(image.get_pixel(50, 40).0, [0, 128, 0]);
 }

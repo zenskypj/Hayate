@@ -393,7 +393,13 @@ impl Realm {
         if let Value::Object(mut id) = *receiver {
             loop {
                 let object = &self.objects[id.0];
-                if !matches!(object.kind, ObjectKind::Ordinary | ObjectKind::Array(_)) {
+                if !matches!(
+                    object.kind,
+                    ObjectKind::Ordinary
+                        | ObjectKind::Array(_)
+                        | ObjectKind::RegExp { .. }
+                        | ObjectKind::DomException(_)
+                ) {
                     if self.is_proxy(id) {
                         return self.internal_get(id, name, receiver);
                     }
@@ -468,7 +474,7 @@ impl Realm {
             return Ok(value);
         }
         if let Value::Object(id) = receiver
-            && let Some(key) = name.as_string()
+            && name.as_string().is_some()
             && matches!(
                 self.objects[id.0].kind,
                 ObjectKind::DomCollection(_)
@@ -479,7 +485,7 @@ impl Realm {
         {
             let indexed = match self.objects[id.0].kind {
                 ObjectKind::DomCollection(_) => self.dom_collection_property(*id, name)?,
-                ObjectKind::DomAttributes(node) => self.dom_attributes_property(node, key)?,
+                ObjectKind::DomAttributes(node) => self.dom_attributes_property(*id, node, name)?,
                 ObjectKind::DomNode(node) => self.dom_select_indexed_property(node, name)?,
                 _ => None,
             };
@@ -528,17 +534,19 @@ impl Realm {
             && let Some(name) = name.as_string()
         {
             let name = name.to_string_lossy();
-            let attribute = crate::js::runtime::dom::dataset_attribute(&name);
-            let value = self
-                .dom
-                .as_ref()
-                .unwrap()
-                .document
-                .node(node)
-                .attribute(&attribute)
-                .map(|value| Value::String(value.into()))
-                .unwrap_or(Value::Undefined);
-            return Ok(value);
+            if super::dom::dataset_key_supported(&name) {
+                let attribute = super::dom::dataset_attribute(&name);
+                if let Some(value) = self
+                    .dom
+                    .as_ref()
+                    .unwrap()
+                    .document
+                    .node(node)
+                    .attribute_ns(None, &attribute)
+                {
+                    return Ok(Value::String(value.into()));
+                }
+            }
         }
         if let Value::String(text) = receiver
             && (is_ascii(name.units(), "length")
@@ -748,18 +756,20 @@ impl Realm {
             && let Some(name) = name.as_string()
         {
             let name = name.to_string_lossy();
-            if name
-                .as_bytes()
-                .windows(2)
-                .any(|p| p[0] == b'-' && p[1].is_ascii_lowercase())
-            {
+            if !super::dom::dataset_key_supported(&name) {
                 return Err(super::Fault::Throw(self.dom_exception(
                     "SyntaxError".into(),
                     "Invalid dataset property".into(),
                 )?));
             }
-            let attribute = crate::js::runtime::dom::dataset_attribute(&name);
+            let attribute = super::dom::dataset_attribute(&name);
             let text = self.as_string(value)?.to_string_lossy();
+            if !super::dom::valid_attribute_name(&attribute) {
+                return Err(super::Fault::Throw(self.dom_exception(
+                    "InvalidCharacterError".into(),
+                    "invalid dataset attribute name".into(),
+                )?));
+            }
             self.allocate()?;
             self.dom
                 .as_mut()

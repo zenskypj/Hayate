@@ -1,11 +1,19 @@
 //! JavaScript regular expressions with a bounded backtracking budget.
 
+mod groups;
+mod legacy;
+mod protocol;
+mod syntax;
+
+pub(super) use legacy::LegacyMatch;
+use legacy::LegacyProperty;
+
 use fancy_regex::{Match, Regex, RegexBuilder, RuntimeError};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::{
-    Native, ObjectId, ObjectKind, Realm, RuntimeResult,
-    properties::{Attributes, same_value},
+    Native, ObjectId, ObjectKind, PropertyKey, Realm, RuntimeResult,
+    properties::{AttributeKind, Attributes, same_value},
     sequence_methods::ReplacementMatch,
     symbols::WellKnown,
 };
@@ -151,51 +159,36 @@ fn property_class(name: &str, invert: bool) -> Option<String> {
     Some(format!("[{}{ranges}]", if invert { "^" } else { "" }))
 }
 
-fn capture_count(source: &str) -> usize {
-    let mut chars = source.chars().peekable();
-    let mut in_class = false;
-    let mut count = 0;
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => {
-                chars.next();
-            }
-            '[' => in_class = true,
-            ']' => in_class = false,
-            '(' if !in_class => {
-                let mut after = chars.clone();
-                if after.next() != Some('?')
-                    || (after.next() == Some('<') && !matches!(after.next(), Some('=' | '!')))
-                {
-                    count += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    count
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
     Match,
     MatchAll,
     Constructor,
     Escape,
+    Flag(char),
+    Flags,
+    Source,
+    Species,
     Exec,
     Test,
     ToString,
     Split,
     Replace,
     Search,
-    LegacyCapture(usize),
+    Compile,
+    Legacy(LegacyProperty),
+    SetInput,
 }
 
-#[derive(Clone, Debug)]
+// Immutable patterns are shared between the parser, bytecode, repeated
+// evaluations of a literal, and structured clones. lastIndex lives on the
+// individual JavaScript object.
+#[derive(Debug)]
 pub(in crate::js) struct Pattern {
     source: String,
     flags: String,
-    matching: Option<Arc<Regex>>,
+    matching: Option<Regex>,
+    names: Box<[(JsString, usize)]>,
     encoding: MatchEncoding,
 }
 
@@ -243,7 +236,7 @@ impl MatchEncoding {
     }
 }
 
-fn compile_pattern(pattern: &str, flags: &str) -> Result<Arc<Regex>, Error> {
+fn compile_pattern(pattern: &str, flags: &str) -> Result<Regex, Error> {
     RegexBuilder::new(pattern)
         .case_insensitive(flags.contains('i'))
         .multi_line(flags.contains('m'))
@@ -251,7 +244,6 @@ fn compile_pattern(pattern: &str, flags: &str) -> Result<Arc<Regex>, Error> {
         .delegate_size_limit(8 * 1024 * 1024)
         .backtrack_limit(1_000_000)
         .build()
-        .map(Arc::new)
         .map_err(|error| Error::new(ErrorKind::Syntax, error.to_string()))
 }
 
@@ -285,9 +277,13 @@ impl Pattern {
             .collect();
         let unicode_sets = flags.contains('v');
         let unicode = unicode_sets || flags.contains('u');
+        if unicode_sets {
+            syntax::validate_sets(&source)?;
+        }
         if unicode && let Some(translated) = surrogate_class(&source) {
             return Ok(Self {
                 matching: Some(compile_pattern(&translated, &flags)?),
+                names: Box::default(),
                 source,
                 flags,
                 encoding: MatchEncoding::SurrogateClass,
@@ -298,20 +294,35 @@ impl Pattern {
         let mut in_class = false;
         let mut class_start = 0;
         let mut string_sets = false;
-        let captures = if !unicode && source.contains('\\') {
-            capture_count(&source)
-        } else {
-            0
-        };
+        let mut surrogate = false;
+        let mut set_depth = 0usize;
+        let mut groups = groups::Groups::scan(&source, unicode_sets);
         while let Some(ch) = chars.next() {
             if ch != '\\' {
+                if !in_class && matches!(ch, '(' | ')' | '|') {
+                    groups.token(ch, &mut chars)?;
+                }
                 if unicode_sets {
                     match ch {
                         '[' => {
+                            if chars.next_if_eq(&']').is_some() {
+                                translated.push_str(r"[^\s\S]");
+                                continue;
+                            }
+                            let mut rest = chars.clone();
+                            if rest.next() == Some('^') && rest.next() == Some(']') {
+                                chars = rest;
+                                translated.push_str(r"[\s\S]");
+                                continue;
+                            }
+                            set_depth += 1;
                             in_class = true;
                             class_start = translated.len() + 1;
                         }
-                        ']' => in_class = false,
+                        ']' => {
+                            set_depth = set_depth.saturating_sub(1);
+                            in_class = set_depth > 0;
+                        }
                         _ => {}
                     }
                 } else {
@@ -386,7 +397,7 @@ impl Pattern {
                 '0' if !chars.peek().is_some_and(char::is_ascii_digit) => {
                     translated.push_str(r"\x00")
                 }
-                '0'..='9' if !unicode => {
+                '0'..='9' => {
                     // A decimal escape is a reference only if its entire number names a capture.
                     let first = escaped.to_digit(10).unwrap() as usize;
                     let reference =
@@ -398,12 +409,11 @@ impl Pattern {
                                     .saturating_mul(10)
                                     .saturating_add(ch.to_digit(10).unwrap() as usize)
                             });
-                    if !in_class && first != 0 && reference <= captures {
-                        translated.push('\\');
-                        translated.push(escaped);
-                        while chars.peek().is_some_and(char::is_ascii_digit) {
-                            translated.push(chars.next().unwrap());
-                        }
+                    if !in_class && first != 0 && reference <= groups.count {
+                        while chars.next_if(char::is_ascii_digit).is_some() {}
+                        groups.reference(reference, &mut translated)?;
+                    } else if unicode {
+                        return Err(Error::new(ErrorKind::Syntax, "invalid decimal escape"));
                     } else if first >= 8 {
                         translated.push(escaped);
                     } else {
@@ -473,22 +483,72 @@ impl Pattern {
                 'D' => translated.push_str("[^0-9]"),
                 'w' => translated.push_str("[a-zA-Z0-9_]"),
                 'W' => translated.push_str("[^a-zA-Z0-9_]"),
-                'u' if !unicode => {
-                    let digits: String = chars.clone().take(4).collect();
-                    let surrogate = (digits.len() == 4
-                        && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                    .then(|| u16::from_str_radix(&digits, 16).unwrap())
-                    .filter(|unit| (0xd800..=0xdfff).contains(unit));
-                    if let Some(unit) = surrogate {
-                        chars.by_ref().take(4).for_each(drop);
-                        translated.push(code_unit(unit));
+                'x' | 'u' => {
+                    let value = if escaped == 'x' {
+                        syntax::hex(&mut chars, 2)
                     } else {
-                        translated.push_str(r"\u");
+                        syntax::unicode_escape(&mut chars, unicode)
+                    };
+                    match value {
+                        None if !unicode => translated.push(escaped),
+                        None => {
+                            return Err(Error::new(ErrorKind::Syntax, "invalid character escape"));
+                        }
+                        Some(cp @ 0xd800..=0xdfff) => {
+                            surrogate = unicode;
+                            translated.push(code_unit(cp as u16));
+                        }
+                        Some(cp) => {
+                            use std::fmt::Write;
+                            write!(translated, r"\x{{{cp:x}}}").unwrap();
+                        }
                     }
                 }
-                _ => {
-                    translated.push(ch);
+                'c' => {
+                    let control = chars.next_if(|ch| {
+                        ch.is_ascii_alphabetic()
+                            || !unicode && in_class && (ch.is_ascii_digit() || *ch == '_')
+                    });
+                    match control {
+                        Some(ch) => translated.push((ch as u8 & 31) as char),
+                        None if !unicode => translated.push_str(r"\\c"),
+                        None => {
+                            return Err(Error::new(ErrorKind::Syntax, "invalid control escape"));
+                        }
+                    }
+                }
+                'b' if in_class => translated.push_str(r"\x08"),
+                'v' => translated.push_str(r"\x0b"),
+                'f' => translated.push_str(r"\x0c"),
+                'b' | 'B' if !in_class => {
+                    translated.push('\\');
                     translated.push(escaped);
+                }
+                'n' | 'r' | 't' | '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '['
+                | ']' | '{' | '}' | '|' => {
+                    translated.push('\\');
+                    translated.push(escaped);
+                }
+                '-' if in_class => translated.push_str(r"\-"),
+                'k' if groups.named && !in_class => {
+                    groups.named_reference(&mut chars, &mut translated)?;
+                }
+                'k' if groups.named => {
+                    return Err(Error::new(
+                        ErrorKind::Syntax,
+                        "invalid named reference in class",
+                    ));
+                }
+                _ if unicode_sets && in_class && "&-!#%,:;<=>?@`~".contains(escaped) => {
+                    use std::fmt::Write;
+                    write!(translated, r"\x{:02x}", escaped as u32).unwrap();
+                }
+                _ if !unicode => translated.push(escaped),
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::Syntax,
+                        "invalid regular expression escape",
+                    ));
                 }
             }
         }
@@ -501,7 +561,10 @@ impl Pattern {
             source,
             flags,
             matching,
-            encoding: if unicode {
+            names: groups.finish()?,
+            encoding: if surrogate {
+                MatchEncoding::SurrogateClass
+            } else if unicode {
                 MatchEncoding::Unicode
             } else {
                 MatchEncoding::CodeUnits
@@ -509,119 +572,249 @@ impl Pattern {
         })
     }
 
-    fn escaped_source(&self) -> String {
+    fn escaped_source(&self) -> JsString {
         if self.source.is_empty() {
-            return "(?:)".to_owned();
+            return "(?:)".into();
         }
-        let mut source = String::new();
+        let mut source = String::with_capacity(self.source.len());
         let mut escaped = false;
+        let mut class = false;
         for ch in self.source.chars() {
+            if !escaped {
+                match ch {
+                    '[' => class = true,
+                    ']' => class = false,
+                    '/' if !class => source.push('\\'),
+                    '\n' | '\r' | '\u{2028}' | '\u{2029}' => source.push('\\'),
+                    _ => {}
+                }
+            }
             match ch {
-                '\n' => source.push_str("\\n"),
-                '\r' => source.push_str("\\r"),
-                '\u{2028}' => source.push_str("\\u2028"),
-                '\u{2029}' => source.push_str("\\u2029"),
-                '/' if !escaped => source.push_str("\\/"),
+                '\n' => source.push('n'),
+                '\r' => source.push('r'),
+                '\u{2028}' => source.push_str("u2028"),
+                '\u{2029}' => source.push_str("u2029"),
                 _ => source.push(ch),
             }
             escaped = ch == '\\' && !escaped;
         }
-        source
+        source.as_str().into()
     }
 }
 
+const FLAG_NAMES: [(char, &str); 8] = [
+    ('d', "hasIndices"),
+    ('g', "global"),
+    ('i', "ignoreCase"),
+    ('m', "multiline"),
+    ('s', "dotAll"),
+    ('u', "unicode"),
+    ('v', "unicodeSets"),
+    ('y', "sticky"),
+];
+static FLAG_KEYS: LazyLock<[(char, PropertyKey); 8]> =
+    LazyLock::new(|| FLAG_NAMES.map(|(flag, name)| (flag, name.into())));
+static EXEC: LazyLock<PropertyKey> = LazyLock::new(|| "exec".into());
+static FLAGS: LazyLock<PropertyKey> = LazyLock::new(|| "flags".into());
+static LAST_INDEX: LazyLock<PropertyKey> = LazyLock::new(|| "lastIndex".into());
+
 impl Realm {
+    fn regexp_getter(&mut self, owner: ObjectId, key: PropertyKey, name: &str, method: Method) {
+        let getter = self.function_builtin(&format!("get {name}"), 0, Native::RegExp(method));
+        let mut attributes = Attributes::getter(Value::Object(getter));
+        attributes.enumerable = false;
+        self.symbol_property(owner, key, Value::Undefined, attributes);
+    }
+
     pub(super) fn install_regexp(&mut self) {
-        let constructor = self.builtin(ObjectKind::Native(Native::RegExp(Method::Constructor)));
+        let constructor = self.function_builtin("RegExp", 2, Native::RegExp(Method::Constructor));
         let prototype = self.builtin(ObjectKind::Ordinary);
         self.link_constructor(constructor, prototype);
+        self.intrinsics.regexp_constructor = Some(constructor);
         self.intrinsics.regexp_prototype = Some(prototype);
         let escape = self.function_builtin("escape", 1, Native::RegExp(Method::Escape));
         self.install_builtin_method(constructor, "escape", escape);
-        for (name, method) in [
-            ("exec", Method::Exec),
-            ("test", Method::Test),
-            ("toString", Method::ToString),
+        self.regexp_getter(
+            constructor,
+            self.symbol_key(WellKnown::Species),
+            "[Symbol.species]",
+            Method::Species,
+        );
+        for (flag, name) in FLAG_NAMES {
+            self.regexp_getter(prototype, name.into(), name, Method::Flag(flag));
+        }
+        self.regexp_getter(prototype, "flags".into(), "flags", Method::Flags);
+        self.regexp_getter(prototype, "source".into(), "source", Method::Source);
+        for (name, length, method) in [
+            ("compile", 2, Method::Compile),
+            ("exec", 1, Method::Exec),
+            ("test", 1, Method::Test),
+            ("toString", 0, Method::ToString),
         ] {
-            let function = self.builtin(ObjectKind::Native(Native::RegExp(method)));
+            let function = self.function_builtin(name, length, Native::RegExp(method));
             self.install_builtin_method(prototype, name, function);
         }
-        for (name, symbol, method) in [
-            ("[Symbol.match]", WellKnown::Match, Method::Match),
-            ("[Symbol.matchAll]", WellKnown::MatchAll, Method::MatchAll),
-            ("[Symbol.split]", WellKnown::Split, Method::Split),
-            ("[Symbol.replace]", WellKnown::Replace, Method::Replace),
-            ("[Symbol.search]", WellKnown::Search, Method::Search),
+        for (name, symbol, length, method) in [
+            ("[Symbol.match]", WellKnown::Match, 1, Method::Match),
+            (
+                "[Symbol.matchAll]",
+                WellKnown::MatchAll,
+                1,
+                Method::MatchAll,
+            ),
+            ("[Symbol.split]", WellKnown::Split, 2, Method::Split),
+            ("[Symbol.replace]", WellKnown::Replace, 2, Method::Replace),
+            ("[Symbol.search]", WellKnown::Search, 1, Method::Search),
         ] {
-            let function = self.builtin(ObjectKind::Native(Native::RegExp(method)));
-            self.objects[function.0]
-                .properties
-                .insert("name".into(), Value::String(name.into()));
-            self.objects[function.0].properties.insert(
-                "length".into(),
-                Value::Number(if matches!(method, Method::Match | Method::MatchAll) {
-                    1.0
-                } else {
-                    2.0
-                }),
-            );
-            let key = self.symbol_key(symbol);
-            self.objects[prototype.0]
-                .properties
-                .insert(key.clone(), Value::Object(function));
-            self.objects[prototype.0]
-                .descriptors
-                .insert(key, Attributes::data(true, false, true));
-        }
-        for index in 0..9 {
-            let key = format!("${}", index + 1);
-            let get = self.function_builtin(
-                &format!("get {key}"),
-                0,
-                Native::RegExp(Method::LegacyCapture(index)),
-            );
-            self.objects[constructor.0].descriptors.insert(
-                key.as_str().into(),
-                Attributes::accessor(Value::Object(get), Value::Undefined),
+            let function = self.function_builtin(name, length, Native::RegExp(method));
+            self.symbol_property(
+                prototype,
+                self.symbol_key(symbol),
+                Value::Object(function),
+                Attributes::data(true, false, true),
             );
         }
-        let tag = self.symbol_key(crate::js::runtime::symbols::WellKnown::ToStringTag);
-        self.objects[prototype.0]
-            .properties
-            .insert(tag.clone(), Value::String("RegExp".into()));
-        self.objects[prototype.0].descriptors.insert(
-            tag,
-            crate::js::runtime::properties::Attributes::data(false, false, true),
-        );
+        self.install_regexp_legacy(constructor);
         self.define_global("RegExp", constructor);
     }
 
-    pub(super) fn regexp_value(&mut self, pattern: Pattern) -> RuntimeResult<Value> {
-        let source = pattern.escaped_source();
-        let flags = pattern.flags.clone();
-        let id = self.object(ObjectKind::RegExp(Box::new(pattern)))?;
+    pub(super) fn initialize_regexp_index(&mut self, id: ObjectId) {
         let object = &mut self.objects[id.0];
-        object.prototype = self.intrinsics.regexp_prototype;
-        for (name, value) in [
-            ("source", Value::String(source.as_str().into())),
-            ("flags", Value::String(flags.as_str().into())),
-            ("global", Value::Boolean(flags.contains('g'))),
-            ("ignoreCase", Value::Boolean(flags.contains('i'))),
-            ("multiline", Value::Boolean(flags.contains('m'))),
-            ("dotAll", Value::Boolean(flags.contains('s'))),
-            ("unicode", Value::Boolean(flags.contains('u'))),
-            ("unicodeSets", Value::Boolean(flags.contains('v'))),
-            ("sticky", Value::Boolean(flags.contains('y'))),
-            ("hasIndices", Value::Boolean(flags.contains('d'))),
-            ("lastIndex", Value::Number(0.0)),
-        ] {
-            object.properties.insert(name.into(), value);
-            object.descriptors.insert(
-                name.into(),
-                Attributes::data(name == "lastIndex", false, false),
-            );
-        }
+        object
+            .properties
+            .insert(LAST_INDEX.clone(), Value::Number(0.0));
+        object.descriptors.regexp_index();
+    }
+
+    pub(super) fn regexp_value(&mut self, pattern: Arc<Pattern>) -> RuntimeResult<Value> {
+        let id = self.object(ObjectKind::RegExp {
+            pattern,
+            legacy: true,
+        })?;
+        self.objects[id.0].prototype = self.intrinsics.regexp_prototype;
+        self.initialize_regexp_index(id);
         Ok(Value::Object(id))
+    }
+
+    // Skip calls only when all eight lookups still reach their original
+    // native accessors. A shadowing property, subclass or Proxy must observe
+    // the complete sequence of Gets in canonical order.
+    fn regexp_flags(&mut self, id: ObjectId) -> RuntimeResult<Value> {
+        let object = &self.objects[id.0];
+        if let ObjectKind::RegExp { pattern, .. } = &object.kind
+            && let Some(proto) = object.prototype
+            && Some(proto) == self.intrinsics.regexp_prototype
+            && object.properties.len() == 1
+            && FLAG_KEYS.iter().all(|(flag, key)| {
+                matches!(self.objects[proto.0].descriptors.get(key),
+                    Some(Attributes { kind: AttributeKind::Accessor {get: Value::Object(get), ..}, .. })
+                        if matches!(self.objects[get.0].kind, ObjectKind::Native(Native::RegExp(Method::Flag(ch))) if ch == *flag))
+            })
+        {
+            return Ok(Value::String(pattern.flags.as_str().into()));
+        }
+        let mut flags = Vec::with_capacity(8);
+        for (flag, key) in FLAG_KEYS.iter() {
+            if self.read_property(&Value::Object(id), key)?.truthy() {
+                flags.push(*flag as u16);
+            }
+        }
+        Ok(Value::String(JsString::from_units(flags)))
+    }
+
+    fn regexp_text(&mut self, value: Value) -> RuntimeResult<String> {
+        if value == Value::Undefined {
+            Ok(String::new())
+        } else {
+            Ok(self.as_string(value)?.to_string_lossy())
+        }
+    }
+
+    pub(super) fn create_regexp(&mut self, source: Value, flags: Value) -> RuntimeResult<Value> {
+        let source = self.regexp_text(source)?;
+        let flags = self.regexp_text(flags)?;
+        self.regexp_value(Arc::new(Pattern::parse(source, flags)?))
+    }
+
+    pub(super) fn construct_regexp(
+        &mut self,
+        arguments: Vec<Value>,
+        new_target: Option<ObjectId>,
+    ) -> RuntimeResult<Value> {
+        let mut args = arguments.into_iter();
+        let mut input = args.next().unwrap_or(Value::Undefined);
+        let mut flags = args.next().unwrap_or(Value::Undefined);
+        let is_regexp = self.is_regexp_value(&input)?;
+        if new_target.is_none()
+            && is_regexp
+            && flags == Value::Undefined
+            && self.read_property(&input, &"constructor".into())?
+                == Value::Object(self.intrinsics.regexp_constructor.unwrap())
+        {
+            return Ok(input);
+        }
+        let original = if let Value::Object(id) = &input
+            && let ObjectKind::RegExp { pattern, .. } = &self.objects[id.0].kind
+        {
+            Some(pattern.clone())
+        } else {
+            if is_regexp {
+                let source = self.read_property(&input, &"source".into())?;
+                if flags == Value::Undefined {
+                    flags = self.read_property(&input, &FLAGS)?;
+                }
+                input = source;
+            }
+            None
+        };
+        let prototype = match new_target {
+            Some(target) if Some(target) != self.intrinsics.regexp_constructor => {
+                self.prototype_with_default(target, self.intrinsics.regexp_prototype)?
+            }
+            _ => self.intrinsics.regexp_prototype,
+        };
+        let value = if let Some(pattern) = original {
+            if flags == Value::Undefined {
+                self.regexp_value(pattern)?
+            } else {
+                let flags = self.regexp_text(flags)?;
+                if flags == pattern.flags {
+                    self.regexp_value(pattern)?
+                } else {
+                    self.regexp_value(Arc::new(Pattern::parse(pattern.source.clone(), flags)?))?
+                }
+            }
+        } else {
+            self.create_regexp(input, flags)?
+        };
+        if let Value::Object(id) = value {
+            let object = &mut self.objects[id.0];
+            object.prototype = prototype;
+            if let ObjectKind::RegExp { legacy, .. } = &mut object.kind {
+                *legacy = new_target.is_none() || new_target == self.intrinsics.regexp_constructor;
+            }
+        }
+        Ok(value)
+    }
+
+    fn regexp_species(&mut self, receiver: &Value) -> RuntimeResult<Value> {
+        let constructor = self.read_property(receiver, &"constructor".into())?;
+        if let Value::Object(_) = constructor {
+            let species = self.read_property(&constructor, &self.symbol_key(WellKnown::Species))?;
+            if !species.nullish() {
+                if let Value::Object(id) = species
+                    && self.is_constructible(id)?
+                {
+                    return Ok(species);
+                }
+                return Err(
+                    Error::new(ErrorKind::Type, "RegExp species must be a constructor").into(),
+                );
+            }
+        } else if constructor != Value::Undefined {
+            return Err(Error::new(ErrorKind::Type, "invalid RegExp constructor").into());
+        }
+        Ok(Value::Object(self.intrinsics.regexp_constructor.unwrap()))
     }
 
     pub(super) fn regexp_native(
@@ -638,38 +831,63 @@ impl Realm {
             self.charge(text.units().len())?;
             return Ok(Value::String(escape_pattern_text(&text)));
         }
-        if let Method::LegacyCapture(index) = method {
-            return Ok(Value::String(
-                self.intrinsics.regexp_captures[index].clone(),
-            ));
+        if matches!(method, Method::Legacy(_) | Method::SetInput) {
+            return self.regexp_legacy(method, receiver, input);
+        }
+        if matches!(method, Method::Species) {
+            return Ok(receiver);
         }
         if matches!(method, Method::Constructor) {
-            let flags = args.get(1).cloned().unwrap_or(Value::Undefined);
-            if let Value::Object(id) = input
-                && let ObjectKind::RegExp(pattern) = &self.objects[id.0].kind
-            {
-                let pattern = (**pattern).clone();
-                if flags == Value::Undefined {
-                    return self.regexp_value(pattern);
-                }
-                let flags = self.as_string(flags)?.to_string_lossy();
-                return self.regexp_value(Pattern::parse(pattern.source, flags)?);
-            }
-            let source = if input == Value::Undefined {
-                String::new()
-            } else {
-                self.as_string(input)?.to_string_lossy()
-            };
-            let flags = if flags == Value::Undefined {
-                String::new()
-            } else {
-                self.as_string(flags)?.to_string_lossy()
-            };
-            return self.regexp_value(Pattern::parse(source, flags)?);
+            return self.construct_regexp(args, None);
         }
         let Value::Object(id) = receiver else {
             return Err(Error::new(ErrorKind::Type, "expected RegExp receiver").into());
         };
+        match method {
+            Method::Compile => {
+                let flags = args.get(1).cloned().unwrap_or(Value::Undefined);
+                return self.compile_regexp(id, input, flags);
+            }
+            Method::Flags => return self.regexp_flags(id),
+            Method::Flag(_) | Method::Source => {
+                if Some(id) == self.intrinsics.regexp_prototype {
+                    return Ok(if matches!(method, Method::Source) {
+                        Value::String("(?:)".into())
+                    } else {
+                        Value::Undefined
+                    });
+                }
+                let ObjectKind::RegExp { pattern, .. } = &self.objects[id.0].kind else {
+                    return Err(Error::new(ErrorKind::Type, "incompatible RegExp receiver").into());
+                };
+                return Ok(if let Method::Flag(flag) = method {
+                    Value::Boolean(pattern.flags.contains(flag))
+                } else {
+                    Value::String(pattern.escaped_source())
+                });
+            }
+            Method::ToString => {
+                let source = self.read_property(&receiver, &"source".into())?;
+                let source = self.as_string(source)?;
+                let flags = self.read_property(&receiver, &FLAGS)?;
+                let flags = self.as_string(flags)?;
+                let len = source
+                    .units()
+                    .len()
+                    .saturating_add(flags.units().len())
+                    .saturating_add(2);
+                if len > self.string_units {
+                    return Err(Error::new(ErrorKind::Limit, "RegExp string too long").into());
+                }
+                let mut units = Vec::with_capacity(len);
+                units.push(b'/' as u16);
+                units.extend_from_slice(source.units());
+                units.push(b'/' as u16);
+                units.extend_from_slice(flags.units());
+                return Ok(Value::String(JsString::from_units(units)));
+            }
+            _ => {}
+        }
         if matches!(method, Method::Match) {
             return self.match_regexp(id, input);
         }
@@ -678,22 +896,31 @@ impl Realm {
         }
         if matches!(method, Method::MatchAll) {
             let text = self.as_string(input)?;
-            let flags = self.read_property(&Value::Object(id), &"flags".into())?;
-            let flags = self.as_string(flags)?.to_string_lossy();
-            let last_index = self.read_property(&Value::Object(id), &"lastIndex".into())?;
-            let last_index = self
-                .as_number(last_index)?
-                .clamp(0.0, 9_007_199_254_740_991.0)
-                .trunc();
-            let matcher = self.regexp_native(
-                Method::Constructor,
-                Value::Undefined,
-                vec![Value::Object(id), Value::String(flags.as_str().into())],
+            let constructor = self.regexp_species(&receiver)?;
+            let flags = self.read_property(&receiver, &FLAGS)?;
+            let flags = self.as_string(flags)?;
+            let matcher = self.construct(
+                constructor,
+                vec![receiver.clone(), Value::String(flags.clone())],
             )?;
             let Value::Object(matcher) = matcher else {
-                unreachable!()
+                return Err(
+                    Error::new(ErrorKind::Type, "RegExp species returned a primitive").into(),
+                );
             };
-            self.set_property(matcher, "lastIndex".into(), Value::Number(last_index))?;
+            let last_index = self.read_property(&receiver, &LAST_INDEX)?;
+            let last_index = self
+                .as_number(last_index)?
+                .max(0.0)
+                .min(9_007_199_254_740_991.0)
+                .trunc();
+            self.assign_property_checked(
+                matcher,
+                LAST_INDEX.clone(),
+                Value::Number(last_index),
+                true,
+            )?;
+            let flags = flags.to_string_lossy();
             return self.new_cursor(super::iterators::Cursor::RegexMatches {
                 matcher: Some(matcher),
                 text,
@@ -701,142 +928,195 @@ impl Realm {
                 unicode: flags.contains(['u', 'v']),
             });
         }
-        let ObjectKind::RegExp(pattern) = &self.objects[id.0].kind else {
+        if matches!(method, Method::Split | Method::Replace) {
+            let second = args.get(1).cloned().unwrap_or(Value::Undefined);
+            return if matches!(method, Method::Split) {
+                self.split_protocol(id, input, second)
+            } else {
+                self.replace_protocol(id, input, second)
+            };
+        }
+        let test = matches!(method, Method::Test);
+        if !test && !matches!(self.objects[id.0].kind, ObjectKind::RegExp { .. }) {
+            return Err(Error::new(ErrorKind::Type, "expected RegExp receiver").into());
+        }
+        let text = self.as_string(input)?;
+        if test {
+            let exec = self.read_property(&receiver, &EXEC)?;
+            if self.callable(&exec)
+                && !matches!(exec, Value::Object(f) if self.objects[f.0].realm == self.intrinsics.id &&
+                matches!(self.objects[f.0].kind, ObjectKind::Native(Native::RegExp(Method::Exec))))
+            {
+                let result = self.call_regexp_exec(exec, receiver, text)?;
+                return Ok(Value::Boolean(result != Value::Null));
+            }
+        }
+        self.builtin_regexp_exec(id, text, test)
+    }
+
+    fn builtin_regexp_exec(
+        &mut self,
+        id: ObjectId,
+        original: JsString,
+        test: bool,
+    ) -> RuntimeResult<Value> {
+        if !matches!(self.objects[id.0].kind, ObjectKind::RegExp { .. }) {
+            return Err(Error::new(ErrorKind::Type, "expected RegExp receiver").into());
+        }
+        // Even non-global expressions must coerce lastIndex. The conversion
+        // can reinitialize the matcher via RegExp.prototype.compile.
+        // Every initialized matcher has this non-configurable data property.
+        let last = self.objects[id.0]
+            .properties
+            .get(&LAST_INDEX)
+            .cloned()
+            .unwrap_or(Value::Undefined);
+        let last = self.as_number(last)?.max(0.0) as usize;
+        let ObjectKind::RegExp { pattern, .. } = &self.objects[id.0].kind else {
             return Err(Error::new(ErrorKind::Type, "expected RegExp receiver").into());
         };
-        let pattern = (**pattern).clone();
-        if matches!(method, Method::ToString) {
-            return Ok(Value::String(
-                format!("/{}/{}", pattern.escaped_source(), pattern.flags)
-                    .as_str()
-                    .into(),
-            ));
-        }
-        let Some(matching) = pattern.matching else {
+        let pattern = pattern.clone();
+        let Some(matching) = &pattern.matching else {
             return Err(Error::new(
                 ErrorKind::Syntax,
                 "regular expression feature is not supported",
             )
             .into());
         };
-        let original = self.as_string(input)?;
         let encoding = pattern.encoding;
-        if matches!(method, Method::Split) {
-            let limit = self.split_limit(args.get(1).cloned().unwrap_or(Value::Undefined))?;
-            return self.split_regexp(matching, original, encoding, limit);
-        }
-        if matches!(method, Method::Replace) {
-            let replacement =
-                self.prepare_replacement(args.get(1).cloned().unwrap_or(Value::Undefined))?;
-            return self.replace_regexp(
-                id,
-                matching,
-                original,
-                replacement,
-                &pattern.flags,
-                encoding,
-            );
-        }
         let text = encoding.text(&original);
-        let unit_position = |byte| encoding.units(&text[..byte]);
-        let capture_value = |m: Match<'_>| {
-            let units = if !matches!(encoding, MatchEncoding::CodeUnits) {
-                let units = unit_position(m.start())..unit_position(m.end());
-                original.units()[units].to_vec()
-            } else {
-                m.as_str()
-                    .chars()
-                    .map(|ch| {
-                        let encoded = u32::from(ch);
-                        if encoded >= SURROGATE_BASE {
-                            (encoded - SURROGATE_BASE + 0xd800) as u16
-                        } else {
-                            encoded as u16
-                        }
-                    })
-                    .collect()
-            };
-            Value::String(JsString::from_units(units))
-        };
         self.charge(1 + text.len() / 16)?;
         let sticky = pattern.flags.contains('y');
         let stateful = sticky || pattern.flags.contains('g');
-        let start = if stateful {
-            let last = self.read_property(&Value::Object(id), &"lastIndex".into())?;
-            self.as_number(last)?.max(0.0) as usize
-        } else {
-            0
-        };
+        let start = if stateful { last } else { 0 };
         let captures = match byte_offset(&text, start, encoding) {
             Some(at) => matching
-                .captures_from_pos(&text, at)
+                .captures_from_pos(text.as_str(), at)
                 .map_err(matching_error)?
                 .filter(|hit| !sticky || hit.get(0).is_some_and(|m| m.start() == at)),
             None => None,
         };
-        if stateful {
-            let end = captures
-                .as_ref()
-                .and_then(|hit| hit.get(0))
-                .map_or(0, |m| unit_position(m.end()));
-            self.set_property(id, "lastIndex".into(), Value::Number(end as f64))?;
-        }
-        if let Some(captures) = &captures {
-            self.intrinsics.regexp_captures = std::array::from_fn(|index| {
-                if let Some(hit) = captures.get(index + 1)
-                    && let Value::String(text) = capture_value(hit)
-                {
-                    text
-                } else {
-                    "".into()
-                }
-            });
-        }
-        if matches!(method, Method::Test) {
-            return Ok(Value::Boolean(captures.is_some()));
-        }
         let Some(captures) = captures else {
-            return Ok(Value::Null);
+            if stateful {
+                self.assign_property_checked(id, LAST_INDEX.clone(), Value::Number(0.0), true)?;
+            }
+            return Ok(if test {
+                Value::Boolean(false)
+            } else {
+                Value::Null
+            });
         };
-        let first = captures
-            .get(0)
-            .expect("matching captures include the full match");
-        let array = self.array_values(
-            captures
-                .iter()
-                .map(|capture| capture.map_or(Value::Undefined, capture_value)),
-        )?;
+        let first = captures.get(0).expect("capture 0 is the full match");
+        // A single match normally needs only a handful of offsets. Index a
+        // long input sparsely only if there are many capture boundaries.
+        let indices = pattern.flags.contains('d');
+        let offsets = UnitOffsets::new(&text, encoding, captures.len() > 4 || indices);
+        if stateful {
+            self.assign_property_checked(
+                id,
+                LAST_INDEX.clone(),
+                Value::Number(offsets.position(first.end()) as f64),
+                true,
+            )?;
+        }
+        let capture_text = |m: Match<'_>| {
+            JsString::from_slice(
+                &original.units()[offsets.position(m.start())..offsets.position(m.end())],
+            )
+        };
+        self.remember_regexp_match(id, &original, &captures, &offsets);
+        if test {
+            return Ok(Value::Boolean(true));
+        }
+        let array =
+            self.array_values(captures.iter().map(|capture| {
+                capture.map_or(Value::Undefined, |m| Value::String(capture_text(m)))
+            }))?;
         let Value::Object(array_id) = array else {
             unreachable!()
         };
-        self.set_property(
+        self.create_data_property(
             array_id,
             "index".into(),
-            Value::Number(unit_position(first.start()) as f64),
+            Value::Number(offsets.position(first.start()) as f64),
         )?;
-        let groups = if matching.capture_names().flatten().next().is_some() {
-            let groups = self.object(ObjectKind::Ordinary)?;
-            self.objects[groups.0].prototype = None;
-            for name in matching.capture_names().flatten() {
-                let value = captures.name(name).map_or(Value::Undefined, capture_value);
-                self.set_property(groups, name.into(), value)?;
+        self.create_data_property(array_id, "input".into(), Value::String(original.clone()))?;
+        self.regexp_groups(array_id, &pattern.names)?;
+        if indices {
+            self.charge(captures.len())?;
+            let mut entries = Vec::with_capacity(captures.len());
+            for capture in captures.iter() {
+                entries.push(if let Some(m) = capture {
+                    self.array_values(
+                        [
+                            Value::Number(offsets.position(m.start()) as f64),
+                            Value::Number(offsets.position(m.end()) as f64),
+                        ]
+                        .into_iter(),
+                    )?
+                } else {
+                    Value::Undefined
+                });
             }
-            Value::Object(groups)
-        } else {
-            Value::Undefined
-        };
-        self.set_property(array_id, "input".into(), Value::String(original))?;
-        self.set_property(array_id, "groups".into(), groups)?;
+            let Value::Object(ranges) = self.array_values(entries.into_iter())? else {
+                unreachable!()
+            };
+            self.regexp_groups(ranges, &pattern.names)?;
+            self.create_data_property(array_id, "indices".into(), Value::Object(ranges))?;
+        }
         Ok(array)
     }
 
-    fn regexp_exec(&mut self, receiver: Value, text: JsString) -> RuntimeResult<Value> {
-        let exec = self.read_property(&receiver, &"exec".into())?;
-        let arguments = vec![Value::String(text)];
+    // Named entries must share identity with the numbered entries, in
+    // particular for the mutable [start, end] pairs of an indices array.
+    fn regexp_groups(&mut self, array: ObjectId, names: &[(JsString, usize)]) -> RuntimeResult<()> {
+        let mut groups = None;
+        for (name, i) in names {
+            let group = match groups {
+                Some(id) => id,
+                None => {
+                    let id = self.object(ObjectKind::Ordinary)?;
+                    self.objects[id.0].prototype = None;
+                    groups = Some(id);
+                    id
+                }
+            };
+            let value = self.objects[array.0]
+                .properties
+                .get(&PropertyKey::index(*i))
+                .cloned()
+                .unwrap_or(Value::Undefined);
+            let key = PropertyKey::from(name.clone());
+            if value != Value::Undefined || !self.objects[group.0].properties.contains_key(&key) {
+                self.create_data_property(group, key, value)?;
+            }
+        }
+        self.create_data_property(
+            array,
+            "groups".into(),
+            groups.map_or(Value::Undefined, Value::Object),
+        )
+    }
+
+    pub(super) fn regexp_exec(&mut self, receiver: Value, text: JsString) -> RuntimeResult<Value> {
+        let exec = self.read_property(&receiver, &EXEC)?;
+        self.call_regexp_exec(exec, receiver, text)
+    }
+
+    fn call_regexp_exec(
+        &mut self,
+        exec: Value,
+        receiver: Value,
+        text: JsString,
+    ) -> RuntimeResult<Value> {
         let result = if self.callable(&exec) {
-            self.call(exec, receiver, arguments)?
+            self.call(exec, receiver, vec![Value::String(text)])?
+        } else if let Value::Object(id) = receiver
+            && matches!(self.objects[id.0].kind, ObjectKind::RegExp { .. })
+        {
+            self.builtin_regexp_exec(id, text, false)?
         } else {
-            self.regexp_native(Method::Exec, receiver, arguments)?
+            return Err(Error::new(ErrorKind::Type, "expected RegExp receiver").into());
         };
         if !matches!(result, Value::Null | Value::Object(_)) {
             return Err(
@@ -849,7 +1129,7 @@ impl Realm {
     fn search_regexp(&mut self, id: ObjectId, input: Value) -> RuntimeResult<Value> {
         let receiver = Value::Object(id);
         let text = self.as_string(input)?;
-        let index = "lastIndex".into();
+        let index = LAST_INDEX.clone();
         let previous = self.read_property(&receiver, &index)?;
         let zero = Value::Number(0.0);
         if !same_value(&previous, &zero) {
@@ -869,12 +1149,27 @@ impl Realm {
     fn match_regexp(&mut self, id: ObjectId, input: Value) -> RuntimeResult<Value> {
         let receiver = Value::Object(id);
         let text = self.as_string(input)?;
-        let flags = self.read_property(&receiver, &"flags".into())?;
+        let flags = self.read_property(&receiver, &FLAGS)?;
         let flags = self.as_string(flags)?.to_string_lossy();
         let global = flags.contains('g');
         let unicode = flags.contains(['u', 'v']);
+        if global && let Some(pattern) = self.native_matcher(id, &flags) {
+            let mut matches = Vec::new();
+            self.scan_regexp(id, &pattern, &text, |realm, _, _, span| {
+                if matches.len() >= realm.limits.value_units() {
+                    return Err(Error::new(ErrorKind::Limit, "too many RegExp matches").into());
+                }
+                matches.push(Value::String(JsString::from_slice(&text.units()[span])));
+                Ok(())
+            })?;
+            return if matches.is_empty() {
+                Ok(Value::Null)
+            } else {
+                self.array_values(matches.into_iter())
+            };
+        }
         if global {
-            self.assign_property_checked(id, "lastIndex".into(), Value::Number(0.0), true)?;
+            self.assign_property_checked(id, LAST_INDEX.clone(), Value::Number(0.0), true)?;
         }
         let mut matches = Vec::new();
         loop {
@@ -893,42 +1188,16 @@ impl Realm {
             let matched = self.read_property(&result, &"0".into())?;
             let matched = self.as_string(matched)?;
             self.advance_empty_match(id, &text, &matched, unicode)?;
+            if matches.len() >= self.limits.value_units() {
+                return Err(Error::new(ErrorKind::Limit, "too many RegExp matches").into());
+            }
             matches.push(Value::String(matched));
         }
     }
 
-    pub(super) fn advance_empty_match(
-        &mut self,
-        matcher: super::ObjectId,
-        text: &JsString,
-        matched: &JsString,
-        unicode: bool,
-    ) -> RuntimeResult<()> {
-        if matched.units().is_empty() {
-            let index = self.read_property(&Value::Object(matcher), &"lastIndex".into())?;
-            let index = self.as_number(index)?.clamp(0.0, 9_007_199_254_740_991.0) as usize;
-            let width = if unicode
-                && matches!(
-                    text.units().get(index..index.saturating_add(2)),
-                    Some([0xd800..=0xdbff, 0xdc00..=0xdfff])
-                ) {
-                2
-            } else {
-                1
-            };
-            self.assign_property_checked(
-                matcher,
-                "lastIndex".into(),
-                Value::Number(index.saturating_add(width) as f64),
-                true,
-            )?;
-        }
-        Ok(())
-    }
-
     fn split_regexp(
         &mut self,
-        matching: Arc<Regex>,
+        matching: &Regex,
         original: JsString,
         encoding: MatchEncoding,
         limit: usize,
@@ -939,7 +1208,8 @@ impl Realm {
         self.charge(1 + original.units().len())?;
         let text = encoding.text(&original);
         if text.is_empty() {
-            return if matching.is_match("").map_err(matching_error)? {
+            return if let Some(hit) = matching.captures("").map_err(matching_error)? {
+                self.remember_split(&original, &hit, &UnitOffsets::new("", encoding, false));
                 self.array_values(std::iter::empty())
             } else {
                 self.array_values(std::iter::once(Value::String(original)))
@@ -954,10 +1224,15 @@ impl Realm {
             for separator in matching.find_iter(&text) {
                 self.charge(2)?;
                 let separator = separator.map_err(matching_error)?;
-                if separator.end() == start || separator.start() == text.len() {
-                    continue;
+                if separator.start() == text.len() {
+                    break;
                 }
                 let unit_end = unit_start + encoding.units(&text[start..separator.start()]);
+                let next = unit_end + encoding.units(separator.as_str());
+                self.remember_separator(&original, (unit_end, next));
+                if separator.end() == start {
+                    continue;
+                }
                 parts.push(Value::String(JsString::from_slice(
                     &original.units()[unit_start..unit_end],
                 )));
@@ -965,23 +1240,22 @@ impl Realm {
                     return self.array_values(parts.into_iter());
                 }
                 start = separator.end();
-                unit_start = unit_end + encoding.units(separator.as_str());
+                unit_start = next;
             }
             parts.push(Value::String(JsString::from_slice(
                 &original.units()[unit_start..],
             )));
             return self.array_values(parts.into_iter());
         }
-        let offsets = offsets_in_units(&text, encoding);
+        let offsets = UnitOffsets::new(&text, encoding, true);
         let part = |start, end| {
-            Value::String(JsString::from_units(
-                original.units()[unit_position(&offsets, start)..unit_position(&offsets, end)]
-                    .to_vec(),
+            Value::String(JsString::from_slice(
+                &original.units()[offsets.position(start)..offsets.position(end)],
             ))
         };
         let mut parts = Vec::new();
         let mut start = 0;
-        let mut separators = matching.captures_iter(&text);
+        let mut separators = matching.captures_iter(text.as_str());
         loop {
             self.charge(1 + (text.len() - start) / 128)?;
             let Some(captures) = separators.next() else {
@@ -989,7 +1263,11 @@ impl Realm {
             };
             let captures = captures.map_err(matching_error)?;
             let separator = captures.get(0).expect("capture 0 is the separator");
-            if separator.end() == start || separator.start() == text.len() {
+            if separator.start() == text.len() {
+                break;
+            }
+            self.remember_split(&original, &captures, &offsets);
+            if separator.end() == start {
                 continue;
             }
             self.charge(1 + captures.len())?;
@@ -1011,34 +1289,42 @@ impl Realm {
         self.array_values(parts.into_iter())
     }
 
-    fn replace_regexp(
+    // Intrinsic match and replace share the same pass over the encoded input.
+    // No getter or user code runs during the pass. Only callable replacements
+    // must keep all the ranges until exec has completed and lastIndex is final.
+    fn scan_regexp(
         &mut self,
         id: ObjectId,
-        matching: Arc<Regex>,
-        original: JsString,
-        replacement: Value,
-        flags: &str,
-        encoding: MatchEncoding,
-    ) -> RuntimeResult<Value> {
-        let global = flags.contains('g');
-        let sticky = flags.contains('y');
+        pattern: &Pattern,
+        original: &JsString,
+        mut visit: impl FnMut(
+            &mut Self,
+            &fancy_regex::Captures<'_, str>,
+            &UnitOffsets<'_>,
+            std::ops::Range<usize>,
+        ) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        let matching = pattern.matching.as_ref().expect("compiled pattern");
+        let encoding = pattern.encoding;
+        let global = pattern.flags.contains('g');
+        let sticky = pattern.flags.contains('y');
         self.charge(1 + original.units().len())?;
-        let text = encoding.text(&original);
-        let offsets = offsets_in_units(&text, encoding);
-        let input = Value::Object(id);
+        let text = encoding.text(original);
+        let offsets = UnitOffsets::new(&text, encoding, global);
         let mut position = 0;
         if global {
-            self.assign_property_checked(id, "lastIndex".into(), Value::Number(0.0), true)?;
+            self.assign_property_checked(id, LAST_INDEX.clone(), Value::Number(0.0), true)?;
         } else if sticky {
-            let start = self.read_property(&input, &"lastIndex".into())?;
+            let start = self.read_property(&Value::Object(id), &LAST_INDEX)?;
             position = self.as_number(start)?.max(0.0) as usize;
         }
         let mut next = byte_offset(&text, position, encoding);
-        let mut results = Vec::new();
+        let mut last = None;
+        let mut end = 0;
         while let Some(at) = next {
             self.charge(1 + (text.len() - at) / 128)?;
             let Some(captures) = matching
-                .captures_from_pos(&text, at)
+                .captures_from_pos(text.as_str(), at)
                 .map_err(matching_error)?
             else {
                 break;
@@ -1048,15 +1334,14 @@ impl Realm {
                 break;
             }
             self.charge(1 + captures.len())?;
-            let span = |capture: Match<'_>| {
-                unit_position(&offsets, capture.start())..unit_position(&offsets, capture.end())
-            };
-            let range = span(found);
-            results.push(ReplacementMatch {
-                start: range.start,
-                end: range.end,
-                captures: captures.iter().skip(1).map(|item| item.map(span)).collect(),
-            });
+            end = offsets.position(found.end());
+            visit(
+                self,
+                &captures,
+                &offsets,
+                offsets.position(found.start())..end,
+            )?;
+            last = Some(captures);
             if !global {
                 break;
             }
@@ -1070,15 +1355,57 @@ impl Realm {
             };
         }
         if sticky && !global {
-            let end = results.first().map_or(0.0, |result| result.end as f64);
-            self.assign_property_checked(id, "lastIndex".into(), Value::Number(end), true)?;
+            self.assign_property_checked(id, LAST_INDEX.clone(), Value::Number(end as f64), true)?;
         }
-        let names = matching
-            .capture_names()
-            .enumerate()
-            .filter_map(|(index, name)| name.map(|name| (name.into(), index)))
-            .collect::<Vec<_>>();
-        self.replace_matches(original, replacement, results.into_iter(), &names)
+        if let Some(found) = last {
+            self.remember_regexp_match(id, original, &found, &offsets);
+        }
+        Ok(())
+    }
+
+    fn replace_regexp(
+        &mut self,
+        id: ObjectId,
+        pattern: &Pattern,
+        original: JsString,
+        replacement: Value,
+    ) -> RuntimeResult<Value> {
+        let mut results = Vec::new();
+        let mut output = Vec::new();
+        let mut previous = None;
+        let mut found = ReplacementMatch::default();
+        let plain =
+            matches!(&replacement, Value::String(s) if !s.units().contains(&u16::from(b'$')));
+        self.scan_regexp(id, pattern, &original, |realm, captures, offsets, range| {
+            found.start = range.start;
+            found.end = range.end;
+            found.captures.clear();
+            if !plain {
+                found.captures.extend(captures.iter().skip(1).map(|item| {
+                    item.map(|m| offsets.position(m.start())..offsets.position(m.end()))
+                }));
+            }
+            if let Value::String(template) = &replacement {
+                realm.charge(captures.len())?;
+                let units = original.units();
+                realm
+                    .append_replacement(&mut output, &units[previous.unwrap_or(0)..range.start])?;
+                realm.expand_match(&mut output, units, &found, template, &pattern.names)?;
+            } else {
+                results.push(std::mem::take(&mut found));
+            }
+            previous = Some(range.end);
+            Ok(())
+        })?;
+        let Some(end) = previous else {
+            return Ok(Value::String(original));
+        };
+        if matches!(replacement, Value::String(_)) {
+            self.append_replacement(&mut output, &original.units()[end..])?;
+            self.string_from_units(output)
+        } else {
+            self.replace_matches(original, replacement, results.into_iter(), &pattern.names)
+        }
     }
 }
 
@@ -1092,25 +1419,51 @@ fn matching_error(error: fancy_regex::Error) -> Error {
     Error::new(kind, error.to_string())
 }
 
-fn offsets_in_units(text: &str, encoding: MatchEncoding) -> Vec<(usize, usize)> {
-    let mut units = 0;
-    let mut offsets = text
-        .char_indices()
-        .map(|(byte, ch)| {
-            let entry = (byte, units);
-            units += encoding.width(ch);
-            entry
-        })
-        .collect::<Vec<_>>();
-    offsets.push((text.len(), units));
-    offsets
+/// Regex matches are UTF-8 byte offsets. JavaScript exposes UTF-16 offsets.
+/// ASCII needs no table. For many lookups on non-ASCII text store just one
+/// prefix length per block, with the boundary rounded to a full scalar.
+struct UnitOffsets<'a> {
+    text: &'a str,
+    encoding: MatchEncoding,
+    blocks: Vec<usize>,
+    ascii: bool,
 }
 
-fn unit_position(offsets: &[(usize, usize)], byte: usize) -> usize {
-    let entry = offsets
-        .binary_search_by_key(&byte, |&(offset, _)| offset)
-        .expect("regular expression offsets are character boundaries");
-    offsets[entry].1
+impl<'a> UnitOffsets<'a> {
+    const BLOCK: usize = 128;
+
+    fn new(text: &'a str, encoding: MatchEncoding, index: bool) -> Self {
+        let ascii = text.is_ascii();
+        let mut blocks = Vec::new();
+        if index && !ascii && text.len() >= Self::BLOCK {
+            blocks.reserve_exact(text.len() / Self::BLOCK);
+            let (mut start, mut units) = (0, 0);
+            for i in (Self::BLOCK..=text.len()).step_by(Self::BLOCK) {
+                let end = text.floor_char_boundary(i);
+                units += encoding.units(&text[start..end]);
+                blocks.push(units);
+                start = end;
+            }
+        }
+        Self {
+            text,
+            encoding,
+            blocks,
+            ascii,
+        }
+    }
+
+    fn position(&self, byte: usize) -> usize {
+        if self.ascii {
+            return byte;
+        }
+        let block = byte / Self::BLOCK;
+        if block == 0 || self.blocks.is_empty() {
+            return self.encoding.units(&self.text[..byte]);
+        }
+        let start = self.text.floor_char_boundary(block * Self::BLOCK);
+        self.blocks[block - 1] + self.encoding.units(&self.text[start..byte])
+    }
 }
 
 fn code_unit(unit: u16) -> char {
@@ -1121,6 +1474,9 @@ fn code_unit(unit: u16) -> char {
 }
 
 fn byte_offset(text: &str, units: usize, encoding: MatchEncoding) -> Option<usize> {
+    if units == 0 || text.is_ascii() {
+        return (units <= text.len()).then_some(units);
+    }
     let mut position = 0;
     for (offset, ch) in text.char_indices() {
         if position == units {
@@ -1128,7 +1484,9 @@ fn byte_offset(text: &str, units: usize, encoding: MatchEncoding) -> Option<usiz
         }
         position += encoding.width(ch);
         if position > units {
-            return None;
+            // A unicode-mode lastIndex in the middle of a surrogate pair
+            // addresses the beginning of the corresponding code point.
+            return Some(offset);
         }
     }
     (position == units).then_some(text.len())

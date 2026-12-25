@@ -323,6 +323,8 @@ fn render_url(
     let mut measure = RasterMeasurer::new()?;
     let mut settled = None;
     for _ in 0..5 {
+        // A navigation can replace the document between passes.
+        page.enable_css_animations();
         // An import() needs the loader. Return to the same wait afterwards, so
         // timers that were already due soon still run before the capture.
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -334,7 +336,12 @@ fn render_url(
                 page.sync_script_url();
                 network.refresh_assets(&mut page, &cancel);
             }
-            if !importing || remaining.is_zero() {
+            // Resource refreshes interrupt the task pump. Resume an active
+            // response within this pass instead of spending a layout pass on
+            // every image or stylesheet inserted by a streamed answer.
+            if std::time::Instant::now() >= limit
+                || !(importing || changed && page.scripts().receiving_response_body())
+            {
                 break;
             }
         }
@@ -351,7 +358,25 @@ fn render_url(
         }
         page.sync_script_url();
         let pending_before = page.has_pending_fetch() || page.next_timer_delay().is_some();
-        let (layout, retry) = page.render_layout(viewport, &mut measure, 1.0);
+        let (mut layout, mut retry) = page.render_layout(viewport, &mut measure, 1.0);
+        // A streamed section can depend on animationend to reveal its content
+        // or request the next part. Sample short reveals as the window does,
+        // without waiting indefinitely for a looping loading indicator.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Some(delay) = page.animation_frame_delay().filter(|delay| {
+            until
+                .checked_duration_since(std::time::Instant::now())
+                .is_some_and(|left| *delay <= left)
+        }) {
+            std::thread::sleep(delay);
+            if page.scripts().poll_fetch() | page.scripts().poll_timer() {
+                page.sync_script_url();
+                network.refresh_assets(&mut page, &cancel);
+            }
+            let (frame, again) = page.render_layout(viewport, &mut measure, 1.0);
+            layout = frame;
+            retry |= again;
+        }
         let work_started =
             !pending_before && (page.has_pending_fetch() || page.next_timer_delay().is_some());
         if let Some(target) = page.scripts().take_navigation()

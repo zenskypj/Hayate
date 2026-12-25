@@ -31,10 +31,14 @@ mod extension_worlds;
 mod geometry;
 mod handlers;
 pub(super) mod image;
+mod instruction;
 mod interactions;
 pub(super) mod intersection_observer;
 mod motion_events;
 pub(super) mod mutation_observer;
+mod names;
+pub(super) use names::valid_attribute_name;
+use names::{valid_doctype_name, validate_attribute_namespace};
 pub(super) mod parser;
 pub(super) mod path2d;
 mod platform;
@@ -87,6 +91,9 @@ pub(super) enum DomMethod {
     CollectionItem,
     CollectionNamedItem,
     Contains,
+    LookupPrefix,
+    LookupNamespaceUri,
+    IsDefaultNamespace,
     IsEqualNode,
     CompareDocumentPosition,
     AttachShadow,
@@ -104,6 +111,7 @@ pub(super) enum DomMethod {
     IsSameNode,
     Normalize,
     CreateProcessingInstruction,
+    HasFeature,
     CreateDocumentType,
     CreateDocument,
     AdoptNode,
@@ -119,6 +127,7 @@ pub(super) enum DomMethod {
     Writeln,
     CreateElement,
     CreateElementNs,
+    CreateAttribute,
     CreateAttributeNs,
     CreateEvent,
     CreateTextNode,
@@ -127,6 +136,9 @@ pub(super) enum DomMethod {
     HasAttribute,
     SetAttribute,
     RemoveAttribute,
+    GetAttributeNode,
+    GetAttributeNodeNs,
+    SetAttributeNode,
     GetAttributeNs,
     HasAttributeNs,
     SetAttributeNs,
@@ -259,6 +271,9 @@ impl DomMethod {
             Self::CollectionNamedItem => "namedItem",
             Self::Contains => "contains",
             Self::CompareDocumentPosition => "compareDocumentPosition",
+            Self::LookupPrefix => "lookupPrefix",
+            Self::LookupNamespaceUri => "lookupNamespaceURI",
+            Self::IsDefaultNamespace => "isDefaultNamespace",
             Self::IsEqualNode => "isEqualNode",
             Self::AttachShadow => "attachShadow",
             Self::GetRootNode => "getRootNode",
@@ -274,6 +289,7 @@ impl DomMethod {
             Self::IsSameNode => "isSameNode",
             Self::Normalize => "normalize",
             Self::CreateProcessingInstruction => "createProcessingInstruction",
+            Self::HasFeature => "hasFeature",
             Self::CreateDocumentType => "createDocumentType",
             Self::CreateDocument => "createDocument",
             Self::AdoptNode => "adoptNode",
@@ -289,6 +305,7 @@ impl DomMethod {
             Self::QuerySelector => "querySelector",
             Self::CreateElement => "createElement",
             Self::CreateElementNs => "createElementNS",
+            Self::CreateAttribute => "createAttribute",
             Self::CreateAttributeNs => "createAttributeNS",
             Self::CreateEvent => "createEvent",
             Self::CreateCdataSection => "createCDATASection",
@@ -297,6 +314,9 @@ impl DomMethod {
             Self::HasAttribute => "hasAttribute",
             Self::SetAttribute => "setAttribute",
             Self::RemoveAttribute => "removeAttribute",
+            Self::GetAttributeNode => "getAttributeNode",
+            Self::GetAttributeNodeNs => "getAttributeNodeNS",
+            Self::SetAttributeNode => "setAttributeNode",
             Self::GetAttributeNs => "getAttributeNS",
             Self::HasAttributeNs => "hasAttributeNS",
             Self::SetAttributeNs => "setAttributeNS",
@@ -351,6 +371,9 @@ impl DomMethod {
         DomMethod::HasAttribute,
         DomMethod::SetAttribute,
         DomMethod::RemoveAttribute,
+        DomMethod::GetAttributeNode,
+        DomMethod::GetAttributeNodeNs,
+        DomMethod::SetAttributeNode,
         DomMethod::GetAttributeNs,
         DomMethod::HasAttributeNs,
         DomMethod::SetAttributeNs,
@@ -358,6 +381,7 @@ impl DomMethod {
         DomMethod::RemoveAttributeNode,
         DomMethod::SetAttributeNodeNs,
         DomMethod::GetAttributeNames,
+        DomMethod::HasAttributes,
         DomMethod::ToggleAttribute,
         DomMethod::InsertAdjacentHtml,
         DomMethod::InsertAdjacentText,
@@ -388,6 +412,9 @@ impl DomMethod {
                 | Self::RemoveChild
                 | Self::CloneNode
                 | Self::Contains
+                | Self::LookupPrefix
+                | Self::LookupNamespaceUri
+                | Self::IsDefaultNamespace
                 | Self::IsEqualNode
                 | Self::CompareDocumentPosition
                 | Self::GetRootNode
@@ -411,6 +438,7 @@ impl DomMethod {
                         self,
                         Self::CreateElement
                             | Self::CreateElementNs
+                            | Self::CreateAttribute
                             | Self::CreateAttributeNs
                             | Self::CreateTextNode
                             | Self::CreateCdataSection
@@ -479,6 +507,7 @@ impl DomMethod {
             }
             Self::CreateElement
             | Self::CreateElementNs
+            | Self::CreateAttribute
             | Self::CreateAttributeNs
             | Self::CreateTextNode
             | Self::CreateCdataSection
@@ -526,6 +555,9 @@ impl DomMethod {
             | Self::HasAttribute
             | Self::SetAttribute
             | Self::RemoveAttribute
+            | Self::GetAttributeNode
+            | Self::GetAttributeNodeNs
+            | Self::SetAttributeNode
             | Self::GetAttributeNs
             | Self::HasAttributeNs
             | Self::SetAttributeNs
@@ -565,6 +597,9 @@ impl DomMethod {
             | Self::RemoveChild
             | Self::CloneNode
             | Self::Contains
+            | Self::LookupPrefix
+            | Self::LookupNamespaceUri
+            | Self::IsDefaultNamespace
             | Self::IsEqualNode
             | Self::CompareDocumentPosition
             | Self::GetRootNode
@@ -580,7 +615,7 @@ impl DomMethod {
                 NodeKind::Text(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. }
             ),
             Self::SplitText => matches!(node.kind, NodeKind::Text(_)),
-            Self::CreateDocument | Self::CreateDocumentType => false,
+            Self::CreateDocument | Self::CreateDocumentType | Self::HasFeature => false,
             Self::XmlSerializer | Self::SerializeHtml => true,
         }
     }
@@ -718,16 +753,17 @@ pub(super) struct DomState {
     attr_prototype: ObjectId,
     document_prototype: ObjectId,
     implementation: ObjectId,
+    other_implementations: HashMap<NodeId, ObjectId>,
     fragment_prototype: ObjectId,
     shadow_prototype: ObjectId,
     shadows: HashMap<NodeId, ShadowRoot>,
     shadow_hosts: HashMap<NodeId, NodeId>,
     slot_snapshot: HashMap<NodeId, Vec<NodeId>>,
-    slot_revision: Option<u64>,
     pending_toggles: HashMap<NodeId, (bool, bool)>,
     pointer_capture: HashMap<i32, NodeId>,
     element_prototype: ObjectId,
     html_element_prototype: ObjectId,
+    unknown_prototype: ObjectId,
     text_prototype: ObjectId,
     cdata_prototype: ObjectId,
     cdata_sections: HashSet<NodeId>,
@@ -795,6 +831,7 @@ pub(super) struct DomState {
     resetting: HashSet<NodeId>,
     pub(super) abort: super::abort::Interfaces,
     ready: ReadyState,
+    waiting_for_frames: bool,
     pub(super) errors: ConsoleErrors,
     script_steps: usize,
     write_buffer: Option<String>,
@@ -904,7 +941,11 @@ impl DomState {
         for &id in &self.media_lists {
             mark.object(id);
         }
-        for &id in self.wrappers.values() {
+        for &id in self
+            .wrappers
+            .values()
+            .chain(self.other_implementations.values())
+        {
             mark.object(id);
         }
         for (_, id) in self.methods.values() {
@@ -921,6 +962,7 @@ impl DomState {
             self.shadow_prototype,
             self.element_prototype,
             self.html_element_prototype,
+            self.unknown_prototype,
             self.text_prototype,
             self.cdata_prototype,
             self.comment_prototype,
@@ -1005,6 +1047,23 @@ impl DomState {
         self.history.trace(mark);
     }
 
+    // A stream can depend on a script inserted by its progress handler.
+    // Wake the resource loader now, even if the HTTP body is still open.
+    fn schedule_external_script(&mut self, id: NodeId) {
+        if !self.inserted_scripts.contains(&id) {
+            return;
+        }
+        let node = self.document.node(id);
+        if node.attribute("src").is_some()
+            && node.attribute("nomodule").is_none()
+            && (classic_javascript(node.attribute("type"))
+                || is_module_script(node.attribute("type")))
+            && self.tree_root(id, false) == Document::ROOT
+        {
+            self.deferred_external_scripts = true;
+        }
+    }
+
     fn tree_parent(&self, node: NodeId, composed: bool) -> Option<NodeId> {
         self.document.dom_parent(node).or_else(|| {
             composed
@@ -1054,6 +1113,11 @@ pub(crate) struct KeyboardInput {
 }
 
 pub(crate) trait ParserResources {
+    /// The browser installs child pages after the parser has returned.
+    fn manages_frames(&self) -> bool {
+        false
+    }
+
     fn blocked_site_permissions(&self) -> Vec<crate::browser::permissions::Kind> {
         Vec::new()
     }
@@ -1837,7 +1901,20 @@ impl ScriptPage {
         );
         realm.navigation_milestone("domContentLoadedEventEnd", std::time::Instant::now());
         let mut page = Self { realm, extensions };
-        if !page.waiting_for_scripts() {
+        // An eager iframe delays the parent's load event. Standalone script
+        // pages have no frame loader and must still finish synchronously.
+        if loader.manages_frames()
+            && page.document().may_have_iframes
+            && page.document().walk(Document::ROOT).any(|(_, entry)| {
+                forms::is_html(entry, "iframe")
+                    && !entry
+                        .attribute("loading")
+                        .is_some_and(|s| s.eq_ignore_ascii_case("lazy"))
+            })
+        {
+            page.realm.dom.as_mut().unwrap().waiting_for_frames = true;
+        }
+        if page.ready_for_load() {
             page.complete_document_load(&mut loader);
         }
         Ok(page)
@@ -1912,11 +1989,32 @@ impl ScriptPage {
             && !self.has_pending_window_tasks()
     }
 
+    pub(crate) fn waiting_for_frames(&self) -> bool {
+        self.realm.dom.as_ref().unwrap().waiting_for_frames
+    }
+
+    pub(crate) fn frames_ready(&mut self) {
+        self.realm.dom.as_mut().unwrap().waiting_for_frames = false;
+    }
+
+    fn ready_for_load(&self) -> bool {
+        let dom = self.realm.dom.as_ref().unwrap();
+        dom.ready == ReadyState::Interactive
+            && !dom.waiting_for_frames
+            && !self.realm.frame_load_queued()
+            && !self.waiting_for_scripts()
+    }
+
     fn waiting_for_scripts(&self) -> bool {
         let dom = self.realm.dom.as_ref().unwrap();
         dom.deferred_external_scripts
             || dom.prepared_dynamic.is_some()
             || !dom.async_scripts.is_empty()
+    }
+
+    /// Headers have arrived and the page is still receiving HTTP body data.
+    pub fn receiving_response_body(&self) -> bool {
+        self.realm.receiving_response_body()
     }
 
     pub fn has_pending_fetch(&self) -> bool {
@@ -1942,7 +2040,8 @@ impl ScriptPage {
 
     pub fn needs_script_resources(&self) -> bool {
         let dom = self.realm.dom.as_ref().unwrap();
-        dom.deferred_external_scripts
+        self.ready_for_load()
+            || dom.deferred_external_scripts
             || dom
                 .prepared_dynamic
                 .as_ref()
@@ -2062,8 +2161,7 @@ impl ScriptPage {
     pub(crate) fn run_inserted_scripts(&mut self, mut loader: impl ParserResources) {
         self.realm.reset_budget();
         self.realm.run_inserted_scripts(&mut loader);
-        let state = self.realm.dom.as_ref().unwrap();
-        if state.ready == ReadyState::Interactive && !self.waiting_for_scripts() {
+        if self.ready_for_load() {
             self.complete_document_load(&mut loader);
         }
     }
@@ -2247,9 +2345,19 @@ impl ScriptPage {
         let dom = self.realm.dom.as_ref().unwrap();
         let script_failed =
             !dom.errors.is_empty() && matches!(dom.location.scheme(), "http" | "https");
-        let fallback = script_failed
-            .then(|| dom.document.header_fallback(&dom.server_headers))
-            .flatten();
+        let fallback =
+            (script_failed || self.receiving_response_body() || !dom.animations.is_empty())
+                .then(|| crate::layout::search::answer_fallback(&dom.document, &dom.location))
+                .flatten()
+                .map(|mut snapshot| {
+                    self.realm.complete_answer_reveals(&mut snapshot);
+                    snapshot
+                })
+                .or_else(|| {
+                    script_failed
+                        .then(|| dom.document.header_fallback(&dom.server_headers))
+                        .flatten()
+                });
         let (layout, animate) = crate::layout::layout_document_at(
             fallback.as_ref().unwrap_or(&dom.document),
             resources,
@@ -3680,6 +3788,12 @@ impl Realm {
             .properties
             .insert("supports".into(), Value::Object(supports));
         self.install_css_register(css);
+        self.symbol_property(
+            css,
+            self.symbol_key(super::symbols::WellKnown::ToStringTag),
+            Value::String("CSS".into()),
+            super::properties::Attributes::data(false, false, true),
+        );
         self.define_global("CSS", css);
         // Chrome Web Store's install button drives chrome.webstore.install();
         // expose the same shape so the page can hand the install to Hayate.
@@ -3717,6 +3831,9 @@ impl Realm {
             DomMethod::CollectionNamedItem,
             DomMethod::Contains,
             DomMethod::CompareDocumentPosition,
+            DomMethod::LookupPrefix,
+            DomMethod::LookupNamespaceUri,
+            DomMethod::IsDefaultNamespace,
             DomMethod::IsEqualNode,
             DomMethod::AttachShadow,
             DomMethod::GetRootNode,
@@ -3744,6 +3861,7 @@ impl Realm {
             DomMethod::Writeln,
             DomMethod::CreateElement,
             DomMethod::CreateElementNs,
+            DomMethod::CreateAttribute,
             DomMethod::CreateAttributeNs,
             DomMethod::CreateEvent,
             DomMethod::CreateTextNode,
@@ -3752,6 +3870,9 @@ impl Realm {
             DomMethod::HasAttribute,
             DomMethod::SetAttribute,
             DomMethod::RemoveAttribute,
+            DomMethod::GetAttributeNode,
+            DomMethod::GetAttributeNodeNs,
+            DomMethod::SetAttributeNode,
             DomMethod::GetAttributeNs,
             DomMethod::HasAttributeNs,
             DomMethod::SetAttributeNs,
@@ -3817,11 +3938,29 @@ impl Realm {
                 DomMethod::CompareDocumentPosition
                 | DomMethod::IsEqualNode
                 | DomMethod::GetElementsByClassName => 1,
-                DomMethod::GetAttributeNs
+                DomMethod::CreateElementNs
+                | DomMethod::SetAttribute
+                | DomMethod::GetAttributeNodeNs
+                | DomMethod::GetAttributeNs
                 | DomMethod::HasAttributeNs
                 | DomMethod::RemoveAttributeNs
                 | DomMethod::CreateAttributeNs => 2,
-                DomMethod::SetAttributeNodeNs => 1,
+                DomMethod::CreateElement
+                | DomMethod::CreateAttribute
+                | DomMethod::SetAttributeNode
+                | DomMethod::LookupPrefix
+                | DomMethod::IsDefaultNamespace
+                | DomMethod::LookupNamespaceUri
+                | DomMethod::GetAttributeNode
+                | DomMethod::GetAttribute
+                | DomMethod::HasAttribute
+                | DomMethod::RemoveAttribute
+                | DomMethod::RemoveAttributeNode
+                | DomMethod::ToggleAttribute
+                | DomMethod::Matches
+                | DomMethod::Closest
+                | DomMethod::CreateEvent
+                | DomMethod::SetAttributeNodeNs => 1,
                 DomMethod::SetAttributeNs => 3,
                 _ => 0,
             };
@@ -3866,7 +4005,7 @@ impl Realm {
             true,
         );
         self.install_dom_parser();
-        let implementation = self.builtin(ObjectKind::DomImplementation);
+        let implementation = self.builtin(ObjectKind::DomImplementation(Document::ROOT));
         self.brand_platform_object(implementation, "DOMImplementation");
         let implementation_prototype = self.objects[implementation.0].prototype.unwrap();
         let dataset_prototype = self.platform_interface("DOMStringMap", None);
@@ -3881,12 +4020,12 @@ impl Realm {
             "createHTMLDocument",
             create_document,
         );
-        for (name, arity) in [("createDocument", 3), ("createDocumentType", 3)] {
-            let method = if name == "createDocument" {
-                DomMethod::CreateDocument
-            } else {
-                DomMethod::CreateDocumentType
-            };
+        for (method, arity) in [
+            (DomMethod::CreateDocument, 2),
+            (DomMethod::CreateDocumentType, 3),
+            (DomMethod::HasFeature, 0),
+        ] {
+            let name = method.name();
             let function = self.function_builtin(name, arity, Native::Dom(method));
             self.install_builtin_method(implementation_prototype, name, function);
         }
@@ -4012,6 +4151,7 @@ impl Realm {
             self.install_iterator_alias(prototype, values);
         }
         self.dom_interface_tag(named_node_map_prototype, "NamedNodeMap");
+        self.install_named_node_map(named_node_map_prototype);
         self.dom_interface_tag(all_prototype, "HTMLAllCollection");
         for name in ["item", "namedItem"] {
             self.install_builtin_method(all_prototype, name, methods[name].1);
@@ -4027,6 +4167,9 @@ impl Realm {
             let name = method.name();
             self.install_builtin_method(element_prototype, name, methods[name].1);
         }
+        let webkit_matches =
+            self.function_builtin("webkitMatchesSelector", 1, Native::Dom(DomMethod::Matches));
+        self.install_builtin_method(element_prototype, "webkitMatchesSelector", webkit_matches);
         let token_prototype = self.install_tokens(element_prototype);
         self.objects[node_prototype.0].prototype = Some(events.target_prototype);
         self.objects[document_prototype.0].prototype = Some(node_prototype);
@@ -4067,6 +4210,7 @@ impl Realm {
         self.objects[cdata_prototype.0].prototype = Some(text_prototype);
         let instruction_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[instruction_prototype.0].prototype = Some(character_data_prototype);
+        self.install_processing_instruction(instruction_prototype);
         let doctype_prototype = self.builtin(ObjectKind::Ordinary);
         self.objects[doctype_prototype.0].prototype = Some(node_prototype);
         let attr_prototype = self.builtin(ObjectKind::Ordinary);
@@ -4076,7 +4220,6 @@ impl Realm {
         self.objects[unknown_prototype.0].prototype = Some(html_element_prototype);
         for (name, prototype) in [
             ("CDATASection", cdata_prototype),
-            ("ProcessingInstruction", instruction_prototype),
             ("DocumentType", doctype_prototype),
             ("Attr", attr_prototype),
             ("HTMLUnknownElement", unknown_prototype),
@@ -4596,6 +4739,7 @@ impl Realm {
             attr_prototype,
             document_prototype,
             implementation,
+            other_implementations: Default::default(),
             dataset_prototype,
             validity_prototype,
             fragment_prototype,
@@ -4603,11 +4747,11 @@ impl Realm {
             shadows: HashMap::default(),
             shadow_hosts: HashMap::default(),
             slot_snapshot: Default::default(),
-            slot_revision: None,
             pending_toggles: Default::default(),
             pointer_capture: Default::default(),
             element_prototype,
             html_element_prototype,
+            unknown_prototype,
             text_prototype,
             cdata_prototype,
             cdata_sections: HashSet::default(),
@@ -4672,6 +4816,7 @@ impl Realm {
             resetting: HashSet::default(),
             abort,
             ready: ReadyState::Loading,
+            waiting_for_frames: false,
             errors: ConsoleErrors::default(),
             script_steps: self.limits.steps,
             write_buffer: None,
@@ -4773,7 +4918,13 @@ impl Realm {
                 .element_prototypes
                 .get(name.as_str())
                 .copied()
-                .unwrap_or(dom.html_element_prototype),
+                .unwrap_or_else(|| {
+                    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                        dom.unknown_prototype
+                    } else {
+                        dom.html_element_prototype
+                    }
+                }),
             NodeKind::Element {
                 namespace: Namespace::Svg,
                 ref name,
@@ -5034,6 +5185,9 @@ impl Realm {
                 document.replace_text(node, value.unwrap());
             } else {
                 document.set_attribute(node, attr.into(), value);
+                if matches!(attr, "src" | "type" | "nomodule") {
+                    self.dom.as_mut().unwrap().schedule_external_script(node);
+                }
             }
             return Ok(Value::Undefined);
         }
@@ -5212,7 +5366,11 @@ impl Realm {
         } else if policy_changed {
             dom.document.set_attribute(node, name, value);
             self.image_source_changed(node);
-        } else if image_attribute || name.starts_with("on") {
+        } else if image_attribute
+            || name.starts_with("on")
+            || (matches!(name.as_str(), "src" | "type" | "nomodule")
+                && forms::is_html(entry, "script"))
+        {
             dom.document.set_attribute(node, name.clone(), value);
             self.content_attribute_changed(node, &name);
         } else {
@@ -5227,6 +5385,10 @@ impl Realm {
         }
         let dom = self.dom.as_mut().unwrap();
         let entry = dom.document.node(node);
+        if forms::is_html(entry, "script") && matches!(name, "src" | "type" | "nomodule") {
+            dom.schedule_external_script(node);
+            return;
+        }
         let image = forms::is_html(entry, "img") && matches!(name, "src" | "srcset" | "sizes");
         let source = forms::is_html(entry, "source")
             && matches!(name, "srcset" | "sizes" | "media" | "type");
@@ -5621,19 +5783,14 @@ impl Realm {
                 NodeKind::Doctype { .. } => 10.0,
                 NodeKind::Fragment => 11.0,
             }),
-            "namespaceURI" => match dom.document.node_namespace(node) {
-                Some(uri) => Value::String(uri.into()),
-                None => Value::String(
-                    match entry.namespace() {
-                        None => return Ok(Value::Null),
-                        Some(Namespace::Html) => "http://www.w3.org/1999/xhtml",
-                        Some(Namespace::Svg) => "http://www.w3.org/2000/svg",
-                        Some(Namespace::MathMl) => "http://www.w3.org/1998/Math/MathML",
-                        Some(Namespace::Other) => "",
-                    }
-                    .into(),
-                ),
-            },
+            "namespaceURI" if element => dom
+                .document
+                .node_namespace(node)
+                .map_or(Value::Null, |s| Value::String(s.into())),
+            "prefix" if element => dom
+                .document
+                .node_prefix(node)
+                .map_or(Value::Null, |s| Value::String(s.into())),
             "localName" if element => Value::String(entry.name().unwrap().into()),
             "nodeName" => Value::String(match &entry.kind {
                 NodeKind::Document => "#document".into(),
@@ -5755,14 +5912,11 @@ impl Realm {
                 Value::Number(offset.round())
             }
             "tagName" if element => {
-                let name = entry.name().unwrap();
-                Value::String(
-                    if dom.document.is_html() && entry.namespace() == Some(Namespace::Html) {
-                        name.to_ascii_uppercase().as_str().into()
-                    } else {
-                        name.into()
-                    },
-                )
+                let mut name = dom.document.qualified_name(node, entry.name().unwrap());
+                if dom.html_attribute_names(node) {
+                    name.to_mut().make_ascii_uppercase();
+                }
+                Value::String(name.as_ref().into())
             }
             "id" if element => Value::String(entry.attribute("id").unwrap_or("").into()),
             "dir" if is_document || entry.namespace() == Some(Namespace::Html) => {
@@ -5789,7 +5943,7 @@ impl Realm {
                     value => Value::Boolean(value.is_some()),
                 }
             }
-            "dataset" if element => {
+            "dataset" if element && entry.namespace() != Some(Namespace::Other) => {
                 if let Some(&cached) = self.dom.as_ref().unwrap().datasets.get(&node) {
                     return Ok(Value::Object(cached));
                 }
@@ -6184,7 +6338,21 @@ impl Realm {
             "documentElement" if is_document => {
                 return self.dom_value(dom.document.document_element(node));
             }
-            "implementation" if is_document => Value::Object(dom.implementation),
+            "implementation" if node == Document::ROOT => Value::Object(dom.implementation),
+            "implementation" if is_document => {
+                if let Some(&implementation) = dom.other_implementations.get(&node) {
+                    return Ok(Value::Object(implementation));
+                }
+                let prototype = self.objects[dom.implementation.0].prototype;
+                let implementation = self.object(ObjectKind::DomImplementation(node))?;
+                self.objects[implementation.0].prototype = prototype;
+                self.dom
+                    .as_mut()
+                    .unwrap()
+                    .other_implementations
+                    .insert(node, implementation);
+                Value::Object(implementation)
+            }
             "forms" | "scripts" | "embeds" if is_document => {
                 let tag = match name.as_str() {
                     "forms" => "form",
@@ -6290,6 +6458,7 @@ impl Realm {
                 Value::String(encoding.into())
             }
             "location" if node == Document::ROOT => Value::Object(dom.location_object),
+            "location" if is_document => Value::Null,
             "defaultView" if is_document => {
                 if node == Document::ROOT {
                     Value::Object(ObjectId::GLOBAL)
@@ -6384,17 +6553,19 @@ impl Realm {
         let NodeKind::Element { attributes, .. } = &entry.kind else {
             return Vec::new();
         };
-        let mut keys = Vec::new();
+        let mut keys = Vec::with_capacity(attributes.len());
         if !dataset {
-            keys.extend(
-                (0..attributes.len()).map(|i| super::PropertyKey::from(i.to_string().as_str())),
-            );
+            keys.extend((0..attributes.len()).map(super::PropertyKey::index));
             if enumerable_only {
                 return keys;
             }
         }
+        let html = self.dom.as_ref().unwrap().html_attribute_names(node);
         for attr in attributes {
             if dataset {
+                if attr.namespace.is_some() {
+                    continue;
+                }
                 let Some(suffix) = attr.name.strip_prefix("data-") else {
                     continue;
                 };
@@ -6416,6 +6587,7 @@ impl Realm {
             } else {
                 let key = super::PropertyKey::from(attr.name.as_str());
                 if attr.name != "length"
+                    && !(html && attr.name.bytes().any(|b| b.is_ascii_uppercase()))
                     && super::array_index(key.units()).is_none()
                     && self.objects[id.0]
                         .prototype
@@ -6430,10 +6602,15 @@ impl Realm {
 
     pub(super) fn dom_attributes_property(
         &mut self,
+        map: ObjectId,
         node: NodeId,
-        key: &JsString,
+        name: &super::PropertyKey,
     ) -> RuntimeResult<Option<Value>> {
-        let entry = self.dom.as_ref().unwrap().document.node(node);
+        let Some(key) = name.as_string() else {
+            return Ok(None);
+        };
+        let dom = self.dom.as_ref().unwrap();
+        let entry = dom.document.node(node);
         let NodeKind::Element { attributes, .. } = &entry.kind else {
             unreachable!()
         };
@@ -6443,8 +6620,17 @@ impl Realm {
         let attribute = if let Some(index) = super::array_index(key.units()) {
             attributes.get(index as usize)
         } else {
+            if self.objects[map.0]
+                .prototype
+                .is_some_and(|p| self.object_property(p, name).is_some())
+            {
+                return Ok(None);
+            }
             let name = key.to_string_lossy();
-            attributes.iter().find(|attribute| attribute.name == name)
+            if dom.html_attribute_names(node) && name.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Ok(None);
+            }
+            entry.qualified_attribute(&name)
         };
         let Some(attribute) = attribute else {
             return Ok(None);
@@ -6517,6 +6703,17 @@ impl Realm {
             "specified" => Ok(Value::Boolean(true)),
             "nodeType" => Ok(Value::Number(2.0)),
             "ownerElement" => self.dom_value(node.owner()),
+            "ownerDocument" => {
+                let state = node.state.lock().expect("attribute state lock");
+                let document = state
+                    .owner
+                    .and_then(|owner| dom.document.owner_document(owner))
+                    .unwrap_or(state.document);
+                drop(state);
+                self.dom_value(Some(document))
+            }
+            "parentElement" | "parentNode" | "previousSibling" | "nextSibling" | "firstChild"
+            | "lastChild" => Ok(Value::Null),
             _ => self.read_property(&Value::Object(id), &key.clone().into()),
         }
     }
@@ -6931,7 +7128,8 @@ impl Realm {
             }
         };
         self.charge(cost)?;
-        let doc = &self.dom.as_ref().unwrap().document;
+        let dom = self.dom.as_ref().unwrap();
+        let doc = &dom.document;
         let ObjectKind::DomCollection(collection) = &self.objects[id.0].kind else {
             unreachable!()
         };
@@ -6943,8 +7141,12 @@ impl Realm {
                     nodes.len(),
                 )
             }
-            Collection::Children(root, true) => doc.live_elements(*root, None, index, snapshot),
-            Collection::Tag(root, tag) => doc.live_elements(*root, Some(tag), index, snapshot),
+            Collection::Children(root, true) => {
+                doc.live_elements(*root, None, false, index, snapshot)
+            }
+            Collection::Tag(root, tag) => {
+                doc.live_elements(*root, Some(tag), dom.html_context(*root), index, snapshot)
+            }
             Collection::Labels(control) => {
                 let root = forms::ancestors(doc, *control).last().unwrap_or(*control);
                 let items: Vec<_> = doc
@@ -7035,14 +7237,8 @@ impl Realm {
                     let tag = node.name()?;
                     let namespace_matches = match namespace.as_deref() {
                         None => true,
-                        Some("") => node.namespace().is_none(),
-                        Some(uri) => doc.node_namespace(id).map_or_else(
-                            || {
-                                node.namespace()
-                                    .is_some_and(|namespace| namespace_uri(namespace) == Some(uri))
-                            },
-                            |stored| stored == uri,
-                        ),
+                        Some("") => doc.node_namespace(id).is_none(),
+                        Some(uri) => doc.node_namespace(id) == Some(uri),
                     };
                     (namespace_matches && (local == "*" || tag == local)).then_some(id)
                 });
@@ -7777,12 +7973,24 @@ impl Realm {
         if matches!(method, DomMethod::IsEqualNode) {
             return self.is_equal_node(&receiver, arguments.first());
         }
-        if matches!(method, DomMethod::CreateHtmlDocument) {
-            if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::DomImplementation))
+        if matches!(
+            method,
+            DomMethod::LookupPrefix | DomMethod::LookupNamespaceUri | DomMethod::IsDefaultNamespace
+        ) {
+            return self.lookup_namespace(receiver, method, arguments.first().cloned());
+        }
+        if matches!(
+            method,
+            DomMethod::CreateHtmlDocument | DomMethod::HasFeature
+        ) {
+            if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::DomImplementation(_)))
             {
                 return Err(
                     Error::new(ErrorKind::Type, "DOMImplementation receiver required").into(),
                 );
+            }
+            if method == DomMethod::HasFeature {
+                return Ok(Value::Boolean(true));
             }
             let title = (arg(0) != Value::Undefined)
                 .then(|| self.as_string(arg(0)).map(|title| title.to_string_lossy()))
@@ -7793,19 +8001,28 @@ impl Realm {
             method,
             DomMethod::CreateDocument | DomMethod::CreateDocumentType
         ) {
-            if !matches!(receiver, Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::DomImplementation))
-            {
-                return Err(
-                    Error::new(ErrorKind::Type, "DOMImplementation receiver required").into(),
-                );
+            let owner = match receiver {
+                Value::Object(id) => match self.objects[id.0].kind {
+                    ObjectKind::DomImplementation(owner) => Some(owner),
+                    _ => None,
+                },
+                _ => None,
             }
+            .ok_or_else(|| Error::new(ErrorKind::Type, "DOMImplementation receiver required"))?;
             if matches!(method, DomMethod::CreateDocument) {
                 return self.create_xml_document(arguments);
+            }
+            if arguments.len() < 3 {
+                return Err(Error::new(
+                    ErrorKind::Type,
+                    "three document type arguments are required",
+                )
+                .into());
             }
             let name = self.as_string(arg(0))?.to_string_lossy();
             let public_id = self.as_string(arg(1))?.to_string_lossy();
             let system_id = self.as_string(arg(2))?.to_string_lossy();
-            if !valid_name(&name) {
+            if !valid_doctype_name(&name) {
                 let error = self.dom_exception(
                     "InvalidCharacterError".into(),
                     "invalid document type name".into(),
@@ -7818,7 +8035,7 @@ impl Realm {
                     public_id: (!public_id.is_empty()).then_some(public_id),
                     system_id: (!system_id.is_empty()).then_some(system_id),
                 },
-                Document::ROOT,
+                owner,
             )?;
             return self.dom_value(Some(created));
         }
@@ -7888,6 +8105,22 @@ impl Realm {
                 let serializable = self
                     .read_property(&options, &"serializable".into())?
                     .truthy();
+                let assignment = self.read_property(&options, &"slotAssignment".into())?;
+                let manual = if assignment == Value::Undefined {
+                    false
+                } else {
+                    match self.as_string(assignment)?.to_string_lossy().as_str() {
+                        "manual" => true,
+                        "named" => false,
+                        _ => {
+                            return Err(Error::new(
+                                ErrorKind::Type,
+                                "invalid slot assignment mode",
+                            )
+                            .into());
+                        }
+                    }
+                };
                 let open = match mode {
                     Value::String(mode) if super::is_ascii(mode.units(), "open") => true,
                     Value::String(mode) if super::is_ascii(mode.units(), "closed") => false,
@@ -7953,7 +8186,8 @@ impl Realm {
                     },
                 );
                 dom.shadow_hosts.insert(root, node);
-                dom.document.register_custom_element_shadow_root(node, root);
+                dom.document
+                    .register_custom_element_shadow_root(node, root, manual);
                 self.dom_value(Some(root))
             }
             DomMethod::GetRootNode => {
@@ -8178,7 +8412,14 @@ impl Realm {
                 }
             }
             DomMethod::GetElementsByTagNameNs => {
-                let namespace = self.as_string(arg(0))?.to_string_lossy();
+                if arguments.len() < 2 {
+                    return Err(Error::new(
+                        ErrorKind::Type,
+                        "namespace and local name are required",
+                    )
+                    .into());
+                }
+                let namespace = self.dom_namespace(arg(0))?.unwrap_or_default();
                 let local = self.as_string(arg(1))?.to_string_lossy();
                 let namespace = match namespace.as_str() {
                     "*" => None,
@@ -8191,34 +8432,15 @@ impl Realm {
                 })?;
                 Ok(Value::Object(collection))
             }
-            DomMethod::CreateDocument | DomMethod::CreateDocumentType => {
-                unreachable!("document creation is dispatched before the node is resolved")
+            DomMethod::CreateDocument
+            | DomMethod::CreateDocumentType
+            | DomMethod::HasFeature
+            | DomMethod::IsDefaultNamespace
+            | DomMethod::LookupPrefix
+            | DomMethod::LookupNamespaceUri => {
+                unreachable!("dispatched before the node is resolved")
             }
-            DomMethod::CreateProcessingInstruction => {
-                let target = self.as_string(arg(0))?.to_string_lossy();
-                let data = self.as_string(arg(1))?.to_string_lossy();
-                if !valid_name(&target)
-                    || target.contains(':') && target.split(':').any(str::is_empty)
-                {
-                    let error = self.dom_exception(
-                        "InvalidCharacterError".into(),
-                        "invalid processing instruction target".into(),
-                    )?;
-                    return Err(Fault::Throw(error));
-                }
-                if data.contains("?>") {
-                    let error = self.dom_exception(
-                        "InvalidCharacterError".into(),
-                        "invalid processing instruction data".into(),
-                    )?;
-                    return Err(Fault::Throw(error));
-                }
-                let created = self.create_dom_node(
-                    NodeKind::ProcessingInstruction { target, data },
-                    Document::ROOT,
-                )?;
-                self.dom_value(Some(created))
-            }
+            DomMethod::CreateProcessingInstruction => self.create_instruction(node, arguments),
             DomMethod::AdoptNode => {
                 let Value::Object(id) = arg(0) else {
                     return Err(Error::new(ErrorKind::Type, "adoptNode requires a node").into());
@@ -8308,40 +8530,8 @@ impl Realm {
                     ))
                 }
             }
-            DomMethod::CreateAttributeNs => {
-                if arguments.len() < 2 {
-                    return Err(Error::new(
-                        ErrorKind::Type,
-                        "createAttributeNS requires two arguments",
-                    )
-                    .into());
-                }
-                let namespace = if arg(0).nullish() {
-                    None
-                } else {
-                    let uri = self.as_string(arg(0))?.to_string_lossy();
-                    (!uri.is_empty()).then(|| AttributeNamespace::from_uri(&uri))
-                };
-                let name = self.as_string(arg(1))?.to_string_lossy();
-                if let Err(error) = validate_attribute_namespace(namespace.as_ref(), &name) {
-                    return Err(Fault::Throw(
-                        self.dom_exception(error.into(), name.as_str().into())?,
-                    ));
-                }
-                let state =
-                    std::sync::Arc::new(std::sync::Mutex::new(crate::html::AttributeState {
-                        owner: None,
-                        value: String::new(),
-                        script_wrapper: None,
-                    }));
-                self.attribute_node(
-                    Attribute {
-                        namespace,
-                        name,
-                        value: String::new(),
-                    },
-                    state,
-                )
+            DomMethod::CreateAttribute | DomMethod::CreateAttributeNs => {
+                self.create_attribute(node, arguments, method == DomMethod::CreateAttributeNs)
             }
             DomMethod::CreateCdataSection => {
                 if arguments.is_empty() {
@@ -8367,123 +8557,21 @@ impl Realm {
                 self.dom.as_mut().unwrap().cdata_sections.insert(section);
                 self.dom_value(Some(section))
             }
-            DomMethod::CreateElement
-            | DomMethod::CreateElementNs
-            | DomMethod::CreateTextNode
-            | DomMethod::CreateComment
-            | DomMethod::CreateDocumentFragment => {
-                let mut custom_namespace = None;
-                let kind = if matches!(method, DomMethod::CreateDocumentFragment) {
-                    NodeKind::Fragment
-                } else {
-                    if arguments.is_empty() {
-                        return Err(
-                            Error::new(ErrorKind::Type, "a name or text is required").into()
-                        );
-                    }
-                    let value = if matches!(method, DomMethod::CreateElementNs) {
-                        self.as_string(arg(1))?.to_string_lossy()
-                    } else {
-                        self.as_string(arg(0))?.to_string_lossy()
-                    };
-                    match method {
-                        DomMethod::CreateElement | DomMethod::CreateElementNs => {
-                            if !valid_name(&value) {
-                                let error = self.dom_exception(
-                                    "InvalidCharacterError".into(),
-                                    "invalid element name".into(),
-                                )?;
-                                return Err(Fault::Throw(error));
-                            }
-                            let dom = self.dom.as_ref().unwrap();
-                            let xml = dom.xml_documents.contains(&node)
-                                || node == Document::ROOT && !dom.document.is_html();
-                            let xhtml = dom
-                                .document_mimes
-                                .get(&node)
-                                .is_some_and(|mime| mime == "application/xhtml+xml");
-                            let namespace = if matches!(method, DomMethod::CreateElementNs) {
-                                let uri = if arg(0).nullish() {
-                                    String::new()
-                                } else {
-                                    self.as_string(arg(0))?.to_string_lossy()
-                                };
-                                let namespace = match uri.as_str() {
-                                    "http://www.w3.org/1999/xhtml" => Namespace::Html,
-                                    "http://www.w3.org/2000/svg" => Namespace::Svg,
-                                    "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
-                                    _ => Namespace::Other,
-                                };
-                                if matches!(namespace, Namespace::Other) && !uri.is_empty() {
-                                    custom_namespace = Some(uri);
-                                }
-                                namespace
-                            } else if xml && !xhtml {
-                                Namespace::Other
-                            } else {
-                                Namespace::Html
-                            };
-                            let name = if !xml
-                                && matches!(method, DomMethod::CreateElement)
-                                && matches!(namespace, Namespace::Html)
-                            {
-                                value.to_ascii_lowercase()
-                            } else {
-                                value
-                            };
-                            NodeKind::Element {
-                                namespace,
-                                name,
-                                attributes: Vec::new(),
-                            }
-                        }
-                        DomMethod::CreateTextNode => NodeKind::Text(value),
-                        DomMethod::CreateComment => NodeKind::Comment(value),
-                        _ => unreachable!(),
-                    }
-                };
-                if matches!(
-                    method,
-                    DomMethod::CreateElement | DomMethod::CreateElementNs
-                ) {
-                    let owner = if matches!(
-                        self.dom.as_ref().unwrap().document.node(node).kind,
-                        NodeKind::Document
-                    ) {
-                        node
-                    } else {
-                        self.dom
-                            .as_ref()
-                            .unwrap()
-                            .document
-                            .owner_document(node)
-                            .unwrap_or(Document::ROOT)
-                    };
-                    let Value::Object(element) = self.create_dom_value(kind, owner)? else {
-                        unreachable!();
-                    };
-                    let created = self.node_id(&Value::Object(element))?;
-                    if let Some(uri) = custom_namespace {
-                        self.dom
-                            .as_mut()
-                            .unwrap()
-                            .document
-                            .set_node_namespace(created, &uri);
-                    }
-                    if matches!(method, DomMethod::CreateElement)
-                        && matches!(arg(1), Value::Object(_))
-                    {
-                        let is = self.read_property(&arg(1), &"is".into())?;
-                        if is != Value::Undefined {
-                            let name = self.as_string(is)?.to_string_lossy();
-                            self.set_dom_attribute(created, "is".into(), Some(name));
-                        }
-                    }
-                    let upgraded = self.upgrade_created_custom_element(created, owner)?;
-                    self.dom_value(Some(upgraded))
-                } else {
-                    self.create_dom_value(kind, node)
+            DomMethod::CreateElement | DomMethod::CreateElementNs => {
+                self.create_element(node, arguments, method == DomMethod::CreateElementNs)
+            }
+            DomMethod::CreateDocumentFragment => self.create_dom_value(NodeKind::Fragment, node),
+            DomMethod::CreateTextNode | DomMethod::CreateComment => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "text is required").into());
                 }
+                let value = self.as_string(arg(0))?.to_string_lossy();
+                let kind = if method == DomMethod::CreateTextNode {
+                    NodeKind::Text(value)
+                } else {
+                    NodeKind::Comment(value)
+                };
+                self.create_dom_value(kind, node)
             }
             DomMethod::CloneNode => {
                 let deep = arg(0).truthy();
@@ -8544,10 +8632,11 @@ impl Realm {
             | DomMethod::HasAttribute
             | DomMethod::SetAttribute
             | DomMethod::RemoveAttribute => {
+                if arguments.len() < 1 + usize::from(method == DomMethod::SetAttribute) {
+                    return Err(Error::new(ErrorKind::Type, "missing attribute argument").into());
+                }
                 let mut name = self.as_string(arg(0))?.to_string_lossy();
-                if self.dom.as_ref().unwrap().document.node(node).namespace()
-                    == Some(Namespace::Html)
-                {
+                if self.dom.as_ref().unwrap().html_attribute_names(node) {
                     name.make_ascii_lowercase();
                 }
                 match method {
@@ -8558,7 +8647,8 @@ impl Realm {
                             .unwrap()
                             .document
                             .node(node)
-                            .attribute(&name);
+                            .qualified_attribute(&name)
+                            .map(|a| a.value.as_str());
                         if matches!(method, DomMethod::HasAttribute) {
                             Ok(Value::Boolean(value.is_some()))
                         } else {
@@ -8567,17 +8657,37 @@ impl Realm {
                     }
                     _ => {
                         let value = if matches!(method, DomMethod::SetAttribute) {
-                            if !valid_name(&name) {
-                                return Err(
-                                    Error::new(ErrorKind::Type, "invalid attribute name").into()
-                                );
+                            let text = self.as_string(arg(1))?.to_string_lossy();
+                            if !valid_attribute_name(&name) {
+                                return Err(Fault::Throw(self.dom_exception(
+                                    "InvalidCharacterError".into(),
+                                    "invalid attribute name".into(),
+                                )?));
                             }
                             self.allocate()?;
-                            Some(self.as_string(arg(1))?.to_string_lossy())
+                            Some(text)
                         } else {
                             None
                         };
-                        self.set_dom_attribute(node, name, value);
+                        let document = &mut self.dom.as_mut().unwrap().document;
+                        if let Some(attribute) = document
+                            .node(node)
+                            .qualified_attribute(&name)
+                            .filter(|a| a.namespace.is_some())
+                            .cloned()
+                        {
+                            if let Some(value) = value {
+                                document.set_attribute_ns(node, Attribute { value, ..attribute });
+                            } else {
+                                document.remove_attribute_ns(
+                                    node,
+                                    attribute.namespace.as_ref(),
+                                    attribute.local_name(),
+                                );
+                            }
+                        } else {
+                            self.set_dom_attribute(node, name, value);
+                        }
                         Ok(Value::Undefined)
                     }
                 }
@@ -8710,7 +8820,10 @@ impl Realm {
                 }
                 Ok(Value::Object(array))
             }
-            DomMethod::SetAttributeNodeNs => {
+            DomMethod::GetAttributeNode | DomMethod::GetAttributeNodeNs => {
+                self.get_attribute_node(node, arguments, method == DomMethod::GetAttributeNodeNs)
+            }
+            DomMethod::SetAttributeNode | DomMethod::SetAttributeNodeNs => {
                 let Value::Object(id) = arg(0) else {
                     return Err(Error::new(ErrorKind::Type, "an Attr node is required").into());
                 };
@@ -8778,36 +8891,45 @@ impl Realm {
                 Ok(attribute)
             }
             DomMethod::ToggleAttribute => {
+                if arguments.is_empty() {
+                    return Err(Error::new(ErrorKind::Type, "attribute name is required").into());
+                }
                 let mut name = self.as_string(arg(0))?.to_string_lossy();
-                if self.dom.as_ref().unwrap().document.node(node).namespace()
-                    == Some(Namespace::Html)
-                {
+                if self.dom.as_ref().unwrap().html_attribute_names(node) {
                     name.make_ascii_lowercase();
                 }
-                if !valid_name(&name) {
+                if !valid_attribute_name(&name) {
                     let error = self.dom_exception(
                         "InvalidCharacterError".into(),
                         "invalid attribute name".into(),
                     )?;
                     return Err(Fault::Throw(error));
                 }
-                let present = self
+                let attribute = self
                     .dom
                     .as_ref()
                     .unwrap()
                     .document
                     .node(node)
-                    .attribute(&name)
-                    .is_some();
-                let force = arguments.get(1).map(|value| value.truthy());
+                    .qualified_attribute(&name);
+                let present = attribute.is_some();
+                let force = arguments
+                    .get(1)
+                    .filter(|v| **v != Value::Undefined)
+                    .map(Value::truthy);
                 let keep = force.unwrap_or(!present);
                 if keep != present {
+                    let namespaced = attribute.filter(|a| a.namespace.is_some()).cloned();
                     self.allocate()?;
-                    self.dom.as_mut().unwrap().document.set_attribute(
-                        node,
-                        name,
-                        keep.then(String::new),
-                    );
+                    if let Some(attr) = namespaced {
+                        self.dom.as_mut().unwrap().document.remove_attribute_ns(
+                            node,
+                            attr.namespace.as_ref(),
+                            attr.local_name(),
+                        );
+                    } else {
+                        self.set_dom_attribute(node, name, keep.then(String::new));
+                    }
                 }
                 Ok(Value::Boolean(keep))
             }
@@ -9149,7 +9271,7 @@ impl Realm {
             return Ok(Value::Object(id));
         }
         let kind = match method {
-            DomMethod::Document => return self.create_xml_document(Vec::new()),
+            DomMethod::Document => return self.create_xml_document(vec![Value::Null, Value::Null]),
             DomMethod::DocumentFragment => NodeKind::Fragment,
             _ => return Err(Error::new(ErrorKind::Type, "Illegal constructor").into()),
         };
@@ -9489,77 +9611,69 @@ impl Realm {
 
     /// `DOMImplementation.createDocument(namespace, qualifiedName, doctype)`.
     fn create_xml_document(&mut self, arguments: Vec<Value>) -> RuntimeResult<Value> {
-        let mut arguments = arguments.into_iter();
-        let namespace = arguments.next().unwrap_or(Value::Undefined);
-        let namespace = if namespace.nullish() {
+        let mut args = arguments.into_iter();
+        if args.len() < 2 {
+            return Err(
+                Error::new(ErrorKind::Type, "namespace and qualified name are required").into(),
+            );
+        }
+        let namespace = self.dom_namespace(args.next().unwrap())?;
+        let qualified = match args.next().unwrap() {
+            Value::Null => String::new(),
+            value => self.as_string(value)?.to_string_lossy(),
+        };
+        let doctype = match args.next() {
+            None | Some(Value::Null | Value::Undefined) => None,
+            Some(value) => {
+                let id = self.node_id(&value)?;
+                if !matches!(
+                    self.dom.as_ref().unwrap().document.node(id).kind,
+                    NodeKind::Doctype { .. }
+                ) {
+                    return Err(Error::new(ErrorKind::Type, "expected a DocumentType").into());
+                }
+                Some(id)
+            }
+        };
+        // Finish validation before detaching the caller's doctype.
+        let name = if qualified.is_empty() {
             None
         } else {
-            Some(self.as_string(namespace)?.to_string_lossy())
+            Some(self.element_name(namespace.as_deref(), &qualified)?)
         };
-        let qualified = arguments.next().unwrap_or(Value::Undefined);
-        let qualified = if qualified.nullish() {
-            None
-        } else {
-            Some(self.as_string(qualified)?.to_string_lossy())
-        };
-        let doctype = arguments.next().unwrap_or(Value::Undefined);
-        let doctype = match doctype {
-            Value::Object(id) => match self.objects[id.0].kind {
-                ObjectKind::DomNode(node) => Some(node),
-                _ => None,
-            },
-            _ => None,
+        let kind = Namespace::from_uri(namespace.as_deref().unwrap_or_default());
+        let mime = match kind {
+            Namespace::Html => "application/xhtml+xml",
+            Namespace::Svg => "image/svg+xml",
+            _ => "application/xml",
         };
         let document = self.create_dom_node(NodeKind::Document, Document::ROOT)?;
-        self.dom.as_mut().unwrap().xml_documents.insert(document);
+        let dom = self.dom.as_mut().unwrap();
+        dom.xml_documents.insert(document);
+        dom.document_mimes.insert(document, mime.to_owned());
         if let Some(doctype) = doctype {
-            self.dom.as_mut().unwrap().document.detach(doctype);
-            let result = self.dom.as_mut().unwrap().document.insert_dom(
-                document,
-                Some(doctype),
-                InsertPosition::Before(None),
-            );
+            let result =
+                dom.document
+                    .insert_dom(document, Some(doctype), InsertPosition::Before(None));
             self.dom_tree_result(result)?;
         }
-        let Some(qualified) = qualified.filter(|name| !name.is_empty()) else {
-            return self.dom_value(Some(document));
-        };
-        if !valid_name(&qualified) {
-            let error = self.dom_exception(
-                "InvalidCharacterError".into(),
-                "invalid element name".into(),
+        if let Some((prefix, local)) = name {
+            let root = self.create_dom_node(
+                NodeKind::Element {
+                    namespace: kind,
+                    name: local.into(),
+                    attributes: Vec::new(),
+                },
+                document,
             )?;
-            return Err(Fault::Throw(error));
+            let dom = self.dom.as_mut().unwrap();
+            dom.document
+                .set_node_namespace(root, namespace.as_deref(), prefix);
+            let result =
+                dom.document
+                    .insert_dom(document, Some(root), InsertPosition::Before(None));
+            self.dom_tree_result(result)?;
         }
-        let namespace = namespace.unwrap_or_default();
-        let kind = match namespace.as_str() {
-            "" => Namespace::Html,
-            "http://www.w3.org/1999/xhtml" => Namespace::Html,
-            "http://www.w3.org/2000/svg" => Namespace::Svg,
-            "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
-            _ => Namespace::Other,
-        };
-        let root = self.create_dom_node(
-            NodeKind::Element {
-                namespace: kind,
-                name: qualified.clone(),
-                attributes: Vec::new(),
-            },
-            document,
-        )?;
-        if matches!(kind, Namespace::Other) {
-            self.dom
-                .as_mut()
-                .unwrap()
-                .document
-                .set_node_namespace(root, &namespace);
-        }
-        let result = self.dom.as_mut().unwrap().document.insert_dom(
-            document,
-            Some(root),
-            InsertPosition::Before(None),
-        );
-        self.dom_tree_result(result)?;
         self.dom_value(Some(document))
     }
 
@@ -10076,6 +10190,7 @@ impl Realm {
             .insert_dom(parent, node, position);
         self.dom_tree_result(result)?;
         for script in scripts {
+            self.dom.as_mut().unwrap().schedule_external_script(script);
             self.run_connected_inline_script(script)?;
         }
         Ok(())
@@ -10243,23 +10358,6 @@ fn dom_space(ch: char) -> bool {
     matches!(ch, '\u{0009}' | '\u{000A}' | '\u{000C}' | '\u{000D}' | ' ')
 }
 
-fn valid_name(value: &str) -> bool {
-    let mut characters = value.chars();
-    characters
-        .next()
-        .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | ':'))
-        && characters.all(|ch| ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':'))
-}
-
-fn namespace_uri(namespace: Namespace) -> Option<&'static str> {
-    match namespace {
-        Namespace::Html => Some("http://www.w3.org/1999/xhtml"),
-        Namespace::Svg => Some("http://www.w3.org/2000/svg"),
-        Namespace::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
-        Namespace::Other => None,
-    }
-}
-
 /// The "normalize newlines" step shared by form controls and the File API.
 pub(super) fn normalize_newlines(value: &str) -> String {
     if !value.contains('\r') {
@@ -10278,32 +10376,6 @@ pub(super) fn normalize_newlines(value: &str) -> String {
         }
     }
     output
-}
-
-fn validate_attribute_namespace(
-    namespace: Option<&AttributeNamespace>,
-    qualified_name: &str,
-) -> Result<(), &'static str> {
-    let (prefix, local) = qualified_name
-        .split_once(':')
-        .map_or((None, qualified_name), |(prefix, local)| {
-            (Some(prefix), local)
-        });
-    let invalid = |ch| dom_space(ch) || matches!(ch, '\0' | '/' | '>');
-    if prefix.is_some_and(|prefix| prefix.is_empty() || prefix.contains(invalid))
-        || local.is_empty()
-        || local.contains(|ch| invalid(ch) || ch == '=')
-    {
-        return Err("InvalidCharacterError");
-    }
-    let declares_namespace = qualified_name == "xmlns" || prefix == Some("xmlns");
-    if (prefix.is_some() && namespace.is_none())
-        || (prefix == Some("xml") && namespace != Some(&AttributeNamespace::Xml))
-        || declares_namespace != (namespace == Some(&AttributeNamespace::Xmlns))
-    {
-        return Err("NamespaceError");
-    }
-    Ok(())
 }
 
 fn serialize_html(document: &Document, node: NodeId, outer: bool) -> String {
@@ -10372,8 +10444,9 @@ fn serialize_node(
             name,
             attributes,
         } => {
+            let qualified = document.qualified_name(node, name);
             output.push('<');
-            output.push_str(name);
+            output.push_str(&qualified);
             for attribute in attributes {
                 output.push(' ');
                 output.push_str(&attribute.name);
@@ -10387,7 +10460,7 @@ fn serialize_node(
             }
             serialize_children(document, node, output, roots);
             output.push_str("</");
-            output.push_str(name);
+            output.push_str(&qualified);
             output.push('>');
         }
         NodeKind::Text(text) => escape_text(text, output),
@@ -10452,6 +10525,13 @@ fn escape_attribute(text: &str, output: &mut String) {
             _ => output.push(ch),
         }
     }
+}
+
+pub(super) fn dataset_key_supported(name: &str) -> bool {
+    !name
+        .as_bytes()
+        .windows(2)
+        .any(|p| p[0] == b'-' && p[1].is_ascii_lowercase())
 }
 
 pub(super) fn dataset_attribute(name: &str) -> String {
@@ -10586,6 +10666,65 @@ mod tests {
             )
             .unwrap(),
             Value::Boolean(true)
+        );
+    }
+
+    #[test]
+    fn eager_frame_load_tasks_precede_window_load_and_lazy_frames_do_not_delay_it() {
+        struct Loader;
+        impl ParserResources for Loader {
+            fn manages_frames(&self) -> bool {
+                true
+            }
+            fn styles(&mut self, _: &Document) -> Resources {
+                Resources::default()
+            }
+        }
+        let page = |loading: &str| {
+            ScriptPage::parse_with_loader(
+                &format!(
+                    r#"
+                <iframe id="child" loading="{loading}" src="child.xml"></iframe>
+                <script>
+                  const events = [];
+                  document.addEventListener("DOMContentLoaded", () => events.push("ready"));
+                  document.getElementById("child").addEventListener("load", () => events.push("child"));
+                  window.addEventListener("load", () => events.push("parent"));
+                </script>
+            "#
+                ),
+                Limits::default(),
+                None,
+                None,
+                Viewport::default(),
+                Loader,
+            )
+        };
+        let mut eager = page("eager");
+        let node = eager.document().element_by_id("child").unwrap();
+        let state = "document.readyState + ':' + events.join()";
+        assert_eq!(
+            eager.evaluate(state).unwrap(),
+            Value::String("interactive:ready".into())
+        );
+        eager.queue_frame_load(node);
+        eager.frames_ready();
+        eager.run_inserted_scripts(Loader);
+        assert_eq!(
+            eager.evaluate(state).unwrap(),
+            Value::String("interactive:ready".into())
+        );
+        assert!(eager.poll_timer());
+        assert!(eager.needs_script_resources());
+        eager.run_inserted_scripts(Loader);
+        eager.run_inserted_scripts(Loader);
+        assert_eq!(
+            eager.evaluate(state).unwrap(),
+            Value::String("complete:ready,child,parent".into())
+        );
+        assert_eq!(
+            page("lazy").evaluate(state).unwrap(),
+            Value::String("complete:ready,parent".into())
         );
     }
 

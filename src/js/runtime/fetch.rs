@@ -391,6 +391,14 @@ impl Realm {
         });
     }
 
+    pub(super) fn receiving_response_body(&self) -> bool {
+        self.fetch.as_ref().is_some_and(|host| {
+            host.pending
+                .values()
+                .any(|request| request.stream.is_some())
+        })
+    }
+
     pub(super) fn has_pending_fetch(&self) -> bool {
         self.has_pending_websockets()
             || self
@@ -454,6 +462,7 @@ impl Realm {
         let Some(host) = &self.fetch else {
             return self.poll_websockets();
         };
+        let started = std::time::Instant::now();
         let promises = host.pending.keys().copied().collect::<Vec<_>>();
         for promise in promises {
             // Drain at most one channel capacity per request and turn.
@@ -515,6 +524,13 @@ impl Realm {
                 }
                 errors.extend(self.microtask_checkpoint());
                 changed = true;
+                // A single chunk can run an expensive DOM update. Yield between
+                // checkpoints, but let each other request make progress too.
+                if started.elapsed() >= std::time::Duration::from_millis(12)
+                    || crate::js::input::pending()
+                {
+                    break;
+                }
             }
         }
         while let Some(host) = self.fetch.as_mut()

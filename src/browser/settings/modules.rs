@@ -91,7 +91,7 @@ catalog! {
     downloads: crate::ui!("ダウンロード", "Downloads"), true,
     passwords: crate::ui!("パスワード管理", "Password manager"), true,
     extensions: crate::ui!("拡張機能", "Extensions"), true,
-    console: crate::ui!("開発者コンソール", "Developer console"), true,
+    console: crate::ui!("開発者ツール", "Developer tools"), true,
     updates: crate::ui!("更新の自動確認", "Automatic update checks"), true,
     windows: crate::ui!("追加ウィンドウ", "Additional windows"), true,
     context: crate::ui!("ページの右クリックメニュー", "Page context menu"), true,

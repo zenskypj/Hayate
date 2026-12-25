@@ -25,6 +25,7 @@ struct Elements {
     root: NodeId,
     // None represents direct element children, Some a descendant tag query.
     tag: Option<String>,
+    html: bool,
     nodes: Vec<NodeId>,
 }
 
@@ -102,14 +103,14 @@ impl Document {
         &self,
         root: NodeId,
         tag: Option<&str>,
+        html: bool,
         index: Option<usize>,
         snapshot: Option<&mut Vec<NodeId>>,
     ) -> (Option<NodeId>, usize) {
         let mut cache = self.queries.elements.borrow_mut();
-        if !cache
-            .as_ref()
-            .is_some_and(|list| list.root == root && list.tag.as_deref() == tag)
-        {
+        if !cache.as_ref().is_some_and(|list| {
+            list.root == root && list.html == html && list.tag.as_deref() == tag
+        }) {
             // Reading the first few items after every mutation should not
             // materialize the entire list.
             let early = index.filter(|&i| snapshot.is_none() && i < 8);
@@ -117,14 +118,19 @@ impl Document {
                 let html_tag = tag.to_ascii_lowercase();
                 let mut matches = self.walk(root).skip(1).filter_map(|(id, node)| {
                     let name = node.name()?;
-                    (tag == "*"
-                        || name
-                            == if self.is_html() && node.namespace() == Some(Namespace::Html) {
-                                &html_tag
-                            } else {
-                                tag
-                            })
-                    .then_some(id)
+                    if tag == "*" {
+                        return Some(id);
+                    }
+                    let qualified = if html && node.namespace() == Some(Namespace::Html) {
+                        html_tag.as_str()
+                    } else {
+                        tag
+                    };
+                    let local = match self.node_prefix(id) {
+                        Some(prefix) => qualified.strip_prefix(prefix)?.strip_prefix(':')?,
+                        None => qualified,
+                    };
+                    (name == local).then_some(id)
                 });
                 if let Some(i) = early {
                     return (matches.nth(i), 0);
@@ -144,6 +150,7 @@ impl Document {
             *cache = Some(Box::new(Elements {
                 root,
                 tag: tag.map(str::to_owned),
+                html,
                 nodes,
             }));
         }

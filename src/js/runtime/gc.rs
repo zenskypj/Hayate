@@ -622,7 +622,7 @@ impl Realm {
             | ObjectKind::CryptoKey(_)
             | ObjectKind::Worker
             | ObjectKind::AudioDestination
-            | ObjectKind::DomImplementation
+            | ObjectKind::DomImplementation(_)
             | ObjectKind::DomTokenList(_)
             | ObjectKind::ComputedStyle(_)
             | ObjectKind::InlineStyle(_)
@@ -639,11 +639,12 @@ impl Realm {
             | ObjectKind::Ordinary
             | ObjectKind::ModuleNamespace { .. }
             | ObjectKind::RawJson(_)
-            | ObjectKind::RegExp(_)
+            | ObjectKind::RegExp { .. }
             | ObjectKind::Storage(_)
             | ObjectKind::Performance(_)
             | ObjectKind::Date(_)
             | ObjectKind::DomPoint(_, _)
+            | ObjectKind::DomException(_)
             | ObjectKind::Error(_)
             | ObjectKind::FetchHeaders(_, _)
             | ObjectKind::Array(_)
@@ -858,9 +859,7 @@ impl Native {
             ) => mark.object(*id),
             Self::Animation(
                 super::dom::animation::Method::GetKeyframes(id)
-                | super::dom::animation::Method::GetTiming(id)
-                | super::dom::animation::Method::FinishTimer(id)
-                | super::dom::animation::Method::PlaybackEvent(id, _),
+                | super::dom::animation::Method::GetTiming(id),
             ) => mark.object(*id),
             Self::Promise(method) => method.trace(mark),
             Self::Disposable(_, method) => method.trace(mark),

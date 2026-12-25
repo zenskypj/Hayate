@@ -84,6 +84,32 @@ pub enum Namespace {
     Other,
 }
 
+impl Namespace {
+    pub(crate) fn from_uri(uri: &str) -> Self {
+        match uri {
+            "http://www.w3.org/1999/xhtml" => Self::Html,
+            "http://www.w3.org/2000/svg" => Self::Svg,
+            "http://www.w3.org/1998/Math/MathML" => Self::MathMl,
+            _ => Self::Other,
+        }
+    }
+
+    pub(crate) fn uri(self) -> Option<&'static str> {
+        match self {
+            Self::Html => Some("http://www.w3.org/1999/xhtml"),
+            Self::Svg => Some("http://www.w3.org/2000/svg"),
+            Self::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
+            Self::Other => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NamespaceInfo {
+    uri: Option<Box<str>>,
+    prefix: Option<Box<str>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeKind {
     Document,
@@ -157,14 +183,25 @@ impl Node {
         }
     }
 
+    /// Reflected HTML attributes such as src, open and style are in the
+    /// null namespace. Explicitly qualified SVG/XML names remain addressable.
     pub fn attribute(&self, name: &str) -> Option<&str> {
-        match &self.kind {
-            NodeKind::Element { attributes, .. } => attributes
-                .iter()
-                .find(|attr| attr.name == name)
-                .map(|attr| attr.value.as_str()),
-            _ => None,
-        }
+        let NodeKind::Element { attributes, .. } = &self.kind else {
+            return None;
+        };
+        attributes
+            .iter()
+            .find(|a| a.name == name && (a.namespace.is_none() || name.contains(':')))
+            .map(|attr| attr.value.as_str())
+    }
+
+    /// The DOM's getAttribute and setAttribute use the first matching
+    /// qualified name, even if it has a namespace and no prefix.
+    pub(crate) fn qualified_attribute(&self, name: &str) -> Option<&Attribute> {
+        let NodeKind::Element { attributes, .. } = &self.kind else {
+            return None;
+        };
+        attributes.iter().find(|attr| attr.name == name)
     }
 
     pub(crate) fn attribute_ns(
@@ -195,6 +232,7 @@ pub(crate) struct CssomSheet {
     pub media: Option<String>,
     pub source: String,
     pub rules: Vec<CssomRule>,
+    pub namespaces: Option<Arc<crate::css::cssom::Namespaces>>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +250,7 @@ struct SiblingPositions {
 type AttributeKey = (NodeId, Option<AttributeNamespace>, String);
 #[derive(Debug)]
 pub(crate) struct AttributeState {
+    pub document: NodeId,
     pub owner: Option<NodeId>,
     pub value: String,
     pub script_wrapper: Option<usize>,
@@ -315,6 +354,8 @@ pub struct Document {
     pub(crate) design_mode: crate::hash::HashSet<NodeId>,
     pub(crate) target: Option<NodeId>,
     html: bool,
+    /// A conservative flag avoids scanning frame-free trees on every refresh.
+    pub(crate) may_have_iframes: bool,
     observers: Option<Box<observers::Observers>>,
     cursors: Vec<std::sync::Weak<std::sync::Mutex<LiveCursor>>>,
     custom_elements: Option<Box<custom_elements::CustomElements>>,
@@ -336,9 +377,9 @@ pub struct Document {
     /// Bumped whenever an SVG subtree changes, so cached SVG artwork can be
     /// reused across layout passes while still tracking icon updates.
     pub(crate) svg_epoch: u64,
-    /// Element namespaces expressed as URIs, for the namespaces
-    /// `Namespace::Other` cannot carry on its own.
-    node_namespaces: crate::hash::HashMap<NodeId, String>,
+    /// Only prefixed elements and custom namespaces require an entry.
+    /// The common unprefixed HTML, SVG and MathML nodes stay compact.
+    node_namespaces: crate::hash::HashMap<NodeId, NamespaceInfo>,
     queries: queries::Queries,
     sibling_positions: RefCell<SiblingPositions>,
     tracked_attributes: HashMap<AttributeKey, Weak<Mutex<AttributeState>>>,
@@ -356,6 +397,7 @@ impl Clone for Document {
             design_mode: self.design_mode.clone(),
             target: self.target,
             html: self.html,
+            may_have_iframes: self.may_have_iframes,
             observers: None,
             cursors: Vec::new(),
             custom_elements: None,
@@ -403,6 +445,7 @@ impl Document {
             frame.design_mode.insert(Self::ROOT);
         }
         frame.revision = self.revision;
+        frame.may_have_iframes = self.may_have_iframes;
         frame.svg_epoch = self.svg_epoch;
         frame.nodes[0]
             .children
@@ -454,6 +497,7 @@ impl Document {
             design_mode: Default::default(),
             target: None,
             html: true,
+            may_have_iframes: false,
             revision: 0,
             observers: None,
             cursors: Vec::new(),
@@ -667,17 +711,45 @@ impl Document {
     }
 
     pub(crate) fn node_namespace(&self, id: NodeId) -> Option<&str> {
-        self.node_namespaces.get(&id).map(String::as_str)
+        self.node(id)
+            .namespace()?
+            .uri()
+            .or_else(|| self.node_namespaces.get(&id)?.uri.as_deref())
     }
 
-    pub(crate) fn set_node_namespace(&mut self, id: NodeId, uri: &str) {
-        match uri {
-            "" => {
-                self.node_namespaces.remove(&id);
-            }
-            _ => {
-                self.node_namespaces.insert(id, uri.to_owned());
-            }
+    pub(crate) fn node_prefix(&self, id: NodeId) -> Option<&str> {
+        self.node_namespaces.get(&id)?.prefix.as_deref()
+    }
+
+    pub(crate) fn set_node_namespace(
+        &mut self,
+        id: NodeId,
+        uri: Option<&str>,
+        prefix: Option<&str>,
+    ) {
+        let uri =
+            uri.filter(|s| !s.is_empty() && self.node(id).namespace() == Some(Namespace::Other));
+        if uri.is_none() && prefix.is_none() {
+            self.node_namespaces.remove(&id);
+        } else {
+            self.node_namespaces.insert(
+                id,
+                NamespaceInfo {
+                    uri: uri.map(Into::into),
+                    prefix: prefix.map(Into::into),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn qualified_name<'a>(
+        &self,
+        id: NodeId,
+        local: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        match self.node_prefix(id) {
+            Some(prefix) => format!("{prefix}:{local}").into(),
+            None => local.into(),
         }
     }
 
@@ -871,8 +943,9 @@ impl Document {
         | NodeKind::ProcessingInstruction { data: text, .. } = &self.node(node).kind
         {
             let count = text.encode_utf16().count();
-            self.replace_character_data(node, 0, count, &value);
-            return;
+            // Full replacements can move the string directly. Keep the
+            // range adjustment, without copying both strings to UTF-16.
+            self.cursor_replace_data(node, 0, count, value.encode_utf16().count());
         }
         self.revision += 1;
         self.note_svg_change(node);
@@ -909,6 +982,7 @@ impl Document {
             return value;
         }
         let value = Arc::new(Mutex::new(AttributeState {
+            document: self.nodes[node.index()].owner,
             owner: Some(node),
             value: attribute.value.clone(),
             script_wrapper: None,
@@ -928,6 +1002,7 @@ impl Document {
             self.queries.clear_ids();
         }
         let key = attribute_key(node, &attribute);
+        let document = self.nodes[node.index()].owner;
         let NodeKind::Element { attributes, .. } = &mut self.nodes[node.index()].kind else {
             return None;
         };
@@ -946,6 +1021,7 @@ impl Document {
                     .and_then(|state| state.upgrade())
                     .unwrap_or_else(|| {
                         Arc::new(Mutex::new(AttributeState {
+                            document,
                             owner: None,
                             value: String::new(),
                             script_wrapper: None,
@@ -954,6 +1030,7 @@ impl Document {
                 {
                     let mut state = old.lock().expect("attribute state lock");
                     state.owner = None;
+                    state.document = document;
                     state.value.clone_from(&previous.value);
                 }
                 (previous, old)
@@ -970,7 +1047,7 @@ impl Document {
         };
         let index = attributes
             .iter()
-            .position(|attribute| attribute.name == name);
+            .position(|attribute| attribute.namespace.is_none() && attribute.name == name);
         self.update_attribute(
             node,
             index,
@@ -1027,6 +1104,7 @@ impl Document {
         mut new_attribute: Attribute,
         value: Option<String>,
     ) {
+        let document = self.nodes[node.index()].owner;
         let NodeKind::Element { attributes, .. } = &mut self.nodes[node.index()].kind else {
             return;
         };
@@ -1046,6 +1124,7 @@ impl Document {
                 {
                     let mut state = state.lock().expect("attribute state lock");
                     state.owner = None;
+                    state.document = document;
                     state.value.clone_from(&removed.value);
                 }
                 let old_value = std::mem::take(&mut removed.value);
@@ -1098,6 +1177,12 @@ impl Document {
             self.option_selectedness.remove(&node);
         }
         if let Some(custom) = &mut self.custom_elements
+            && changed.namespace.is_none()
+            && matches!(changed.name.as_str(), "slot" | "name")
+        {
+            custom.slots_dirty = true;
+        }
+        if let Some(custom) = &mut self.custom_elements
             && custom.observes_attribute(node, changed.local_name())
         {
             custom.record_attribute(node, changed.clone(), old_value.clone(), removed);
@@ -1112,12 +1197,17 @@ impl Document {
     }
 
     pub(crate) fn create_node(&mut self, kind: NodeKind) -> NodeId {
+        self.push_node(kind, None, Self::ROOT)
+    }
+
+    fn push_node(&mut self, kind: NodeKind, parent: Option<NodeId>, owner: NodeId) -> NodeId {
+        self.may_have_iframes |= matches!(&kind, NodeKind::Element { namespace: Namespace::Html, name, .. } if name == "iframe");
         let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(Node {
             platform: None,
             kind,
-            parent: None,
-            owner: Self::ROOT,
+            parent,
+            owner,
             children: Vec::new(),
         });
         id
@@ -1265,14 +1355,11 @@ impl Document {
         self.queries.clear();
         self.revision += 1;
         self.invalidate_stylesheet_ancestors(parent);
-        let id = NodeId::from_index(self.nodes.len());
-        self.nodes.push(Node {
-            platform: None,
+        let id = self.push_node(
             kind,
-            parent: Some(parent),
-            owner: self.owner_document(parent).unwrap_or(parent),
-            children: Vec::new(),
-        });
+            Some(parent),
+            self.owner_document(parent).unwrap_or(parent),
+        );
         let notify =
             self.observers.is_some() && !matches!(self.nodes[id.index()].kind, NodeKind::Fragment);
         let children = &mut self.nodes[parent.index()].children;

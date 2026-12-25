@@ -180,6 +180,12 @@ fn settle(page: &mut Page, network: &Network, cancel: &AtomicBool) {
         thread::sleep(delay);
         updated |= page.scripts().poll_fetch();
         updated |= page.scripts().poll_timer();
+        // Scripts inserted by a streaming response can be needed for the
+        // next update. Service them before waiting for the response to end.
+        if page.scripts().needs_script_resources() || page.scripts().has_pending_module_imports() {
+            network.refresh_assets(page, cancel);
+            updated = false;
+        }
     }
     if updated {
         network.refresh_assets(page, cancel);
@@ -233,7 +239,9 @@ fn probe(site: &Site, width: f64, measure: &mut RasterMeasurer) -> Result<(), St
     {
         return Err(details);
     }
-    let layout = page.layout(viewport, measure);
+    // Exercise the interactive rendering path, including post-layout search
+    // recovery. Static layout alone can hide regressions in the visible frame.
+    let (layout, _) = page.render_layout(viewport, measure, 1.0);
     let first_viewports = layout
         .fragments()
         .filter_map(|(rect, fragment)| match &fragment.kind {
@@ -344,7 +352,14 @@ fn main_content_renders_on_major_public_sites() {
 
 #[test]
 fn google_search_renders_results() {
-    assert_sites_render(&[GOOGLE]);
+    assert_sites_render(&[
+        GOOGLE,
+        Site {
+            name: "Google Search (Japanese)",
+            url: "https://www.google.com/search?q=WebAssembly&hl=ja",
+            ..GOOGLE
+        },
+    ]);
 }
 
 #[test]

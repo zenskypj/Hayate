@@ -159,7 +159,7 @@ impl Panel {
             }
             Self::TaskManager => crate::ui!("タスクマネージャーを表示", "Show task manager"),
             Self::DeveloperConsole => {
-                crate::ui!("開発者コンソールを表示", "Show developer console")
+                crate::ui!("開発者ツールを表示", "Show developer tools")
             }
             Self::SiteApps => crate::ui!("サイトアプリの管理画面を開く", "Manage site apps"),
             Self::CopyAddress => crate::ui!(

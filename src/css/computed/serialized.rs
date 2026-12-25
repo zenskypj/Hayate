@@ -955,7 +955,7 @@ fn maximum(value: Size) -> String {
     }
 }
 
-pub(super) fn identifier(text: &str, output: &mut String) {
+pub(in crate::css) fn identifier(text: &str, output: &mut String) {
     for (index, ch) in text.chars().enumerate() {
         if ch == '\0' {
             output.push('\u{fffd}');
@@ -974,7 +974,7 @@ pub(super) fn identifier(text: &str, output: &mut String) {
     }
 }
 
-fn quoted(text: &str, output: &mut String) {
+pub(in crate::css) fn quoted(text: &str, output: &mut String) {
     output.push('"');
     for ch in text.chars() {
         match ch {
@@ -997,7 +997,7 @@ pub(in crate::css) fn serialize_components(values: &[Component]) -> String {
     output
 }
 
-fn components(values: &[Component], output: &mut String) {
+pub(in crate::css) fn components(values: &[Component], output: &mut String) {
     for value in values {
         match value {
             Component::Block { open, values } => {

@@ -221,7 +221,15 @@ fn paint_region(width: i32, height: i32, scroll: f64, page: f64) -> Option<(f64,
     let step = f64::from(margin);
     // Keep at least half a step buffered in both directions at tile boundaries.
     let top = ((scroll / step).round() * step - step).max(0.0);
-    Some((top, height + 2 * margin))
+    // A tile cannot be scrolled past the last row of the document. Anchor
+    // the last tile there so small scrolls reuse the same pixels. During a
+    // reflow, the reported page may temporarily precede the current viewport.
+    let buffered = height + 2 * margin;
+    if page.is_finite() && scroll + f64::from(height) <= page.ceil() {
+        let rows = buffered.min(page.ceil() as i32);
+        return Some((top.min(page.ceil() - f64::from(rows)), rows));
+    }
+    Some((top, buffered))
 }
 
 /// Whether the last layout may be shown on a canvas of another size until the
@@ -247,7 +255,13 @@ fn a_page_shows_its_first_layout_while_a_new_size_is_pending() {
 #[test]
 fn scroll_paint_region_covers_nearby_viewports_and_respects_the_pixel_limit() {
     assert_eq!(paint_region(800, 400, 0.0, 400.0), Some((0.0, 400)));
-    assert_eq!(paint_region(800, 400, 0.0, 401.0), Some((0.0, 800)));
+    for scroll in [0., 0.5, 1.] {
+        assert_eq!(paint_region(800, 400, scroll, 401.), Some((0., 401)));
+    }
+    assert_eq!(paint_region(800, 400, 0.25, 400.25), Some((0., 401)));
+    for scroll in [9550., 9599.5, 9600.] {
+        assert_eq!(paint_region(800, 400, scroll, 10000.), Some((9200., 800)));
+    }
     for scroll in [0.0, 110.0, 399.5, 500.0, 600.0, 801.5, 60_001.0] {
         let (top, height) = paint_region(800, 400, scroll, 10000.0).unwrap();
         assert!(top <= (scroll - 100.0_f64).max(0.0));
@@ -1386,10 +1400,13 @@ impl State {
         }
         let Some(index) = self.current() else { return };
         let target = if right {
-            (index + 1).min(self.tabs.len().saturating_sub(1))
+            (index + 1..self.tabs.len()).find(|&other| self.same_workspace(index, other))
         } else {
-            index.saturating_sub(1)
+            (0..index)
+                .rev()
+                .find(|&other| self.same_workspace(index, other))
         };
+        let Some(target) = target else { return };
         let current = &self.tabs[index].organization;
         let adjacent = &self.tabs[target].organization;
         if current.pinned != adjacent.pinned {
@@ -2021,6 +2038,19 @@ impl State {
         }
     }
 
+    fn select_numbered_tab(&mut self, number: usize) {
+        let Some(active) = self.current() else { return };
+        let mut visible = (0..self.tabs.len()).filter(|&index| self.same_workspace(active, index));
+        let target = if number == 9 {
+            visible.next_back()
+        } else {
+            visible.nth(number - 1)
+        };
+        if let Some(index) = target {
+            self.select_tab(index);
+        }
+    }
+
     fn open_tab_search(&mut self) {
         self.search_tabs("");
     }
@@ -2596,6 +2626,19 @@ impl State {
         })
     }
 
+    fn find_selection(&mut self) {
+        if self.modules.find
+            && let Some(index) = self.current()
+            && (!self.find_open || unsafe { gtk_widget_has_focus(self.tabs[index].canvas) != 0 })
+            && let Some(query) = find_ui::selection_query(&self.tabs[index].selection.text)
+        {
+            self.find_query = query.to_owned();
+            let entry = self.ensure_find().entry;
+            unsafe { gtk_entry_set_text(entry, ctext(&self.find_query).as_ptr()) };
+        }
+        self.open_find();
+    }
+
     fn open_find(&mut self) {
         if !self.modules.find {
             return;
@@ -2612,21 +2655,25 @@ impl State {
 
     fn close_find(&mut self) {
         self.find_open = false;
+        let Some(widgets) = &mut self.find_widgets else {
+            return;
+        };
+        widgets.update(None);
+        let bar = widgets.bar;
         if let Some(index) = self.current() {
             let tab = &self.tabs[index];
             let _ = tab
                 .commands
                 .send(Command::Find(String::new(), find::Direction::Current));
-            unsafe { gtk_widget_queue_draw(tab.canvas) };
+            unsafe {
+                let focus = gtk_window_get_focus(self.window);
+                if focus.is_null() || gtk_widget_is_ancestor(focus, bar) != 0 {
+                    gtk_widget_grab_focus(tab.canvas);
+                }
+                gtk_widget_queue_draw(tab.canvas);
+            }
         }
-        let Some(widgets) = &mut self.find_widgets else {
-            return;
-        };
-        widgets.update(None);
-        unsafe {
-            gtk_widget_set_visible(widgets.bar, 0);
-            gtk_widget_grab_focus(self.address);
-        }
+        unsafe { gtk_widget_set_visible(bar, 0) };
     }
 
     fn find_changed(&mut self) {
@@ -2850,7 +2897,7 @@ impl State {
             .map(|(index, _)| index);
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(panel) = &tab.console {
-                panel.refresh();
+                panel.refresh(tab.version, &tab.commands);
             }
             if tab.pending_restore || tab.discarded {
                 continue;
@@ -2989,6 +3036,12 @@ impl State {
                     && let Some(text) = view.page_source.take()
                 {
                     page_source = Some(text);
+                }
+                if view.version == tab.version
+                    && let Some(panel) = &tab.console
+                    && let Some((serial, text)) = view.inspection.take()
+                {
+                    panel.inspected(view.version, serial, text);
                 }
                 if self.agent.get().is_some()
                     && let Some(signal) = view.agent.take()
@@ -3497,6 +3550,26 @@ impl State {
         unsafe { gtk_widget_grab_focus(self.address) };
         self.update_address();
         unsafe { gtk_editable_select_region(self.address, 0, -1) };
+    }
+
+    fn cancel_address_edit(&mut self) -> bool {
+        if unsafe { gtk_widget_has_focus(self.address) } == 0 {
+            return false;
+        }
+        let Some(index) = self.current() else {
+            return false;
+        };
+        let text = unsafe { read_c_string(gtk_entry_get_text(self.address)) };
+        if text != self.tabs[index].address {
+            self.shown_address = None;
+            self.focus_address();
+        } else if !self.loading {
+            unsafe { gtk_widget_grab_focus(self.tabs[index].canvas) };
+            self.update_address();
+        } else {
+            return false;
+        }
+        true
     }
 
     fn update_chrome(&mut self) {
@@ -4849,35 +4922,17 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             let _ = state.tabs[i].commands.send(Command::ExitMedia);
             return 1;
         }
-        if page_input::handle(state, event, key, modifiers, false) {
-            return 1;
-        }
-        if modifiers & CONTROL_MASK != 0
-            && modifiers & MOD1_MASK == 0
-            && let Some(tab) = state.current().map(|index| &state.tabs[index])
-            && unsafe { gtk_widget_has_focus(tab.canvas) } != 0
-        {
-            match key {
-                0x61 | 0x41 if !shift => {
-                    let _ = tab.commands.send(Command::SelectAll(tab.version));
-                    return 1;
-                }
-                0x63 | 0x43 => {
-                    let _ = tab.commands.send(Command::CopySelection(tab.version));
-                    return 1;
-                }
-                _ => {}
-            }
-        }
+        // Resolve browser shortcuts before the canvas can turn them into page
+        // navigation, scrolling or editing keys.
         match (
             key,
             modifiers & CONTROL_MASK != 0,
             modifiers & MOD1_MASK != 0,
         ) {
             (0x66 | 0x46, false, true) if !shift => state.open_browser_menu(),
-            (0x66 | 0x46, true, false) => state.open_find(),
+            (0x66 | 0x46, true, false) => state.find_selection(),
             (0xffc9, false, false) => state.open_developer_console(),
-            (0x6a | 0x4a, true, false) if shift => state.open_developer_console(),
+            (0x69 | 0x49 | 0x6a | 0x4a, true, false) if shift => state.open_developer_console(),
             (0x6a | 0x4a, true, false) => state.toggle_downloads(),
             (0xffff, true, false) if shift => state.show_clear_data(),
             (0xffc0, _, false) | (0x67 | 0x47, true, false) => {
@@ -4908,12 +4963,15 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
                     .is_some_and(tab_search::Widgets::close_if_open)
                     || state.library_widgets.close_if_open()
                     || state.extension_widgets.close_if_open()
-                    || state.downloads.close_if_open() => {}
+                    || state.downloads.close_if_open()
+                    || close_visible_panel(state.site_popover) => {}
+            (0xff1b, _, _) if state.cancel_address_edit() => {}
             (0xff1b, _, _) if state.find_open => state.close_find(),
             (0x6b | 0x4b | 0x65 | 0x45, true, false) => state.focus_search(),
             (0x6e | 0x4e, true, false) => state.new_window(shift),
             (0xff55, true, false) if shift => state.move_tab(false),
             (0xff56, true, false) if shift => state.move_tab(true),
+            (0xff55 | 0xff56, true, false) => state.cycle_tab(key == 0xff55),
             (0x6c | 0x4c, true, _) | (0x64 | 0x44, false, true) => state.focus_address(),
             (0xff0d | 0xff8d, false, true)
                 if state.modules.tabs && unsafe { gtk_widget_has_focus(state.address) } != 0 =>
@@ -4930,8 +4988,7 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             (0x61 | 0x41, true, false) if shift => state.toggle_tab_search(),
             (0x2c, true, _) => state.open_settings(),
             (0xff09 | 0xfe20, true, _) => state.cycle_tab(shift),
-            (0x31..=0x38, true, _) => state.select_tab((key - 0x31) as usize),
-            (0x39, true, _) => state.select_tab(state.tabs.len().saturating_sub(1)),
+            (0x31..=0x39, true, _) => state.select_numbered_tab((key - 0x30) as usize),
             (0x64 | 0x44, true, false) if shift => {
                 if state.modules.tabs {
                     state.bookmark_tabs();
@@ -4950,9 +5007,9 @@ extern "C" fn key_press(_window: *mut Widget, event: *const GdkEvent, data: *mut
             (0x72 | 0x52, true, _) | (0xffc2, _, _) => state.navigate(Action::Reload),
             (0xff51, _, true) | (0x1008ff26, _, _) => state.navigate(Action::Back),
             (0xff53, _, true) | (0x1008ff27, _, _) => state.navigate(Action::Forward),
-            (0xff1b, _, _) => state.stop(),
+            (0xff1b, _, _) if state.loading => state.stop(),
             (0xffc8, _, _) => state.toggle_fullscreen(),
-            _ => return 0,
+            _ => return page_input::handle(state, event, key, modifiers, false).into(),
         }
         1
     })
@@ -5317,6 +5374,8 @@ pub fn run(addresses: Vec<String>) -> Result<(), String> {
                         state.tabs[before].update_tab_label();
                     }
                 }
+                // add_tab refreshed the headers before the saved group was applied.
+                state.shown_tab = None;
                 state.select_tab(snapshot.selected);
             } else if addresses.is_empty() && !show_setup {
                 state.create(String::new());

@@ -1,8 +1,8 @@
 //! Separate realm records share an agent heap, job queue, symbol registry
 //! and allocation budget. Object IDs never change as control crosses a realm.
 use super::{
-    Error, ErrorKind, Fault, JsString, ObjectId, ObjectKind, Realm, RuntimeResult, Scope, ScopeId,
-    Value, binary, error_name, gc::Mark,
+    Error, ErrorKind, Fault, ObjectId, ObjectKind, Realm, RuntimeResult, Scope, ScopeId, Value,
+    binary, error_name, gc::Mark,
 };
 use crate::hash::HashMap;
 
@@ -31,6 +31,7 @@ pub(super) struct Intrinsics {
     pub(super) iterator_constructor: Option<ObjectId>,
     pub(super) generator_prototype: Option<ObjectId>,
     pub(super) cursor_prototype: Option<ObjectId>,
+    pub(super) regexp_cursor_prototype: Option<ObjectId>,
     pub(super) web_cursor_prototype: Option<ObjectId>,
     pub(super) helper_prototype: Option<ObjectId>,
     pub(super) iterator_wrapper_prototype: Option<ObjectId>,
@@ -48,8 +49,9 @@ pub(super) struct Intrinsics {
     pub(super) fetch_request_prototype: Option<ObjectId>,
     pub(super) message_port_prototype: Option<ObjectId>,
     pub(super) point_prototypes: [ObjectId; 2],
+    pub(super) regexp_constructor: Option<ObjectId>,
     pub(super) regexp_prototype: Option<ObjectId>,
-    pub(super) regexp_captures: [JsString; 9],
+    pub(super) regexp_match: Option<Box<super::regexp::LegacyMatch>>,
     pub(super) locale_prototype: Option<ObjectId>,
     pub(super) number_format_prototype: Option<ObjectId>,
     pub(super) segments_prototype: Option<ObjectId>,
@@ -86,6 +88,7 @@ impl Intrinsics {
             iterator_constructor: None,
             generator_prototype: None,
             cursor_prototype: None,
+            regexp_cursor_prototype: None,
             web_cursor_prototype: None,
             helper_prototype: None,
             iterator_wrapper_prototype: None,
@@ -103,8 +106,9 @@ impl Intrinsics {
             fetch_request_prototype: None,
             message_port_prototype: None,
             point_prototypes: [ObjectId::GLOBAL; 2],
+            regexp_constructor: None,
             regexp_prototype: None,
-            regexp_captures: std::array::from_fn(|_| "".into()),
+            regexp_match: None,
             locale_prototype: None,
             number_format_prototype: None,
             segments_prototype: None,
@@ -127,6 +131,7 @@ impl Intrinsics {
             self.iterator_constructor,
             self.generator_prototype,
             self.cursor_prototype,
+            self.regexp_cursor_prototype,
             self.web_cursor_prototype,
             self.helper_prototype,
             self.iterator_wrapper_prototype,
@@ -145,6 +150,7 @@ impl Intrinsics {
             self.fetch_request_prototype,
             self.rect_factory,
             self.message_port_prototype,
+            self.regexp_constructor,
             self.regexp_prototype,
             self.locale_prototype,
             self.number_format_prototype,

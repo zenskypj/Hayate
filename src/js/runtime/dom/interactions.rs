@@ -22,36 +22,64 @@ impl DomState {
         if self.shadows.is_empty() {
             return None;
         }
-        let doc = &self.document;
-        let entry = doc.node(child);
-        if !matches!(entry.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
+        let (slot, root) = self.document.assigned_slot(child)?;
+        if exposed && !self.shadows.get(self.shadow_hosts.get(&root)?)?.open {
             return None;
         }
-        let shadow = self.shadows.get(&doc.dom_parent(child)?)?;
-        if exposed && !shadow.open {
-            return None;
-        }
-        let key = entry.attribute("slot").unwrap_or("");
-        doc.walk(shadow.root)
-            .find(|(_, n)| forms::is_html(n, "slot") && n.attribute("name").unwrap_or("") == key)
-            .map(|(id, _)| (id, shadow.root))
-    }
-
-    fn assigned(&self, slot: NodeId) -> Vec<NodeId> {
-        let Some(host) = self.shadow_hosts.get(&self.tree_root(slot, false)) else {
-            return vec![];
-        };
-        self.document
-            .dom_children(*host)
-            .iter()
-            .copied()
-            .filter(|&n| self.assigned_slot(n, false).is_some_and(|(s, _)| s == slot))
-            .collect()
+        Some((slot, root))
     }
 
     pub(in crate::js::runtime) fn platform_events_pending(&self) -> bool {
         !self.pending_toggles.is_empty()
-            || (!self.shadows.is_empty() && self.slot_revision != Some(self.document.revision))
+    }
+
+    pub(super) fn take_slot_changes(&mut self) -> crate::hash::IndexSet<NodeId> {
+        let dom = self;
+        let mut changes = dom.document.take_slot_signals();
+        if !dom.shadows.is_empty() {
+            let mut next = HashMap::default();
+            for (&root, &host) in &dom.shadow_hosts {
+                let manual = dom.document.manual_slot_assignment(root);
+                let mut groups: HashMap<&str, Vec<NodeId>> = HashMap::default();
+                if !manual {
+                    for &child in dom.document.dom_children(host) {
+                        let n = dom.document.node(child);
+                        if matches!(n.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
+                            groups
+                                .entry(n.attribute("slot").unwrap_or(""))
+                                .or_default()
+                                .push(child);
+                        }
+                    }
+                }
+                for (slot, n) in dom.document.walk(root) {
+                    if forms::is_html(n, "slot") {
+                        let items = if manual {
+                            dom.document.slotted_nodes(slot, false, false).collect()
+                        } else {
+                            groups
+                                .remove(n.attribute("name").unwrap_or(""))
+                                .unwrap_or_default()
+                        };
+                        if dom
+                            .slot_snapshot
+                            .get(&slot)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default()
+                            != items.as_slice()
+                        {
+                            changes.insert(slot);
+                        }
+                        next.insert(slot, items);
+                    }
+                }
+            }
+            changes.extend(dom.slot_snapshot.iter().filter_map(|(id, old)| {
+                (!old.is_empty() && !next.contains_key(id)).then_some(*id)
+            }));
+            dom.slot_snapshot = next;
+        }
+        changes
     }
 
     fn target_of(&self, node: NodeId, attr: &str) -> Option<NodeId> {
@@ -92,14 +120,18 @@ impl Realm {
         self.platform_fields(
             shadow,
             "@shadow",
-            "host mode serializable",
+            "host mode serializable slotAssignment",
             "adoptedStyleSheets",
         );
         self.platform_fields(el, "@element", "assignedSlot", "");
         self.platform_fields(text, "@text", "assignedSlot", "");
         self.platform_methods(html, "@html", "showPopover hidePopover togglePopover");
         self.platform_methods(dialog, "@dialog", "requestClose");
-        self.platform_methods(tags["slot"], "@slot", "assignedNodes assignedElements");
+        self.platform_methods(
+            tags["slot"],
+            "@slot",
+            "assign assignedNodes assignedElements",
+        );
         for tag in ["input", "button"] {
             self.platform_fields(tags[tag], "@html", "popoverTargetElement", "");
         }
@@ -172,7 +204,8 @@ impl Realm {
                 },
             );
             dom.shadow_hosts.insert(root, host);
-            dom.document.register_custom_element_shadow_root(host, root);
+            dom.document
+                .register_custom_element_shadow_root(host, root, false);
             if let Some(&id) = dom.wrappers.get(&root) {
                 self.objects[id.0].prototype = Some(dom.shadow_prototype);
             }
@@ -181,49 +214,7 @@ impl Realm {
 
     pub(in crate::js::runtime) fn flush_platform_events(&mut self) -> RuntimeResult<()> {
         let dom = self.dom.as_mut().unwrap();
-        let mut changes = Vec::new();
-        if !dom.shadows.is_empty() && dom.slot_revision != Some(dom.document.revision) {
-            let mut next = HashMap::default();
-            for (&root, &host) in &dom.shadow_hosts {
-                let mut groups: HashMap<&str, Vec<NodeId>> = HashMap::default();
-                for &child in dom.document.dom_children(host) {
-                    let n = dom.document.node(child);
-                    if matches!(n.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
-                        groups
-                            .entry(n.attribute("slot").unwrap_or(""))
-                            .or_default()
-                            .push(child);
-                    }
-                }
-                for (slot, n) in dom.document.walk(root) {
-                    if forms::is_html(n, "slot") {
-                        let items = groups
-                            .remove(n.attribute("name").unwrap_or(""))
-                            .unwrap_or_default();
-                        if dom
-                            .slot_snapshot
-                            .get(&slot)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default()
-                            != items.as_slice()
-                        {
-                            changes.push(slot)
-                        }
-                        next.insert(slot, items);
-                    }
-                }
-            }
-            changes.extend(dom.slot_snapshot.iter().filter_map(|(id, old)| {
-                (!old.is_empty() && !next.contains_key(id)).then_some(*id)
-            }));
-            dom.slot_snapshot = next;
-            dom.slot_revision = Some(dom.document.revision);
-        }
         let toggles = std::mem::take(&mut dom.pending_toggles);
-        for slot in changes {
-            let id = self.dom_wrapper(slot)?;
-            self.fire_event(id, "slotchange", true, None, &[], true);
-        }
         for (node, (old, open)) in toggles {
             let id = self.dom_wrapper(node)?;
             let mut fields = toggle_fields(open);
@@ -512,6 +503,7 @@ impl Realm {
         let valid = match interface {
             "@doc" => matches!(entry.kind, NodeKind::Document),
             "@shadow" => dom.shadow_hosts.contains_key(&node),
+            "@slot" => forms::is_html(entry, "slot"),
             "@text" => matches!(entry.kind, NodeKind::Text(_)),
             "@dialog" => forms::is_html(entry, "dialog"),
             "@html" => entry.namespace() == Some(Namespace::Html),
@@ -531,36 +523,45 @@ impl Realm {
                 }
             }
             "assignedSlot" => return self.dom_value(dom.assigned_slot(node, true).map(|p| p.0)),
-            "assignedNodes" | "assignedElements" => {
-                if !forms::is_html(entry, "slot") {
-                    return Err(Error::new(ErrorKind::Type, "slot required").into());
+            "slotAssignment" => {
+                return Ok(Value::String(
+                    if doc.manual_slot_assignment(node) {
+                        "manual"
+                    } else {
+                        "named"
+                    }
+                    .into(),
+                ));
+            }
+            "assign" => {
+                let mut nodes = crate::hash::IndexSet::default();
+                for argument in &args {
+                    let child = self.node_id(argument)?;
+                    if !matches!(
+                        doc.node(child).kind,
+                        NodeKind::Element { .. } | NodeKind::Text(_)
+                    ) {
+                        return Err(Error::new(
+                            ErrorKind::Type,
+                            "slot assignment requires elements or text",
+                        )
+                        .into());
+                    }
+                    nodes.insert(child);
                 }
+                self.charge(1 + args.len())?;
+                self.dom.as_mut().unwrap().document.assign_slot(node, nodes);
+                return Ok(Value::Undefined);
+            }
+            "assignedNodes" | "assignedElements" => {
                 let flatten =
                     !first.nullish() && self.read_property(&first, &"flatten".into())?.truthy();
                 let dom = self.dom.as_ref().unwrap();
-                let mut pending = vec![node];
-                let mut nodes = Vec::new();
-                while let Some(n) = pending.pop() {
-                    let item = dom.document.node(n);
-                    if n == node
-                        || (flatten
-                            && forms::is_html(item, "slot")
-                            && dom.shadow_hosts.contains_key(&dom.tree_root(n, false)))
-                    {
-                        let mut items = dom.assigned(n);
-                        if flatten
-                            && items.is_empty()
-                            && dom.shadow_hosts.contains_key(&dom.tree_root(n, false))
-                        {
-                            items.extend_from_slice(dom.document.dom_children(n))
-                        }
-                        pending.extend(items.into_iter().rev());
-                    } else if item.name().is_some()
-                        || (name == "assignedNodes" && matches!(item.kind, NodeKind::Text(_)))
-                    {
-                        nodes.push(n)
-                    }
-                }
+                let nodes = dom
+                    .document
+                    .slotted_nodes(node, flatten, flatten)
+                    .filter(|&id| name == "assignedNodes" || dom.document.node(id).name().is_some())
+                    .collect::<Vec<_>>();
                 let values = nodes
                     .into_iter()
                     .map(|n| self.dom_value(Some(n)))

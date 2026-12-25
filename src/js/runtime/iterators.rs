@@ -12,6 +12,7 @@ pub(super) enum Method {
     ArrayEntries,
     String,
     Next,
+    RegExpNext,
     Identity,
     PrototypeGet(bool),
     PrototypeSet(bool),
@@ -174,6 +175,18 @@ impl Realm {
         let next = self.iterator_builtin("next", Method::Next);
         self.install_builtin_method(cursor, "next", next);
         self.intrinsics.cursor_prototype = Some(cursor);
+
+        let regexp = self.builtin(ObjectKind::Ordinary);
+        self.objects[regexp.0].prototype = Some(prototype);
+        let next = self.iterator_builtin("next", Method::RegExpNext);
+        self.install_builtin_method(regexp, "next", next);
+        self.symbol_property(
+            regexp,
+            self.symbol_key(WellKnown::ToStringTag),
+            Value::String("RegExp String Iterator".into()),
+            Attributes::data(false, false, true),
+        );
+        self.intrinsics.regexp_cursor_prototype = Some(regexp);
 
         // Web IDL pair iterators expose an enumerable next method.
         let web = self.builtin(ObjectKind::Ordinary);
@@ -358,10 +371,18 @@ impl Realm {
             Method::Iterator => {
                 return Err(Error::new(ErrorKind::Type, "Iterator is not a constructor").into());
             }
-            Method::Next => {
+            Method::Next | Method::RegExpNext => {
                 let Value::Object(id) = receiver else {
                     return Err(iterator_error());
                 };
+                if matches!(method, Method::RegExpNext)
+                    != matches!(
+                        self.objects[id.0].kind,
+                        ObjectKind::Iterator(Cursor::RegexMatches { .. })
+                    )
+                {
+                    return Err(iterator_error());
+                }
                 let value = self.cursor_next(id)?;
                 let result = self.object(ObjectKind::Ordinary)?;
                 let done = value.is_none();
@@ -1085,6 +1106,7 @@ impl Realm {
 
     pub(super) fn new_cursor(&mut self, cursor: Cursor) -> RuntimeResult<Value> {
         let prototype = match cursor {
+            Cursor::RegexMatches { .. } => self.intrinsics.regexp_cursor_prototype,
             Cursor::WebEntries { .. } => self.intrinsics.web_cursor_prototype,
             _ => self.intrinsics.cursor_prototype,
         };
@@ -1141,11 +1163,7 @@ impl Realm {
                     return Ok(None);
                 };
                 let (text, global, unicode) = (text.clone(), *global, *unicode);
-                let result = self.regexp_native(
-                    super::regexp::Method::Exec,
-                    Value::Object(matcher),
-                    vec![Value::String(text.clone())],
-                )?;
+                let result = self.regexp_exec(Value::Object(matcher), text.clone())?;
                 if result == Value::Null || !global {
                     if let ObjectKind::Iterator(Cursor::RegexMatches { matcher, .. }) =
                         &mut self.objects[cursor.0].kind

@@ -185,6 +185,23 @@
     expose("CookieStore",CookieStore);
     expose("cookieStore",new CookieStore());
   }
+  const entryStates=new WeakMap();
+  const changes=new WeakMap();
+  class NavigationCurrentEntryChangeEvent extends Event {
+    constructor(type,init) {
+      super(type,init);
+      const from=init.from;
+      if(!entryStates.has(from)) throw new TypeError("Navigation history entry required");
+      const kind=init.navigationType;
+      const navigationType=kind==null?null:String(kind);
+      if(navigationType!==null && !["push","replace","reload","traverse"].includes(navigationType))
+        throw new TypeError("Invalid navigation type");
+      changes.set(this,{from,navigationType});
+    }
+    get from(){return changes.get(this).from;}
+    get navigationType(){return changes.get(this).navigationType;}
+  }
+  expose("NavigationCurrentEntryChangeEvent",NavigationCurrentEntryChangeEvent);
   const entries=new Map();
   let serial=0;
   function current() {
@@ -193,7 +210,8 @@
     if(!entry || entry.url!==location.href) {
       const state=history.state;
       entry=Object.freeze({url:location.href,index,key:String(index),id:String(++serial),sameDocument:true,
-        getState(){return structuredClone(state);}});
+        getState(){return structuredClone(entryStates.get(this));}});
+      entryStates.set(entry,state);
       entries.set(index,entry);
     }
     return entry;
@@ -207,9 +225,8 @@
     updateCurrentEntry(options) {
       const from=current();
       history.replaceState(options.state,"");
-      entries.delete(position());
-      const event=new Event("currententrychange");
-      event.from=from;event.navigationType=null;this.dispatchEvent(event);
+      entryStates.set(from,history.state);
+      this.dispatchEvent(new NavigationCurrentEntryChangeEvent("currententrychange",{from}));
     }
     traverseTo(key) {
       const delta=Number(key)-position();
@@ -232,9 +249,9 @@
           if(options.history==="replace") history.replaceState(options.state,"",target.href);
           else history.pushState(options.state,"",target.href);
           entries.delete(position());
-          const event=new Event("currententrychange");
-          event.from=from;event.navigationType=options.history==="replace"?"replace":"push";
-          this.dispatchEvent(event);
+          this.dispatchEvent(new NavigationCurrentEntryChangeEvent("currententrychange",{
+            from,navigationType:options.history==="replace"?"replace":"push"
+          }));
           resolve(current());
         } else {
           if(options.history==="replace") location.replace(target.href);

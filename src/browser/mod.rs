@@ -980,7 +980,8 @@ impl Page {
         self.document.enable_css_animations();
     }
 
-    pub(crate) fn animation_frame_delay(&self) -> Option<std::time::Duration> {
+    /// Delay until the next CSS animation sample, including completion events.
+    pub fn animation_frame_delay(&self) -> Option<std::time::Duration> {
         self.document
             .animation_frame_delay()
             .into_iter()
@@ -2131,6 +2132,7 @@ impl Network {
                 page.load_pending_frames(limit, deadline, budget, cancel);
             }
         }
+        page.update_frame_load_state();
         Ok(BrowseResult::Page(page))
     }
 
@@ -2183,6 +2185,7 @@ impl Network {
         page.document.set_resources(&page.resources);
         if page.frames.is_none() {
             inline_frames::refresh(page, &network);
+            page.update_frame_load_state();
         }
     }
 
@@ -2255,6 +2258,10 @@ struct PageResources<'a, 'b> {
 }
 
 impl ParserResources for PageResources<'_, '_> {
+    fn manages_frames(&self) -> bool {
+        true
+    }
+
     fn site_permissions(&self) -> bool {
         self.loading.network.site_permissions
             && self.frame.is_none()
@@ -3868,6 +3875,29 @@ mod loading_tests {
             assert!((320.0..340.).contains(&rect.y), "{rect:?}");
             assert_eq!(layout.node_at(rect.x + 4., rect.y + 40.), Some(link));
         }
+        // A late script replaces the placeholders. The original DOM must
+        // still be intact and the next frame must use the real answer height.
+        page.scripts()
+            .evaluate(
+                "if (document.querySelectorAll('section').length !== 12) throw Error('lost cards');
+             document.querySelectorAll('section').forEach(card => card.remove());
+             const answer = document.createElement('div');
+             answer.style.height = '92px';
+             answer.textContent = 'Overview ready';
+             document.querySelector('main').prepend(answer);",
+            )
+            .unwrap();
+        let viewport = crate::css::Viewport {
+            width: 1440.,
+            height: 900.,
+        };
+        let (layout, _) = page.render_layout(viewport, &mut measure, 1.);
+        let rect = layout.box_rect(link).unwrap();
+        assert!((92.0..112.).contains(&rect.y), "{rect:?}");
+        assert_eq!(layout.node_at(rect.x + 4., rect.y + 40.), Some(link));
+        assert!(layout.fragments().any(|(_, f)| matches!(
+            &f.kind, crate::layout::FragmentKind::Text(text) if text.text.contains("Overview")
+        )));
     }
 
     #[test]

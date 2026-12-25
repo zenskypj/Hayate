@@ -225,7 +225,7 @@ pub(super) enum Expr {
     BigInt(super::BigInt),
     String(JsString),
     // Keep uncommon, large payloads out of every expression node.
-    RegExp(Box<super::runtime::regexp::Pattern>),
+    RegExp(Arc<super::runtime::regexp::Pattern>),
     Boolean(bool),
     Null,
     This,
@@ -2202,7 +2202,7 @@ impl<'a> Parser<'a> {
                 let (source, flags) = self.lexer.regexp(offset)?;
                 self.previous_end = self.lexer.position();
                 super::runtime::regexp::Pattern::parse(source, flags)
-                    .map(Box::new)
+                    .map(Arc::new)
                     .map(Expr::RegExp)
                     .map_err(|error| self.syntax_error(offset, error.message))
             }

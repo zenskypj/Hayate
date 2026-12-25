@@ -6,6 +6,64 @@ fn check(source: &str) -> Value {
 }
 
 #[test]
+fn dom_exception_constants_and_getters_are_shared_and_brand_checked() {
+    assert_eq!(
+        check(
+            r#"
+            const error = new DOMException("bad", "InUseAttributeError");
+            const proto = DOMException.prototype;
+            const constants = Object.keys(DOMException);
+            const immutable = constants.every((key, i) =>
+                [DOMException, proto].every(owner => {
+                    const d = Object.getOwnPropertyDescriptor(owner, key);
+                    return d.value === i + 1 && d.enumerable && !d.writable && !d.configurable;
+                }));
+            const inherited = ["name", "message", "code"].every(key => {
+                const d = Object.getOwnPropertyDescriptor(proto, key);
+                if (!d.enumerable || !d.configurable || d.set || Object.hasOwn(error, key)) return false;
+                try { d.get.call(Object.create(proto)); } catch (e) { return e instanceof TypeError; }
+                return false;
+            });
+            const initial = String(error);
+            Object.defineProperty(error, "name", {value:"AbortError"});
+            constants.length === 25 && immutable && inherited &&
+                error instanceof Error && Error.isError(error) &&
+                error.code === DOMException.INUSE_ATTRIBUTE_ERR && error.code === 10 &&
+                new DOMException("", "DOMStringSizeError").code === 0 &&
+                new DOMException("", "").code === 0 && new DOMException().name === "Error" &&
+                initial === "InUseAttributeError: bad" && String(error) === "AbortError: bad" &&
+                Object.prototype.toString.call(error) === "[object DOMException]" &&
+                new URLSearchParams(DOMException).get("INVALID_STATE_ERR") === "11";
+        "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn dom_exception_clone_uses_the_original_data_and_preserves_identity() {
+    assert_eq!(
+        check(
+            r#"
+            const e = new DOMException("message\uD800", "SyntaxError");
+            const stack = e.stack;
+            for (const key of ["stack", "name", "message", "code"]) {
+                Object.defineProperty(e, key, {enumerable: true, get(){ throw 1; }});
+            }
+            const [copy, again] = structuredClone([e, e]);
+            const abort = structuredClone(AbortSignal.abort().reason);
+            copy !== e && copy === again && copy instanceof DOMException &&
+                copy.name === "SyntaxError" && copy.message === "message\uD800" &&
+                copy.code === DOMException.SYNTAX_ERR && copy.stack === stack &&
+                Object.keys(copy).length === 0 && abort instanceof DOMException &&
+                abort.name === "AbortError" && abort.code === DOMException.ABORT_ERR;
+        "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
 fn document_title_tracks_its_html_title_element() {
     assert_eq!(
         check(
@@ -1313,5 +1371,273 @@ fn html_attribute_deduplication_keeps_first_value_across_threshold() {
     assert_eq!(
         page.evaluate("const p=document.querySelector('p'); p.attributes.length===9 && p.getAttribute('a')==='1' && p.getAttribute('i')==='4'").unwrap(),
         Value::Boolean(true),
+    );
+}
+
+#[test]
+fn qualified_names_survive_cloning_adoption_and_namespace_lookups() {
+    assert_eq!(
+        check(
+            r#"
+        const ns = "urn:example";
+        const xmlns = "http://www.w3.org/2000/xmlns/";
+        const html = "http://www.w3.org/1999/xhtml";
+        const doc = document.implementation.createDocument(ns, "p:root");
+        const root = doc.documentElement;
+        root.setAttributeNS(xmlns,"xmlns:q","urn:inner");
+        const item = root.appendChild(doc.createElementNS(html, "h:span"));
+        const clone = item.cloneNode(true);
+        const detached = clone.isEqualNode(item) && item.tagName === "h:span" &&
+            item.lookupPrefix(ns) === "p" && item.lookupNamespaceURI("q") === "urn:inner" &&
+            item.lookupNamespaceURI("xml") === "http://www.w3.org/XML/1998/namespace";
+        document.body.appendChild(clone);
+        const alt = document.createElementNS(html, "k:span");
+        const plain = doc.createElement("Node");
+        root.appendChild(plain);
+        detached && root.namespaceURI === ns && root.prefix === "p" && root.localName === "root" &&
+            root.tagName === "p:root" && doc.contentType === "application/xml" && doc.location === null &&
+            clone.tagName === "H:SPAN" && clone.localName === "span" &&
+            clone instanceof HTMLSpanElement && !clone.isEqualNode(alt) &&
+            document.getElementsByTagName("H:SPAN")[0] === clone &&
+            doc.getElementsByTagNameNS(null, "Node")[0] === plain &&
+            doc.getElementsByTagNameNS(html,"span")[0] === item &&
+            doc.getElementsByTagName("h:span")[0] === item &&
+            document.createElement("A:b").prefix === null &&
+            document.createElement("a:b").localName === "a:b" &&
+            plain.prefix === null && plain.namespaceURI === null;
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn document_factories_validate_before_mutating_and_keep_their_owner_document() {
+    assert_eq!(
+        check(
+            r#"
+        const other = document.implementation.createHTMLDocument();
+        const api = other.implementation;
+        const d = api.createDocumentType("root", "", "");
+        other.replaceChild(d, other.doctype);
+        const order = [];
+        let failures = [];
+        const pair = x => ({toString() {order.push(x); return x;}});
+        document.createElementNS(pair("urn:q"), pair("q:tag"));
+        for (const make of [
+            () => api.createDocument(null, "p:tag", d),
+            () => other.createElementNS("urn:test","xml:entry"),
+            () => other.createElementNS("urn:test", "p:"),
+            () => other.createElement("1tag"),
+            () => other.createAttribute("a=b"),
+            () => other.body.setAttribute("x y", ""),
+            () => document.createElementNS("urn:test"),
+        ]) {
+            try { make(); } catch(e) {failures.push(e.name);}
+        }
+        d.ownerDocument === other && d.parentNode === other && other.doctype === d &&
+            api === other.implementation && api !== document.implementation &&
+            api.hasFeature() && order.join() === "urn:q,q:tag" &&
+            failures.join() === "NamespaceError,NamespaceError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,TypeError" &&
+            other.body.webkitMatchesSelector("body") && other.createElement("Étage").tagName === "ÉTAGE";
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn xml_parser_preserves_actual_prefix_and_declarations_with_shared_uris() {
+    assert_eq!(
+        check(
+            r#"
+        const doc = new DOMParser().parseFromString(
+            '<a:r xmlns:a="urn:1" xmlns:b="urn:1" xmlns:c="urn:3"><b:m x="1"/></a:r>', "application/xml");
+        const node = doc.documentElement.firstChild;
+        node.prefix === "b" && node.lookupNamespaceURI("c") === "urn:3" &&
+            node.nodeName === "b:m" && node.lookupPrefix("urn:1") === "b" &&
+            node.getAttributeNode("x").lookupNamespaceURI("a") === "urn:1" &&
+            doc.documentElement.getAttributeNS("http://www.w3.org/2000/xmlns/", "b") === "urn:1";
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn processing_instruction_attributes_parse_strictly_and_react_to_data_edits() {
+    assert_eq!(
+        check(
+            r#"
+        const pi = new ProcessingInstruction("xml-stylesheet", "x='&amp;#65;'   å=\"&#x1f600;\"");
+        const initial = pi.ownerDocument === document && pi.target === "xml-stylesheet" &&
+            pi.getAttribute("x") === "&#65;" && pi.getAttribute("å") === "😀" &&
+            pi.getAttributeNames().join() === "x,å";
+        const observer = new MutationObserver(()=>{});
+        observer.observe(pi,{attributes:true,characterData:true, characterDataOldValue:true});
+        const original = pi.data;
+        pi.removeAttribute("absent");
+        pi.toggleAttribute("absent",false);
+        pi.setAttribute("x", "<a>&\"");
+        const records = observer.takeRecords();
+        const serialized = pi.data === 'x="&lt;a&gt;&amp;&quot;" å="😀"' &&
+            records.length === 1 && records[0].type === "characterData" && records[0].oldValue === original;
+        const clone = pi.cloneNode(true);
+        pi.replaceData(0,pi.length,'name="1" name="2"');
+        const invalid = !pi.hasAttributes();
+        pi.data = 'ok="1" broken=unquoted';
+        const malformed = !pi.hasAttributes();
+        let errors = 0;
+        for (const [key,value] of [["a","\u0000"],["0foo","a"],["name","\ud800"],["a","?>"]]) {
+            try {pi.setAttribute(key,value);} catch(e) {if(e.name === "InvalidCharacterError") errors++;}
+        }
+        initial && serialized && invalid && malformed && clone.getAttribute("x") === "<a>&\"" &&
+            pi.getAttribute("a") === "?>" && pi.data === 'a="?&gt;"' && errors === 3;
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn named_node_map_tracks_live_attributes_without_hiding_methods() {
+    assert_eq!(
+        check(
+            r#"
+        const element = document.createElement("div");
+        const map = element.attributes;
+        const item = document.createAttribute("ITEM");
+        const data = document.createAttributeNS("urn:test", "t:key");
+        const previous = map.setNamedItem(item);
+        map.setNamedItemNS(data);
+        const keys = [];
+        for (const key in map) if (Object.hasOwn(map,key)) keys.push(key);
+        const prototype = map.item === NamedNodeMap.prototype.item && map.item(0) === item;
+        const same = map.getNamedItem("ITEM") === element.getAttributeNode("item") &&
+            map.getNamedItemNS("urn:test","key") === data && data.ownerElement === element;
+        const third = document.createAttribute("item");
+        const replaced = element.setAttributeNode(third);
+        const removed = map.removeNamedItemNS("urn:test","key");
+        let missing = false;
+        try {map.removeNamedItem("nope");} catch(e) {missing = e.name === "NotFoundError";}
+        keys.join() === "0,1" && previous === null && prototype && same && missing &&
+            replaced === item && replaced.ownerElement === null && removed === data &&
+            map.length === 1 && map[0] === third && map[1] === undefined && map.item(1) === null;
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn dataset_and_reflected_content_ignore_unrelated_namespaces() {
+    assert_eq!(
+        check(
+            r#"
+        const el = document.createElement("div");
+        el.setAttributeNS("urn:other", "style", "color:red");
+        el.setAttributeNS(null, "style", "color:green");
+        el.setAttributeNS("urn:other", "data-leak", "1");
+        el.setAttribute("data-user-id", "a");
+        const data = el.dataset;
+        const keys = [];
+        for(const key in data) keys.push(key);
+        Object.defineProperty(DOMStringMap.prototype,"foo",{get(){return "inherited"}});
+        const inherited = data.foo;
+        data.foo = 5;
+        let error;
+        try { data["bad key"] = 1; } catch (e) {error = e.name;}
+        const frame = document.createElement("iframe");
+        frame.setAttributeNS("urn:other","src","https://example.com/");
+        el.getAttribute("style") === "color:red" && el.style.color === "green" &&
+            data["user-id"] === undefined && keys.join() === "userId" && data.userId === "a" &&
+            data.leak === undefined && inherited === "inherited" && data.foo === "5" &&
+            error === "InvalidCharacterError" && frame.src === "";
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn slot_assignment_uses_only_reflected_name_and_slot_attributes() {
+    assert_eq!(
+        check(
+            r#"
+        const host = document.createElement('div');
+        const slot = document.createElement('slot');
+        slot.name = 'target';
+        host.attachShadow({mode:'open'}).append(slot);
+        const child = host.appendChild(document.createElement('span'));
+        child.setAttributeNS('urn:other', 'slot', 'target');
+        const empty = child.slot === '' && child.assignedSlot === null &&
+            slot.getAttribute('name') === 'target' && !slot.assignedNodes().length;
+        child.slot = 'target';
+        const assigned = child.assignedSlot === slot && slot.assignedNodes()[0] === child;
+        slot.name = '';
+        empty && assigned && child.assignedSlot === null
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn manual_slot_assignment_is_ordered_exclusive_and_survives_detachment() {
+    assert_eq!(
+        check(
+            r#"
+        const host = document.createElement('section');
+        const root = host.attachShadow({mode:'open', slotAssignment:'manual'});
+        const one = document.createElement('slot'), two = document.createElement('slot');
+        const a = document.createElement('div'), b = document.createTextNode('b');
+        root.append(one,two);
+        one.append("fallback");
+        host.append(a,b);
+        if (root.slotAssignment !== 'manual' || one.matches(':has-slotted') ||
+            one.assignedNodes({flatten:true})[0].data !== 'fallback') throw 'default';
+        one.assign(b,a,b);
+        if (one.assignedNodes().length !== 2 || one.assignedNodes()[0] !== b ||
+            one.assignedElements()[0] !== a || !one.matches(':has-slotted(div)')) throw 'order';
+        let invalid = false;
+        try {one.assign(b, document.createComment('c'));} catch(e) {invalid = e instanceof TypeError;}
+        if (!invalid || a.assignedSlot !== one) throw 'atomic';
+        two.assign(a);
+        if (one.assignedNodes().length !== 1 || !one.matches(':has-slotted') ||
+            one.matches(':has-slotted(*)') || a.assignedSlot !== two) throw 'exclusive';
+        two.remove();
+        if (a.assignedSlot || two.assignedNodes().length) throw 'detached';
+        root.append(two);
+        if (a.assignedSlot !== two) throw 'reattach';
+        two.assign();
+        !a.assignedSlot && !two.matches(':has-slotted')
+    "#
+        ),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn part_tokens_and_shadow_state_are_reflected_without_affecting_light_children() {
+    assert_eq!(
+        check(
+            r#"
+        const host = document.createElement("div");
+        const root = host.attachShadow({mode:"open"});
+        root.innerHTML = '<style>:host:has(.active) { color: green }</style><button part="action" disabled></button>';
+        document.body.appendChild(host);
+        host.innerHTML = '<span class="active"></span>';
+        const style = document.head.appendChild(document.createElement("style"));
+        style.textContent = "div::part(control):disabled { opacity: 0.3 }";
+        const button = root.firstChild.nextSibling;
+        if (getComputedStyle(host).color === 'rgb(0, 128, 0)') throw "outside";
+        button.part.add("control");
+        button.classList.add('active');
+        button.part === button.part && button.getAttribute('part') === 'action control' &&
+            getComputedStyle(host).color === 'rgb(0, 128, 0)' &&
+            getComputedStyle(button).opacity === '0.3'
+    "#
+        ),
+        Value::Boolean(true)
     );
 }

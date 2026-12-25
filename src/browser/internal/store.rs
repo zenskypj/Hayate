@@ -514,8 +514,8 @@ fn listing(id: &str) -> ModuleInfo {
             crate::ui!("ツール", "Tools"),
             crate::ui!("動かないページの原因を調べる。", "Investigate page issues."),
             crate::ui!(
-                "ページが出力するメッセージやエラーを確認。",
-                "Inspect messages and errors from the page."
+                "F12 で DOM、通信、描画、JavaScript のログを調査。",
+                "Press F12 to inspect the DOM, network, rendering and JavaScript logs."
             ),
             &[],
             BuiltIn,

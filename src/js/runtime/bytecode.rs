@@ -91,7 +91,7 @@ enum Instruction {
     DefineMethod(Box<Method>),
     Closure(Arc<Function>, Option<JsString>),
     Declare(Arc<Function>),
-    RegExp(Box<super::regexp::Pattern>),
+    RegExp(Arc<super::regexp::Pattern>),
     Text,
     Concat(Arc<Template>),
     Eval(Box<Expr>, Option<Box<str>>),
@@ -2165,7 +2165,7 @@ impl Realm {
                     stack.push(value);
                 }
                 RegExp(pattern) => {
-                    let value = self.regexp_value(pattern.as_ref().clone())?;
+                    let value = self.regexp_value(pattern.clone())?;
                     stack.push(value);
                 }
                 Text => {

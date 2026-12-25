@@ -10,7 +10,10 @@ use super::{
     layers::{LayerId, Layers, layer_block, layer_statement},
     media::media_matches,
     nesting, parse_stylesheet, quirks,
-    selectors::{Selector, Specificity, Subject, class_bit, nested_selectors, parse_selector_list},
+    selectors::{
+        Namespaces, Selector, Specificity, Subject, class_bit, nested_selectors,
+        stylesheet_selectors,
+    },
     syntax::{group, rules_from_components},
 };
 use crate::html::{Document, Namespace, NodeId, forms::FormState};
@@ -50,6 +53,7 @@ pub struct Cascade {
     ancestor_classes: HashMap<NodeId, u64>,
     building_queries: Vec<super::ContainerQueries>,
     building_scope: Option<Arc<super::selectors::Scoping>>,
+    building_namespaces: Option<Arc<Namespaces>>,
     pub(crate) has_container_queries: bool,
     pub(super) has_container_rules: bool,
     /// Style queries can target any ancestor, including display: contents.
@@ -815,7 +819,7 @@ impl Cascade {
     }
 
     pub fn add_user_agent_css(&mut self, source: &str) {
-        self.collect(&parse_stylesheet(source), Origin::UserAgent, LayerId::ROOT);
+        self.collect_sheet(&parse_stylesheet(source), Origin::UserAgent, LayerId::ROOT);
     }
 
     pub fn add_css(&mut self, source: &str) {
@@ -823,7 +827,16 @@ impl Cascade {
     }
 
     pub fn add_sheet(&mut self, sheet: &Stylesheet) {
-        self.collect(sheet, Origin::Author, LayerId::ROOT);
+        self.collect_sheet(sheet, Origin::Author, LayerId::ROOT);
+    }
+
+    fn collect_sheet(&mut self, sheet: &Stylesheet, origin: Origin, parent: LayerId) {
+        let previous = std::mem::replace(
+            &mut self.building_namespaces,
+            Namespaces::for_sheet(&sheet.rules),
+        );
+        self.collect(sheet, origin, parent);
+        self.building_namespaces = previous;
     }
 
     fn collect(&mut self, sheet: &Stylesheet, origin: Origin, parent: LayerId) {
@@ -843,13 +856,15 @@ impl Cascade {
                         None => Some(parent),
                     };
                     if let Some(layer) = layer {
-                        self.collect(sheet, origin, layer);
+                        self.collect_sheet(sheet, origin, layer);
                     }
                 }
                 Rule::Qualified { prelude, block } => {
                     let selectors = match &self.building_scope {
-                        Some(scope) => scope.selectors(prelude),
-                        None => parse_selector_list(prelude),
+                        Some(scope) => {
+                            scope.selectors(prelude, self.building_namespaces.as_deref())
+                        }
+                        None => stylesheet_selectors(prelude, self.building_namespaces.as_deref()),
                     };
                     if let Some(selectors) = selectors {
                         self.collect_style_block(block, origin, parent, &selectors.into(), 0);
@@ -951,6 +966,7 @@ impl Cascade {
                         "font-palette-values",
                         "import",
                         "charset",
+                        "namespace",
                     ]
                     .iter()
                     .any(|known| name.eq_ignore_ascii_case(known)) =>
@@ -1016,7 +1032,9 @@ impl Cascade {
                     prelude,
                     block,
                 } if depth < 32 => {
-                    if let Some(nested) = nested_selectors(prelude, selectors) {
+                    if let Some(nested) =
+                        nested_selectors(prelude, selectors, self.building_namespaces.as_deref())
+                    {
                         self.collect_style_block(block, origin, parent, &nested.into(), depth + 1);
                     }
                 }
@@ -1063,9 +1081,12 @@ impl Cascade {
             }
         } else if name.eq_ignore_ascii_case("scope") {
             let parent_rule = style.map(|(selectors, _)| selectors);
-            if let Some(scope) =
-                super::selectors::Scoping::parse(prelude, self.building_scope.as_ref(), parent_rule)
-            {
+            if let Some(scope) = super::selectors::Scoping::parse(
+                prelude,
+                self.building_scope.as_ref(),
+                parent_rule,
+                self.building_namespaces.as_deref(),
+            ) {
                 let outer = self.building_scope.replace(scope);
                 self.collect(&rules_from_components(block.to_vec()), origin, parent);
                 self.building_scope = outer;

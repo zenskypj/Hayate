@@ -10,7 +10,7 @@ use super::{
     Error, ErrorKind, Native, NodeId, ObjectId, ObjectKind, Realm, RuntimeResult, Value, forms,
 };
 use crate::html::{Document, InsertPosition, Namespace, NodeKind};
-use crate::js::runtime::{properties::Attributes, timers};
+use crate::js::runtime::properties::Attributes;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::js::runtime) enum Method {
@@ -32,8 +32,6 @@ pub(in crate::js::runtime) enum Method {
     Ready,
     GetKeyframes(ObjectId),
     GetTiming(ObjectId),
-    FinishTimer(ObjectId),
-    PlaybackEvent(ObjectId, &'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,16 +229,7 @@ impl Realm {
                 self.dom.as_mut().unwrap().animations.push(object);
                 let total = duration * iterations + delay;
                 if total.is_finite() && total > 0.0 {
-                    let callback = self.function_builtin(
-                        "animation finished",
-                        0,
-                        Native::Animation(Method::FinishTimer(object)),
-                    );
-                    self.timer_native(
-                        timers::Method::Timeout,
-                        Value::Object(ObjectId::GLOBAL),
-                        vec![Value::Object(callback), Value::Number(total)],
-                    )?;
+                    self.schedule_playback(object, total, None)?;
                 } else if total.is_finite() {
                     self.finish_animation(object)?;
                 }
@@ -368,17 +357,20 @@ impl Realm {
                 }
                 Ok(Value::Object(timing))
             }
-            Method::FinishTimer(id) => {
-                if self.animation_state(id)?.play_state == PlayState::Running {
-                    self.finish_animation(id)?;
-                }
-                Ok(Value::Undefined)
-            }
-            Method::PlaybackEvent(id, name) => {
-                self.fire_event(id, name, false, None, &[], true);
-                Ok(Value::Undefined)
-            }
         }
+    }
+
+    pub(in crate::js::runtime) fn run_playback(
+        &mut self,
+        id: ObjectId,
+        event: Option<&'static str>,
+    ) -> RuntimeResult<()> {
+        if let Some(name) = event {
+            self.fire_event(id, name, false, None, &[], true);
+        } else if self.animation_state(id)?.play_state == PlayState::Running {
+            self.finish_animation(id)?;
+        }
+        Ok(())
     }
 
     fn animation_state(&self, id: ObjectId) -> RuntimeResult<&State> {
@@ -477,17 +469,7 @@ impl Realm {
     // Promise reactions run before the playback event, including when a
     // zero-duration animation finishes before the caller installs listeners.
     fn queue_playback_event(&mut self, id: ObjectId, name: &'static str) -> RuntimeResult<()> {
-        let callback = self.function_builtin(
-            "animation playback event",
-            0,
-            Native::Animation(Method::PlaybackEvent(id, name)),
-        );
-        self.timer_native(
-            timers::Method::Timeout,
-            Value::Object(ObjectId::GLOBAL),
-            vec![Value::Object(callback), Value::Number(0.0)],
-        )?;
-        Ok(())
+        self.schedule_playback(id, 0.0, Some(name))
     }
 
     fn finish_animation(&mut self, id: ObjectId) -> RuntimeResult<()> {
@@ -665,24 +647,100 @@ impl Realm {
         Ok((duration, delay, iterations, direction, fill, easing))
     }
 
+    // Only called on a Google answer snapshot with repeated components.
+    // Each replacement starts the same fade at zero. Sample its visible end
+    // on the paint copy without changing JS playback, promises or hit targets.
+    pub(super) fn complete_answer_reveals(&self, snapshot: &mut Document) {
+        use crate::css::cssom;
+        for &id in &self.dom.as_ref().unwrap().animations {
+            let ObjectKind::Animation(state) = &self.objects[id.0].kind else {
+                continue;
+            };
+            if !matches!(state.play_state, PlayState::Running | PlayState::Finished)
+                || state.duration > 500.0
+                || state.iterations != 1.0
+                || state.direction != "normal"
+                || !matches!(state.frames.as_slice(), [start, end]
+                    if start.declarations.iter().any(|(k,v)| k=="opacity" && v=="0")
+                    && end.declarations.iter().any(|(k,v)| k=="opacity" && v=="1"))
+            {
+                continue;
+            }
+            let node = snapshot.node(state.node);
+            if !matches!(node.name(), Some("span" | "mark")) {
+                continue;
+            }
+            let Some(style) = node.attribute("style") else {
+                continue;
+            };
+            let mut answer = false;
+            let mut connected = false;
+            for parent in std::iter::successors(Some(state.node), |&n| snapshot.dom_parent(n)) {
+                let element = snapshot.node(parent);
+                if element.attribute("hidden").is_some()
+                    || element.attribute("inert").is_some()
+                    || element.attribute("aria-hidden") == Some("true")
+                {
+                    break;
+                }
+                answer |= element.attribute("data-container-id") == Some("main-col")
+                    || element.attribute("data-subtree") == Some("aimc");
+                connected = parent == Document::ROOT;
+            }
+            if !answer || !connected {
+                continue;
+            }
+            let mut props = cssom::parse(style);
+            if !matches!(cssom::get(&props,"animation-name"), Some((name,false)) if name==state.name)
+                || !matches!(cssom::get(&props,"opacity"),Some((v,false)) if v=="0")
+                || !matches!(cssom::get(&props,"pointer-events"),Some((v,_)) if v=="none")
+            {
+                continue;
+            }
+            cssom::set(
+                &mut props,
+                "animation-name",
+                "none",
+                false,
+                snapshot.quirks_mode,
+            );
+            cssom::set(&mut props, "opacity", "1", false, snapshot.quirks_mode);
+            snapshot.set_attribute(state.node, "style".into(), Some(cssom::serialize(&props)));
+        }
+    }
+
     fn apply_animation_style(&mut self, node: NodeId, state: &State, easing: String) {
-        self.set_style_property(node, "animationName", state.name.clone());
-        self.set_style_property(node, "animationDuration", format!("{}ms", state.duration));
-        self.set_style_property(node, "animationDelay", format!("{}ms", state.style_delay));
-        let iterations = if state.iterations.is_finite() {
-            trim_number(state.iterations)
-        } else {
-            "infinite".into()
-        };
-        self.set_style_property(node, "animationIterationCount", iterations);
-        self.set_style_property(node, "animationDirection", state.direction.clone());
-        self.set_style_property(node, "animationFillMode", state.fill.clone());
-        self.set_style_property(node, "animationTimingFunction", easing);
-        self.set_style_property(node, "animationPlayState", "running".into());
+        // Install the generated longhands in one mutation. A streamed answer
+        // can start hundreds of short effects within a single callback.
+        let mut properties =
+            crate::css::cssom::parse(state.previous_style.as_deref().unwrap_or_default());
+        let values = [
+            state.name.clone(),
+            format!("{}ms", state.duration),
+            format!("{}ms", state.style_delay),
+            if state.iterations.is_finite() {
+                trim_number(state.iterations)
+            } else {
+                "infinite".into()
+            },
+            state.direction.clone(),
+            state.fill.clone(),
+            easing,
+            "running".into(),
+        ];
+        let quirks = self.dom.as_ref().unwrap().document.quirks_mode;
+        for (name, value) in APPLIED.into_iter().zip(values) {
+            crate::css::cssom::set(&mut properties, &kebab(name), &value, false, quirks);
+        }
+        self.set_dom_attribute(
+            node,
+            "style".into(),
+            Some(crate::css::cssom::serialize(&properties)),
+        );
     }
 
     fn insert_generated_style(&mut self, css: &str) -> RuntimeResult<NodeId> {
-        let document = self.dom.as_ref().unwrap().document.clone();
+        let document = &self.dom.as_ref().unwrap().document;
         let root = document
             .document_element(Document::ROOT)
             .unwrap_or(Document::ROOT);

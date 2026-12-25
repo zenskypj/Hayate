@@ -22,7 +22,26 @@ pub(super) struct CustomElements {
     observed: HashMap<NodeId, HashSet<String>>,
     shadows: HashMap<NodeId, NodeId>,
     hosts: HashMap<NodeId, NodeId>,
+    manual: Option<Box<ManualSlots>>,
+    pub(super) slots_dirty: bool,
+    slot_signals: crate::hash::IndexSet<NodeId>,
     mutations: Vec<CustomElementMutation>,
+}
+
+/// Manual assignments survive detachment. Membership is checked against the
+/// current light and shadow trees when an assignment is read.
+#[derive(Debug, Default)]
+struct ManualSlots {
+    roots: HashSet<NodeId>,
+    nodes: HashMap<NodeId, Vec<NodeId>>,
+    slots: HashMap<NodeId, NodeId>,
+}
+
+#[derive(Clone, Copy)]
+enum SlotFilter<'a> {
+    Named(&'a str),
+    Manual(NodeId),
+    Fallback,
 }
 
 impl Document {
@@ -47,10 +66,23 @@ impl Document {
         }
     }
 
-    pub(crate) fn register_custom_element_shadow_root(&mut self, host: NodeId, root: NodeId) {
+    pub(crate) fn register_custom_element_shadow_root(
+        &mut self,
+        host: NodeId,
+        root: NodeId,
+        manual: bool,
+    ) {
         let state = self.custom_elements.get_or_insert_with(Box::default);
         state.shadows.insert(host, root);
         state.hosts.insert(root, host);
+        state.slots_dirty = true;
+        if manual {
+            state
+                .manual
+                .get_or_insert_with(Box::default)
+                .roots
+                .insert(root);
+        }
         self.revision += 1;
     }
 
@@ -64,6 +96,161 @@ impl Document {
         state.hosts.get(&root).copied()
     }
 
+    pub(crate) fn manual_slot_assignment(&self, root: NodeId) -> bool {
+        self.custom_elements
+            .as_ref()
+            .and_then(|s| s.manual.as_ref())
+            .is_some_and(|s| s.roots.contains(&root))
+    }
+
+    pub(crate) fn assign_slot(&mut self, slot: NodeId, nodes: crate::hash::IndexSet<NodeId>) {
+        let elements = self.custom_elements.get_or_insert_with(Box::default);
+        elements.slots_dirty |= !elements.shadows.is_empty();
+        let state = elements.manual.get_or_insert_with(Box::default);
+        if let Some(old) = state.nodes.remove(&slot) {
+            for id in old {
+                state.slots.remove(&id);
+            }
+        }
+        let mut previous = HashSet::default();
+        for &id in &nodes {
+            if let Some(old) = state.slots.insert(id, slot) {
+                previous.insert(old);
+            }
+        }
+        // Batch removals so moving many siblings between slots is linear.
+        for old in previous {
+            if let Some(list) = state.nodes.get_mut(&old) {
+                list.retain(|node| !nodes.contains(node));
+                if list.is_empty() {
+                    state.nodes.remove(&old);
+                }
+            }
+        }
+        if !nodes.is_empty() {
+            state.nodes.insert(slot, nodes.into_iter().collect());
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub(crate) fn assigned_slot(&self, child: NodeId) -> Option<(NodeId, NodeId)> {
+        self.slot_for(self.dom_parent(child)?, child)
+    }
+
+    fn slot_for(&self, parent: NodeId, child: NodeId) -> Option<(NodeId, NodeId)> {
+        let root = self.shadow_root(parent)?;
+        if let Some(manual) = self.custom_elements.as_ref()?.manual.as_ref()
+            && manual.roots.contains(&root)
+        {
+            let slot = *manual.slots.get(&child)?;
+            return (self.containing_shadow_host(slot) == Some(parent)).then_some((slot, root));
+        }
+        let entry = self.node(child);
+        if !matches!(entry.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
+            return None;
+        }
+        let key = entry.attribute("slot").unwrap_or("");
+        self.first_slot(root, key).map(|slot| (slot, root))
+    }
+
+    pub(crate) fn slots_dirty(&self) -> bool {
+        self.custom_elements
+            .as_ref()
+            .is_some_and(|state| state.slots_dirty)
+    }
+
+    pub(crate) fn take_slot_signals(&mut self) -> crate::hash::IndexSet<NodeId> {
+        let Some(state) = &mut self.custom_elements else {
+            return Default::default();
+        };
+        state.slots_dirty = false;
+        std::mem::take(&mut state.slot_signals)
+    }
+
+    fn first_slot(&self, root: NodeId, key: &str) -> Option<NodeId> {
+        self.walk(root)
+            .find(|(_, n)| {
+                crate::html::forms::is_html(n, "slot") && n.attribute("name").unwrap_or("") == key
+            })
+            .map(|(id, _)| id)
+    }
+
+    fn slot_children(
+        &self,
+        slot: NodeId,
+        fallback: bool,
+    ) -> Option<(std::slice::Iter<'_, NodeId>, SlotFilter<'_>)> {
+        let host = self.containing_shadow_host(slot)?;
+        let root = self.shadow_root(host)?;
+        let (nodes, filter) = if let Some(manual) = self.custom_elements.as_ref()?.manual.as_ref()
+            && manual.roots.contains(&root)
+        {
+            (
+                manual
+                    .nodes
+                    .get(&slot)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                SlotFilter::Manual(host),
+            )
+        } else {
+            let key = self.node(slot).attribute("name").unwrap_or("");
+            let children = if self.first_slot(root, key) == Some(slot) {
+                self.dom_children(host)
+            } else {
+                &[]
+            };
+            (children, SlotFilter::Named(key))
+        };
+        if fallback && !nodes.iter().any(|&id| self.slottable(id, filter)) {
+            Some((self.dom_children(slot).iter(), SlotFilter::Fallback))
+        } else {
+            Some((nodes.iter(), filter))
+        }
+    }
+
+    fn slottable(&self, node: NodeId, filter: SlotFilter<'_>) -> bool {
+        let entry = self.node(node);
+        matches!(entry.kind, NodeKind::Element { .. } | NodeKind::Text(_))
+            && match filter {
+                SlotFilter::Named(key) => entry.attribute("slot").unwrap_or("") == key,
+                SlotFilter::Manual(host) => entry.parent == Some(host),
+                SlotFilter::Fallback => true,
+            }
+    }
+
+    /// Iterate assignments in tree order. Only nested slots need a stack.
+    /// :has-slotted excludes the queried slot's own fallback content.
+    pub(crate) fn slotted_nodes(
+        &self,
+        slot: NodeId,
+        flatten: bool,
+        fallback: bool,
+    ) -> impl Iterator<Item = NodeId> + '_ {
+        let mut current = self.slot_children(slot, fallback);
+        let mut stack = Vec::new();
+        std::iter::from_fn(move || {
+            loop {
+                let (children, key) = current.as_mut()?;
+                let Some(&id) = children.next() else {
+                    current = stack.pop();
+                    continue;
+                };
+                if !self.slottable(id, *key) {
+                    continue;
+                }
+                if flatten
+                    && crate::html::forms::is_html(self.node(id), "slot")
+                    && let Some(inner) = self.slot_children(id, true)
+                {
+                    stack.push(current.replace(inner).unwrap());
+                } else {
+                    return Some(id);
+                }
+            }
+        })
+    }
+
     /// Make a private flat-tree snapshot for layout. The original parent links
     /// and selector scopes remain intact for DOM queries and event delivery.
     pub(crate) fn flat_tree(&self) -> Option<(Document, HashMap<NodeId, NodeId>)> {
@@ -75,10 +262,11 @@ impl Document {
         flat.translations.clone_from(&self.translations);
         let mut scopes = HashMap::default();
         for (&host, &root) in roots {
+            let manual = self.manual_slot_assignment(root);
             let mut assignments: HashMap<&str, Vec<NodeId>> = HashMap::default();
             for &child in &self.node(host).children {
                 let node = self.node(child);
-                if matches!(node.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
+                if !manual && matches!(node.kind, NodeKind::Element { .. } | NodeKind::Text(_)) {
                     assignments
                         .entry(node.attribute("slot").unwrap_or(""))
                         .or_default()
@@ -99,7 +287,14 @@ impl Document {
                     continue;
                 }
                 // Only the first slot of a given name receives assigned nodes.
-                if let Some(assigned) = assignments.remove(node.attribute("name").unwrap_or("")) {
+                let assigned = if manual {
+                    self.slotted_nodes(id, false, false).collect()
+                } else {
+                    assignments
+                        .remove(node.attribute("name").unwrap_or(""))
+                        .unwrap_or_default()
+                };
+                if !assigned.is_empty() {
                     for &fallback in &node.children {
                         flat.nodes[fallback.index()].parent = None;
                     }
@@ -162,7 +357,42 @@ impl Document {
         let Some(state) = self.custom_elements.as_ref() else {
             return;
         };
-        if state.names.is_empty() || children.is_empty() {
+        if children.is_empty() {
+            return;
+        }
+        if !state.shadows.is_empty() {
+            let host = state.shadows.contains_key(&parent);
+            let inside = self.containing_shadow_host(parent).is_some();
+            if host || inside {
+                // Record the directly affected slots now, even if a later
+                // mutation restores the original assignment before delivery.
+                let fallback = inside
+                    && crate::html::forms::is_html(self.node(parent), "slot")
+                    && self.slotted_nodes(parent, false, false).next().is_none();
+                self.custom_elements.as_mut().unwrap().slots_dirty = true;
+                if host || fallback {
+                    for &child in children {
+                        if !self.slottable(child, SlotFilter::Fallback) {
+                            continue;
+                        }
+                        let slot = if fallback {
+                            Some(parent)
+                        } else {
+                            self.slot_for(parent, child).map(|p| p.0)
+                        };
+                        if let Some(slot) = slot {
+                            self.custom_elements
+                                .as_mut()
+                                .unwrap()
+                                .slot_signals
+                                .insert(slot);
+                        }
+                    }
+                }
+            }
+        }
+        let state = self.custom_elements.as_ref().unwrap();
+        if state.names.is_empty() {
             return;
         }
         // Text changes and the HTML parser's template fragments cannot contain elements.

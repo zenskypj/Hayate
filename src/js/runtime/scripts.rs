@@ -53,13 +53,6 @@ pub(super) static XHR: Builtin = Builtin::new(concat!(
     include_str!("event_source.js"),
     "\n})();"
 ));
-pub(super) static WORKER_XHR: Builtin = Builtin::new(concat!(
-    "(() => {\n",
-    include_str!("xhr_decode.js"),
-    "\n",
-    include_str!("worker_xhr.js"),
-    "\n})();"
-));
 pub(super) static SIGNALING: Builtin = Builtin::new(include_str!("rtc_signaling.js"));
 #[cfg(any(target_os = "linux", windows))]
 pub(super) static RTC: Builtin = Builtin::new(include_str!("rtc_data_bridge.js"));

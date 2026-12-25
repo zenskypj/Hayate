@@ -2,6 +2,17 @@ use std::ffi::{c_int, c_void};
 
 use super::{Icon, callback, connect, ctext, find, gtk::*, style_class};
 
+const MAX_QUERY_CHARS: usize = 160;
+
+pub(super) fn selection_query(text: &str) -> Option<&str> {
+    let text = text.trim();
+    // A multiline or truncated selection would search for different text.
+    (!text.is_empty()
+        && text.chars().count() <= MAX_QUERY_CHARS
+        && !text.contains(['\n', '\r', '\0', '\u{2028}', '\u{2029}']))
+    .then_some(text)
+}
+
 pub(super) struct Widgets {
     pub bar: *mut Widget,
     pub entry: *mut Widget,
@@ -19,7 +30,7 @@ impl Widgets {
             gtk_widget_set_name(bar, c"hayate-find".as_ptr());
             let entry = gtk_entry_new();
             entry_hint(entry, crate::ui!(c"ページ内を検索", c"Find on page"));
-            gtk_entry_set_max_length(entry, 160);
+            gtk_entry_set_max_length(entry, MAX_QUERY_CHARS as c_int);
             let count = gtk_label_new(c"".as_ptr());
             gtk_widget_set_size_request(count, crate::desktop::dpi::px(86), -1);
             let previous = Icon::Previous.button(crate::ui!(
@@ -115,4 +126,15 @@ fn step(data: *mut c_void, direction: find::Direction) -> c_int {
         state.step_find(direction);
         0
     })
+}
+
+#[test]
+fn use_only_complete_single_line_selections_for_find() {
+    assert_eq!(selection_query("  日本語 🦀\n"), Some("日本語 🦀"));
+    let full = "猫".repeat(MAX_QUERY_CHARS);
+    assert_eq!(selection_query(&full), Some(full.as_str()));
+    assert_eq!(selection_query(&(full + "s")), None);
+    for text in ["", " \t\n", "a\nb", "a\rb", "a\u{2028}b", "ab\0cd"] {
+        assert_eq!(selection_query(text), None);
+    }
 }

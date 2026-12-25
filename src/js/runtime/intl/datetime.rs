@@ -37,17 +37,17 @@ pub(super) enum Style {
 pub(crate) struct Options {
     pub locale: String,
     pub zone: jiff::tz::TimeZone,
-    pub weekday: Option<Width>,
-    pub year: Option<Num>,
-    pub month: Option<Month>,
-    pub day: Option<Num>,
-    pub hour: Option<Num>,
-    pub minute: Option<Num>,
-    pub second: Option<Num>,
+    pub(super) weekday: Option<Width>,
+    pub(super) year: Option<Num>,
+    pub(super) month: Option<Month>,
+    pub(super) day: Option<Num>,
+    pub(super) hour: Option<Num>,
+    pub(super) minute: Option<Num>,
+    pub(super) second: Option<Num>,
     pub fractional: Option<u8>,
     pub hour12: Option<bool>,
     pub day_period: bool,
-    pub time_zone_name: Option<Width>,
+    pub(super) time_zone_name: Option<Width>,
 }
 
 impl Options {
@@ -83,7 +83,7 @@ impl Options {
     }
 
     /// `dateStyle`/`timeStyle` expand into the component fields here.
-    pub(crate) fn apply_styles(&mut self, date_style: Option<Style>, time_style: Option<Style>) {
+    pub(super) fn apply_styles(&mut self, date_style: Option<Style>, time_style: Option<Style>) {
         if let Some(style) = date_style {
             self.weekday = matches!(style, Style::Full).then_some(Width::Long);
             self.year = Some(if matches!(style, Style::Short) {

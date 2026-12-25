@@ -243,24 +243,36 @@ pub(super) fn handle(
     let Some((name, code, legacy)) = describe(key) else {
         return false;
     };
-    if !release && field && modifiers.control && matches!(key, 0x61 | 0x63 | 0x76 | 0x78) {
-        tab.input.held.insert(code.clone());
-        tab.edit_shortcut(&name);
-        return true;
-    }
-    if (modifiers.control || modifiers.alt || modifiers.meta)
-        && !matches!(key,0xffe1..=0xffea|0xff50..=0xff57|0xff0d|0xff8d)
-        && !(release && field && matches!(key, 0x61 | 0x63 | 0x76 | 0x78))
-    {
-        return false;
-    }
-    if release && !tab.input.held.contains(&code) && !modifiers.control {
-        return false;
+    let ctrl = modifiers.control && !modifiers.alt && !modifiers.meta;
+    if !release && ctrl {
+        if field && !modifiers.shift && matches!(code.as_str(), "KeyA" | "KeyC" | "KeyV" | "KeyX") {
+            tab.input.held.insert(code.clone());
+            tab.edit_shortcut(&name.to_ascii_lowercase());
+            return true;
+        }
+        if !field && matches!(code.as_str(), "KeyA" | "KeyC") {
+            let command = if code == "KeyA" {
+                Command::SelectAll(tab.version)
+            } else {
+                Command::CopySelection(tab.version)
+            };
+            let _ = tab.commands.send(command);
+            return true;
+        }
     }
     let repeat = if release {
-        tab.input.held.remove(&code);
+        // A window shortcut (or a different tab) may have handled the press.
+        if !tab.input.held.remove(&code) {
+            return false;
+        }
         false
     } else {
+        if (modifiers.control || modifiers.alt || modifiers.meta)
+            && !matches!(key, 0xffe1..=0xffea | 0xff50..=0xff57 | 0xff0d | 0xff8d)
+            && !(field && ctrl && matches!(key, 0xff08 | 0xffff))
+        {
+            return false;
+        }
         !tab.input.held.insert(code.clone())
     };
     if field && name == "Enter" && !release {

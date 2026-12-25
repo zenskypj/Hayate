@@ -308,7 +308,13 @@ impl Realm {
 
     fn for_in_own_keys(&mut self, id: ObjectId) -> RuntimeResult<Vec<JsString>> {
         if self.is_proxy(id)
-            || matches!(self.objects[id.0].kind, ObjectKind::ModuleNamespace { .. })
+            || matches!(
+                self.objects[id.0].kind,
+                ObjectKind::ModuleNamespace { .. }
+                    | ObjectKind::DomAttributes(_)
+                    | ObjectKind::Dataset(_)
+                    | ObjectKind::DomCollection(_)
+            )
         {
             let keys = self.own_keys(id, false)?;
             return Ok(keys

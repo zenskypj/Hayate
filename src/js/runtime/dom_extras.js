@@ -8,30 +8,6 @@
     const global = (name, value) => define(globalThis, name, value);
     const exception = (name, message) => { throw new DOMException(message, name); };
     const required = (count, args) => { if (args.length < count) throw new TypeError('Not enough arguments'); };
-    define(NamedNodeMap.prototype, 'item', function(index) {
-        required(1, arguments);
-        return this[index >>> 0] || null;
-    });
-    define(NamedNodeMap.prototype, 'getNamedItem', function(name) {
-        required(1, arguments);
-        name = String(name);
-        for (let i = 0; i < this.length; i++) {
-            const a = this[i];
-            if (a.name === name || (a.ownerElement instanceof HTMLElement &&
-                a.name === name.replace(/[A-Z]/g, c => c.toLowerCase()))) return a;
-        }
-        return null;
-    });
-    define(NamedNodeMap.prototype, 'getNamedItemNS', function(ns, name) {
-        required(2, arguments);
-        ns = ns == null || ns === '' ? null : String(ns);
-        name = String(name);
-        for (let i = 0; i < this.length; i++) {
-            const a = this[i];
-            if (a.localName === name && a.namespaceURI === ns) return a;
-        }
-        return null;
-    });
     const node = value => cursor(7, value);
     const doc = value => cursor(8, value);
     const indexOf = value => cursor(9, value);

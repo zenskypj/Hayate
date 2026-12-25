@@ -102,6 +102,7 @@ static FIELDS: &[Field] = fields! {
         "ariaRowIndexText": "aria-rowindextext" => Nullable,
     },
     "HTMLElement" => {
+        "headingOffset": "headingoffset" => Unsigned(0), "headingReset": "headingreset" => Presence,
         "title": "title" => Text, "accessKey": "accesskey" => Text,
         "autofocus": "autofocus" => Presence, "inert": "inert" => Presence,
         "tabIndex": "tabindex" => TabIndex, "draggable": "draggable" => Draggable,
@@ -181,6 +182,7 @@ static FIELDS: &[Field] = fields! {
     },
     "style" => { "type": "type" => Text },
     "meta" => { "httpEquiv": "http-equiv" => Text, "media": "media" => Text, "scheme": "scheme" => Text },
+    "slot" => { "name": "name" => Text },
     "details" => { "name": "name" => Text },
     "dialog" => { "closedBy": "closedby" => Keywords("none any closerequest", "none") },
     "ol" => { "start": "start" => Signed(1), "reversed": "reversed" => Presence, "type": "type" => Text },

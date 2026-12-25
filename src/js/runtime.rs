@@ -203,6 +203,8 @@ struct Closure {
 #[derive(Clone, Copy, Debug)]
 enum Native {
     Dom(dom::DomMethod),
+    Instruction(dom::DomMethod),
+    NamedNodeMap(dom::DomMethod),
     NodeFirstChild,
     Platform(&'static str, &'static str, Option<bool>),
     TreeProperty(&'static str, bool),
@@ -408,7 +410,7 @@ enum ObjectKind {
     AudioBuffer(Box<audio::Buffer>),
     AudioSource(Box<audio::Source>),
     AudioDestination,
-    DomImplementation,
+    DomImplementation(NodeId),
     DomTokenList(tokens::TokenSource),
     ComputedStyle(Option<(NodeId, Option<crate::css::PseudoElement>)>),
     InlineStyle(styles::Owner),
@@ -442,7 +444,10 @@ enum ObjectKind {
         handler: Value,
     },
     RawJson(JsString),
-    RegExp(Box<regexp::Pattern>),
+    RegExp {
+        pattern: Arc<regexp::Pattern>,
+        legacy: bool,
+    },
     Storage(crate::browser::storage::Area),
     Boxed(Value),
     Iterator(iterators::Cursor),
@@ -450,6 +455,7 @@ enum ObjectKind {
     Date(f64),
     DomPoint([f64; 4], bool),
     Error(JsString),
+    DomException(Box<abort::Exception>),
     Promise(promises::State),
     Resumable(Box<resumable::State>),
     Codec(Box<streams::Codec>),
@@ -1402,7 +1408,7 @@ impl Realm {
                 let message = match self.property(&value, &"message".into()) {
                     Value::String(message)
                         if !message.units().is_empty()
-                            && matches!(value, Value::Object(id) if !matches!(self.objects[id.0].kind, ObjectKind::Error(_))) =>
+                            && matches!(value, Value::Object(id) if !matches!(self.objects[id.0].kind, ObjectKind::Error(_) | ObjectKind::DomException(_))) =>
                     {
                         message.to_string_lossy()
                     }
@@ -3006,7 +3012,7 @@ impl Realm {
                 unreachable!("literal handled by eval")
             }
             Expr::BigInt(value) => Ok(Value::BigInt(value.clone())),
-            Expr::RegExp(pattern) => self.regexp_value(pattern.as_ref().clone()),
+            Expr::RegExp(pattern) => self.regexp_value(pattern.clone()),
             Expr::Template(template) => self.evaluate_template(scope, template),
             Expr::TaggedTemplate(tag, template) => {
                 self.evaluate_tagged_template(scope, tag, template)
@@ -3538,6 +3544,21 @@ impl Realm {
                     .into()
             }
             ObjectKind::BoundFunction(_) => "function () { [native code] }".into(),
+            ObjectKind::DomException(data) => {
+                if data.message.units().is_empty() {
+                    data.name.clone()
+                } else if data.name.units().is_empty() {
+                    data.message.clone()
+                } else {
+                    format!(
+                        "{}: {}",
+                        data.name.to_string_lossy(),
+                        data.message.to_string_lossy()
+                    )
+                    .as_str()
+                    .into()
+                }
+            }
             ObjectKind::Error(_) => {
                 let text = |name: &str| match self.property(&Value::Object(id), &name.into()) {
                     Value::String(text) => text.to_string_lossy(),
@@ -4239,6 +4260,12 @@ impl Realm {
         {
             return self.construct_binary(native, new_target, arguments);
         }
+        if matches!(
+            self.objects[id.0].kind,
+            ObjectKind::Native(Native::RegExp(regexp::Method::Constructor))
+        ) {
+            return self.construct_regexp(arguments, Some(new_target.unwrap_or(id)));
+        }
         if let Some(target) = new_target
             && matches!(self.objects[id.0].kind, ObjectKind::Native(_))
         {
@@ -4335,13 +4362,6 @@ impl Realm {
             ObjectKind::Native(Native::Audio(audio::Method::Context)) => {
                 return self.construct_audio(arguments);
             }
-            ObjectKind::Native(Native::RegExp(regexp::Method::Constructor)) => {
-                return self.regexp_native(
-                    regexp::Method::Constructor,
-                    Value::Undefined,
-                    arguments,
-                );
-            }
             ObjectKind::Native(Native::Url(url_api::Method::Constructor(interface))) => {
                 return self.construct_url(*interface, arguments);
             }
@@ -4359,6 +4379,11 @@ impl Realm {
                 dom::mutation_observer::Method::Constructor(prototype),
             )) => {
                 return self.construct_mutation_observer(*prototype, arguments);
+            }
+            ObjectKind::Native(Native::Instruction(
+                dom::DomMethod::CreateProcessingInstruction,
+            )) => {
+                return self.create_instruction(crate::html::Document::ROOT, arguments);
             }
             ObjectKind::Native(Native::Dom(dom::DomMethod::OptionConstructor)) => {
                 return self.construct_option(arguments);
@@ -5016,6 +5041,8 @@ impl Realm {
             Native::Abort(method) => self.abort_native(method, receiver, arguments),
             Native::Event(method) => self.event_native(method, receiver, arguments),
             Native::Dom(method) => self.dom_call(method, receiver, arguments),
+            Native::NamedNodeMap(method) => self.attribute_map_call(method, receiver, arguments),
+            Native::Instruction(method) => self.instruction_call(method, receiver, arguments),
             Native::CustomElements(method) => {
                 self.custom_elements_native(method, receiver, arguments)
             }
@@ -5365,11 +5392,11 @@ impl Realm {
                             ObjectKind::BoundFunction(_) | ObjectKind::Native(_) => {
                                 "[object Function]"
                             }
-                            ObjectKind::Error(_) => "[object Error]",
+                            ObjectKind::Error(_) | ObjectKind::DomException(_) => "[object Error]",
                             ObjectKind::Promise(_) => "[object Promise]",
                             ObjectKind::Math => "[object Math]",
                             ObjectKind::Date(_) => "[object Date]",
-                            ObjectKind::RegExp(_) => "[object RegExp]",
+                            ObjectKind::RegExp { .. } => "[object RegExp]",
                             ObjectKind::ArrayBuffer(_) | ObjectKind::DetachedArrayBuffer => {
                                 "[object ArrayBuffer]"
                             }
@@ -5488,7 +5515,7 @@ impl Realm {
             }
             Native::ErrorStack(set) => self.error_stack(receiver, set.then(first)),
             Native::IsError => Ok(Value::Boolean(matches!(
-                first(), Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::Error(_))
+                first(), Value::Object(id) if matches!(self.objects[id.0].kind, ObjectKind::Error(_) | ObjectKind::DomException(_))
             ))),
             Native::Error(name) => self.construct_error(name, arguments),
         }

@@ -981,6 +981,14 @@ impl LayoutPage {
     }
 
     pub fn fragments(&self) -> impl Iterator<Item = (Rect, &Fragment)> {
+        self.fragments_skipping(|_| false)
+    }
+
+    /// Skip entire subtrees, including descendants with their own positioning.
+    pub(super) fn fragments_skipping(
+        &self,
+        skip: impl Fn(&Fragment) -> bool,
+    ) -> impl Iterator<Item = (Rect, &Fragment)> {
         let mut pending = self
             .fragments
             .iter()
@@ -988,7 +996,12 @@ impl LayoutPage {
             .map(|fragment| (0.0, 0.0, fragment))
             .collect::<Vec<_>>();
         std::iter::from_fn(move || {
-            let (x, y, fragment) = pending.pop()?;
+            let (x, y, fragment) = loop {
+                let next = pending.pop()?;
+                if !skip(next.2) {
+                    break next;
+                }
+            };
             let rect = fragment.rect.offset(x, y);
             pending.extend(
                 fragment
@@ -1029,15 +1042,18 @@ impl LayoutPage {
     }
 
     pub(crate) fn node_hit_at(&self, x: f64, y: f64) -> Option<(NodeId, [f64; 2])> {
-        match hit(&self.fragments, x, y)? {
-            Hit::Content(id, position, _) => Some((id, position)),
-            Hit::Scrollbar(_) => None,
-        }
+        self.content_hit_at(x, y).map(|(id, point, _)| (id, point))
     }
 
     pub(crate) fn content_at(&self, x: f64, y: f64) -> Option<(NodeId, &Fragment)> {
+        self.content_hit_at(x, y)
+            .map(|(id, _, fragment)| (id, fragment))
+    }
+
+    /// Coordinates relative to the hit fragment, with ancestor transforms undone.
+    pub(crate) fn content_hit_at(&self, x: f64, y: f64) -> Option<(NodeId, [f64; 2], &Fragment)> {
         match hit(&self.fragments, x, y)? {
-            Hit::Content(id, _, fragment) => Some((id, fragment)),
+            Hit::Content(id, point, fragment) => Some((id, point, fragment)),
             Hit::Scrollbar(_) => None,
         }
     }

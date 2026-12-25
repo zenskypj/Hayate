@@ -1427,3 +1427,117 @@ fn auto_repeat_serializes_expanded_line_names_even_on_collapsed_tracks() {
     </script>"#,
     );
 }
+
+#[test]
+fn cssom_normalizes_nth_and_attribute_rules_and_drops_invalid_selectors() {
+    check(
+        r#"<!doctype html>
+        <style id="s">
+            div:nth-child(n- 1 2) {}
+            :nth-child(1n + 0 of .a, .b) {}
+            [data-key=x/**/i] { color: green }
+            [foo=bar s i] {}
+            :is( h1 , h2 ):nth-of-type(-1N - 2) {}
+            @media all { :nth-child(+ n) {} .valid {} }
+        </style>
+        <div data-key=X></div>
+        <script>
+          const rules = document.getElementById('s').sheet.cssRules;
+          function eq(a,b) { if (a !== b) throw String(a) + ' vs ' + b; }
+          eq(rules.length, 4);
+          eq(rules[0].selectorText, ':nth-child(n of .a, .b)');
+          eq(rules[1].selectorText, '[data-key="x" i]');
+          eq(rules[2].selectorText, ':is(h1, h2):nth-of-type(-n-2)');
+          eq(rules[3].cssRules.length, 1);
+          eq(getComputedStyle(document.querySelector('div')).color, 'rgb(0, 128, 0)');
+          rules[0].selectorText = 'li:nth-child(99999999999999999999n - 99999999999999999999)';
+          eq(rules[0].selectorText, 'li:nth-child(2147483647n-2147483648)');
+          rules[2].selectorText = ':nth-last-child(0n+3)';
+          eq(rules[2].selectorText, ':nth-last-child(3)');
+          rules[2].selectorText = '[bad=flag i s]';
+          eq(rules[2].selectorText, ':nth-last-child(3)');
+        </script>
+    "#,
+    );
+}
+
+#[test]
+fn heading_selectors_update_with_offsets_and_cross_shadow_hosts() {
+    check(
+        r#"<!doctype html>
+        <style>section:has(:heading(3)) {color: green}</style>
+        <section headingoffset="1"><h1 aria-level="4">text</h1></section>
+        <script>
+          const section = document.querySelector("section"), h1 = document.querySelector("h1");
+          if (!h1.matches(":heading(2, 8)") || h1.matches(":heading(1)")) throw "offset";
+          if (document.createElementNS("urn:foreign", "h1").matches(":heading")) throw "foreign";
+          if (CSS.supports("selector(:heading(1.0))") || CSS.supports("selector(:heading(1,))")) throw "grammar";
+          h1.headingOffset = 1;
+          if (getComputedStyle(section).color !== "rgb(0, 128, 0)") throw "dynamic";
+          h1.headingReset = true;
+          if (!h1.matches(":heading(2)") || !h1.hasAttribute("headingreset")) throw "reset";
+          const root = section.attachShadow({mode:"open"});
+          const heading = root.appendChild(document.createElement("h6"));
+          if (!heading.matches(":heading(7)")) throw "host";
+          section.headingOffset = 100;
+          if (!heading.matches(":heading(9)") || heading.matches(":heading(106)")) throw "limit";
+        </script>
+    "#,
+    );
+}
+
+#[test]
+fn class_prefix_matches_complete_dash_runs_and_invalidates_descendant_styles() {
+    check(
+        r#"<!doctype html>
+        <style>.card-* i { color: red }</style>
+        <div class="card--title card-"><i></i></div>
+        <script>
+          const card = document.querySelector("div"), icon = document.querySelector("i");
+          if (card.matches(".card-*") || !card.matches(".card--*")) throw "hyphens";
+          if (CSS.supports("selector(.card*)") || CSS.supports("selector(.card-**)")) throw "grammar";
+          if (getComputedStyle(icon).color === "rgb(255, 0, 0)") throw "initial";
+          card.classList.add("card-é");
+          if (getComputedStyle(icon).color !== "rgb(255, 0, 0)") throw "ancestor";
+          if (!document.body.matches(":has(.card-*)") || card.matches(".CARD-*")) throw "case";
+        </script>
+    "#,
+    );
+}
+
+#[test]
+fn namespace_rules_resolve_within_the_declaring_stylesheet() {
+    check(
+        r#"<!doctype html>
+        <style id="sheet">
+          @namespace h "http://www.w3.org/1999/xhtml";
+          @namespace x url("urn:a");
+          h|div[x|state="on" i] { color: red }
+          @media all { h|div:is([x|state="ON" s]) {opacity: .75} }
+          h|div[missing|attr] { left: 1px }
+        </style>
+        <style>@namespace x "urn:b"; div[x|state="ON"] { color:blue }</style>
+        <style>@namespace url("http://www.w3.org/2000/svg"); div { color: lime } *|div {width: 23px}</style>
+        <div id="d"></div>
+        <script>
+          const d = document.querySelector("div");
+          d.setAttributeNS("urn:a", "q:state", "ON");
+          const rules = document.querySelector("style").sheet.cssRules;
+          if (rules.length !== 4 || rules[1].type !== CSSRule.NAMESPACE_RULE ||
+              !(rules[1] instanceof CSSNamespaceRule) || rules[1].prefix !== 'x' ||
+              rules[1].namespaceURI !== 'urn:a') throw 'namespace declaration';
+          function test(color) {
+            const s = getComputedStyle(d);
+            if (s.color !== color || s.opacity !== '0.75' || s.width !== '23px')
+              throw [s.color, s.opacity, s.width].join('/');
+          }
+          test('rgb(255, 0, 0)');
+          d.setAttributeNS('urn:b','state','ON');
+          test('rgb(0, 0, 255)');
+          let error;
+          try { d.matches("h|div"); } catch(e) { error=e.name; }
+          if (error !== 'SyntaxError' || !d.matches('[*|state]') || d.matches('[|state]')) throw 'querySelector scope';
+        </script>
+    "#,
+    );
+}

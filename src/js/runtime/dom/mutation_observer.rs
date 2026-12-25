@@ -249,9 +249,10 @@ impl Realm {
     pub(in crate::js::runtime) fn schedule_mutation_observers(&mut self) -> RuntimeResult<()> {
         if let Some(dom) = &self.dom
             && !dom.mutation_observers.notification_queued
-            && dom
+            && (dom
                 .document
                 .has_pending_observers(dom.mutation_observers.realm)
+                || (!dom.shadows.is_empty() && dom.document.slots_dirty()))
         {
             self.enqueue_mutation_observers()?;
             self.dom
@@ -266,6 +267,10 @@ impl Realm {
     pub(in crate::js::runtime) fn notify_mutation_observers(&mut self) -> RuntimeResult<()> {
         let dom = self.dom.as_mut().unwrap();
         dom.mutation_observers.notification_queued = false;
+        // Snapshot signals before invoking observers. Mutations inside a
+        // callback queue a separate compound microtask.
+        let changes = (!dom.shadows.is_empty() && dom.document.slots_dirty())
+            .then(|| dom.take_slot_changes());
         let keys = dom.document.pending_observers(dom.mutation_observers.realm);
         for key in keys {
             let records = self
@@ -291,6 +296,10 @@ impl Realm {
                 }
                 self.dom.as_mut().unwrap().errors.push(error);
             }
+        }
+        for slot in changes.into_iter().flatten() {
+            let id = self.dom_wrapper(slot)?;
+            self.fire_event(id, "slotchange", true, None, &[], true);
         }
         Ok(())
     }

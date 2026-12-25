@@ -1,6 +1,6 @@
 (() => {
     const request = globalThis.fetch;
-    const events = ["readystatechange", "loadstart", "load", "error", "abort", "timeout", "loadend"];
+    const events = ["readystatechange", "loadstart", "progress", "load", "error", "abort", "timeout", "loadend"];
     const states = { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 };
     const invalidState = () => new DOMException("The request is in an invalid state", "InvalidStateError");
 
@@ -53,7 +53,21 @@
             return this.#result === null ? "" : this.#result;
         }
 
-        #notify(type) { this.dispatchEvent(new Event(type)); }
+        #loaded = 0;
+        #total = 0;
+        #notify(type) {
+            this.dispatchEvent(type === "readystatechange" ? new Event(type) :
+                new ProgressEvent(type, {loaded: this.#loaded, total: this.#total,
+                    lengthComputable: this.#total > 0}));
+        }
+
+        #progress(controller, loaded) {
+            this.#loaded = loaded;
+            this.#setState(states.LOADING);
+            if (controller !== this.#controller) return false;
+            this.#notify("progress");
+            return controller === this.#controller;
+        }
 
         #setState(state) {
             this.#state = state;
@@ -72,6 +86,7 @@
             if (controller !== this.#controller) return;
             this.#stop();
             if (type !== "load") {
+                this.#loaded = this.#total = 0;
                 controller.abort();
                 this.#reply = null;
                 this.#result = null;
@@ -92,7 +107,7 @@
                 throw new DOMException("Forbidden HTTP method", "SecurityError");
             if (!asynchronous)
                 throw new DOMException("Synchronous requests are unsupported", "NotSupportedError");
-            const address = new URL(String(url), document.baseURI);
+            const address = new URL(String(url), typeof document === "undefined" ? location.href : document.baseURI);
             const previous = this.#stop();
             if (previous) previous.abort();
             this.#method = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(upper)
@@ -142,6 +157,7 @@
                 signal: controller.signal
             };
             if (!["GET", "HEAD"].includes(this.#method) && body !== null) options.body = body;
+            this.#loaded = this.#total = 0;
             this.#notify("loadstart");
             if (controller !== this.#controller) return;
             if (this.timeout > 0)
@@ -152,16 +168,23 @@
                 this.#setState(states.HEADERS_RECEIVED);
                 if (controller !== this.#controller) return;
                 const type = this.#responseType;
+                const length = Number(reply.headers.get("content-length"));
+                this.#total = Number.isSafeInteger(length) && length > 0 ? length : 0;
+                if (type === "" || type === "text") {
+                    return xhrReadText(reply, this.#override, (text, loaded) => {
+                        if (controller !== this.#controller) return false;
+                        this.#result = text;
+                        return this.#progress(controller, loaded);
+                    }).then(text => {
+                        if (controller !== this.#controller) return;
+                        this.#result = text;
+                        this.#end(controller, "load");
+                    });
+                }
                 return reply.arrayBuffer().then(value => {
-                    if (controller !== this.#controller) return;
-                    this.#setState(states.LOADING);
-                    if (controller !== this.#controller) return;
-                    if (type !== "arraybuffer") {
-                        value = xhrDecode(value, type === "json" ? "" : this.#override,
-                            type === "json" ? "" : reply.headers.get("content-type"));
-                    }
+                    if (controller !== this.#controller || !this.#progress(controller, value.byteLength)) return;
                     if (type === "json") {
-                        try { value = JSON.parse(value); } catch (_) { value = null; }
+                        try { value = JSON.parse(xhrDecode(value, "", "")); } catch (_) { value = null; }
                     }
                     this.#result = value;
                     this.#end(controller, "load");

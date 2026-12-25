@@ -282,7 +282,7 @@ impl Widgets {
             add_action(
                 tools_panel,
                 Icon::Settings,
-                crate::ui!("開発者コンソール", "Developer console"),
+                crate::ui!("開発者ツール", "Developer tools"),
                 "F12",
                 menu_developer_console as Handler,
             );
@@ -805,7 +805,7 @@ fn external_page_only_accepts_web_urls_without_credentials() {
 extern "C" fn menu_find(_item: *mut Widget, data: *mut c_void) {
     callback(data, |state| {
         state.dismiss_popovers();
-        state.open_find();
+        state.find_selection();
         0
     });
 }

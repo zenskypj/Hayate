@@ -1246,7 +1246,7 @@ fn run_worker(
         });
         realm.set_module_referrer(base.clone());
         realm.install_fetch(context);
-        if let Err(error) = realm.evaluate_builtin(&crate::js::runtime::scripts::WORKER_XHR) {
+        if let Err(error) = realm.evaluate_builtin(&crate::js::runtime::scripts::XHR) {
             // A worker without a working XHR cannot fetch challenge payloads;
             // report it rather than leaving the page waiting forever.
             if std::env::var_os("KAZE_TRACE").is_some() {

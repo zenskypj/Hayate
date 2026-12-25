@@ -2780,6 +2780,9 @@ impl<M: TextMeasurer> Engine<'_, M> {
         } else {
             (0, 0)
         };
+        // A blank textarea line still occupies a row when placing the caret.
+        let keep_blank_rows =
+            text.contains('\n') && forms::is_html(self.document.node(id), "textarea");
         let mut offset = 0;
         for line in text.split('\n').take(30) {
             let start = offset;
@@ -2791,10 +2794,11 @@ impl<M: TextMeasurer> Engine<'_, M> {
                 .measure(&style.font, if line.is_empty() { "M" } else { &line });
             let (baseline, height) = inline::line_metrics(style, metrics);
             if style.visible
-                && (active || !line.is_empty())
+                && (active || keep_blank_rows || !line.is_empty())
                 && space.height.is_none_or(|height| y < height)
             {
-                let remaining = space.width - if line.is_empty() { 0. } else { metrics.advance };
+                let advance = if line.is_empty() { 0. } else { metrics.advance };
+                let remaining = space.width - advance;
                 let mut x = match self.text_alignment(id, style) {
                     TextAlignment::Center => remaining / 2.0,
                     TextAlignment::Right => remaining,
@@ -2849,7 +2853,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                         });
                     }
                 }
-                if line.is_empty() {
+                if line.is_empty() && !keep_blank_rows {
                     y += height;
                     continue;
                 }
@@ -2861,7 +2865,7 @@ impl<M: TextMeasurer> Engine<'_, M> {
                     rect: Rect {
                         x,
                         y,
-                        width: metrics.advance,
+                        width: advance,
                         height,
                     },
                     kind: FragmentKind::Text(TextPaint {

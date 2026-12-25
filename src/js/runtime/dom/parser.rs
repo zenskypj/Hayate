@@ -63,6 +63,18 @@ impl Realm {
             "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => {
                 match crate::html::parse_xhtml(&source) {
                     Ok(document) => document,
+                    Err(crate::html::XhtmlError::Syntax(roxmltree::Error::NoRootNode))
+                        if source.contains("<?") || source.contains("<!--") =>
+                    {
+                        // Preserve a well-formed XML prolog on a missing-root
+                        // error, including its processing instructions.
+                        let mut recovered = source;
+                        recovered.push_str(r#"<parsererror xmlns="http://www.mozilla.org/newlayout/xml/parsererror.xml">No root element</parsererror>"#);
+                        match crate::html::parse_xhtml(&recovered) {
+                            Ok(document) => document,
+                            Err(error) => return self.parser_error_document(&error.to_string()),
+                        }
+                    }
                     Err(error) => return self.parser_error_document(&error.to_string()),
                 }
             }
@@ -223,12 +235,12 @@ impl Realm {
                 } else {
                     self.create_dom_node(source.node(child).kind.clone(), root)?
                 };
-                if let Some(uri) = source.node_namespace(child) {
-                    self.dom
-                        .as_mut()
-                        .unwrap()
-                        .document
-                        .set_node_namespace(node, uri);
+                if source.node(child).name().is_some() {
+                    self.dom.as_mut().unwrap().document.set_node_namespace(
+                        node,
+                        source.node_namespace(child),
+                        source.node_prefix(child),
+                    );
                 }
                 if index >= common {
                     let insert = self.dom.as_mut().unwrap().document.insert_dom(

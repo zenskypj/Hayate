@@ -95,7 +95,7 @@ impl Realm {
         name: &'static str,
         message: Option<JsString>,
     ) -> RuntimeResult<ObjectId> {
-        let trace = self.capture_error_stack(name, message.as_ref());
+        let trace = self.capture_error_stack(name.encode_utf16(), message.as_ref());
         let id = self.object(ObjectKind::Error(trace))?;
         if let Some(&constructor) = self.intrinsics.error_constructors.get(name)
             && let Some(Value::Object(prototype)) =
@@ -114,8 +114,12 @@ impl Realm {
 
     // Capture a bounded description at creation, without looking up any
     // user-controlled properties or retaining the activation objects.
-    fn capture_error_stack(&self, name: &str, message: Option<&JsString>) -> JsString {
-        let mut trace: Vec<_> = name.encode_utf16().collect();
+    pub(super) fn capture_error_stack(
+        &self,
+        name: impl Iterator<Item = u16>,
+        message: Option<&JsString>,
+    ) -> JsString {
+        let mut trace: Vec<_> = name.take(4096).collect();
         if let Some(message) = message
             && !message.units().is_empty()
         {
@@ -152,6 +156,7 @@ impl Realm {
         let Some(value) = set else {
             return Ok(match &self.objects[id.0].kind {
                 ObjectKind::Error(trace) => Value::String(trace.clone()),
+                ObjectKind::DomException(data) => Value::String(data.stack.clone()),
                 _ => Value::Undefined,
             });
         };

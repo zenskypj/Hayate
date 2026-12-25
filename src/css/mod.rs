@@ -34,7 +34,11 @@ pub(crate) use selectors::PseudoElement;
 pub use selectors::{Selector, Specificity, parse_selector_list};
 
 pub fn compile_selectors(selector: &str) -> Option<Vec<Selector>> {
-    parse_selector_list(&syntax::group(selector))
+    let (parts, balanced) = syntax::group_with_balance(selector);
+    if !balanced {
+        return None;
+    }
+    parse_selector_list(&parts)
 }
 
 pub fn parse_inline_declarations(text: &str) -> Vec<Declaration> {
@@ -94,7 +98,7 @@ pub use computed::{
     TransformOp, UnicodeBidi, WhiteSpace, WordBreak, WritingMode,
 };
 pub(crate) use computed::{
-    Cursor, Decoration, LineStyle, MotionEvent, Outline, PaintAnimation, TransitionState,
+    Cursor, Decoration, LineStyle, Outline, PaintAnimation, TransitionState,
 };
 
 pub(crate) use computed::{

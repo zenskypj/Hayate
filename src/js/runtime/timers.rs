@@ -9,6 +9,8 @@ use super::{
 };
 
 const MAX_TIMERS: usize = 256;
+// Playback deadlines are internal to the rendering engine, not script timers.
+const MAX_PLAYBACK_TASKS: usize = 8192;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Method {
@@ -86,6 +88,7 @@ pub(super) struct Observation {
 pub(super) struct Timers {
     active: BTreeMap<i32, Timer>,
     host: BTreeMap<(Instant, u64), HostTask>,
+    playback: BTreeMap<(Instant, u64), (ObjectId, Option<&'static str>)>,
     next_id: i32,
     order: u64,
     nesting: u32,
@@ -112,6 +115,9 @@ impl Timers {
                 Handler::Frame(callback) => mark.value(callback),
                 Handler::Source(_) => {}
             }
+        }
+        for &(id, _) in self.playback.values() {
+            mark.object(id);
         }
         for task in self.host.values() {
             match task {
@@ -864,16 +870,77 @@ impl Realm {
         self.timers.host.insert((due, self.timers.order), task);
     }
 
+    pub(super) fn schedule_playback(
+        &mut self,
+        id: ObjectId,
+        milliseconds: f64,
+        event: Option<&'static str>,
+    ) -> RuntimeResult<()> {
+        if self.timers.playback.len() >= MAX_PLAYBACK_TASKS {
+            return Err(Error::new(ErrorKind::Range, "Too many pending animation tasks").into());
+        }
+        let due = Duration::try_from_secs_f64(milliseconds / 1000.0)
+            .ok()
+            .and_then(|delay| Instant::now().checked_add(delay))
+            .ok_or_else(|| {
+                Error::new(ErrorKind::Range, "Animation deadline cannot be represented")
+            })?;
+        self.timers.order = self.timers.order.wrapping_add(1);
+        self.timers
+            .playback
+            .insert((due, self.timers.order), (id, event));
+        Ok(())
+    }
+
     pub(super) fn next_timer_delay(&self) -> Option<Duration> {
         let js = self.timers.next().map(|(_, timer)| timer.due);
         let host = self.timers.host.first_key_value().map(|((due, _), _)| *due);
         js.into_iter()
             .chain(host)
+            .chain(self.timers.playback.first_key_value().map(|(key, _)| key.0))
             .min()
             .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     pub(super) fn poll_timer(&mut self) -> bool {
+        // Drain due effects in frame-sized batches. Respect the common task
+        // order and run promise reactions before the corresponding event.
+        let start = Instant::now();
+        let mut played = false;
+        while let Some((&key, _)) = self.timers.playback.first_key_value() {
+            if key.0 > Instant::now()
+                || self
+                    .timers
+                    .next()
+                    .is_some_and(|(_, t)| (t.due, t.order) < key)
+                || self
+                    .timers
+                    .host
+                    .first_key_value()
+                    .is_some_and(|(other, _)| *other < key)
+            {
+                break;
+            }
+            let (id, event) = self.timers.playback.remove(&key).unwrap();
+            let root = self.gc_root_mark();
+            self.gc_protect(Value::Object(id));
+            self.reset_budget();
+            self.cap_task_budget();
+            let mut errors = Vec::new();
+            if let Err(fault) = self.run_playback(id, event) {
+                errors.push(self.public_error(fault));
+            }
+            errors.extend(self.microtask_checkpoint());
+            self.dom.as_mut().unwrap().errors.extend(errors);
+            self.gc_release(root);
+            played = true;
+            if start.elapsed() >= Duration::from_millis(12) || crate::js::input::pending() {
+                break;
+            }
+        }
+        if played {
+            return true;
+        }
         if let Some((&key, _)) = self.timers.host.first_key_value()
             && key.0 <= Instant::now()
             && self

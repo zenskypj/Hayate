@@ -28,11 +28,14 @@ pub enum AttributeNamespace {
 }
 
 impl AttributeNamespace {
+    pub(crate) const XML_URI: &'static str = "http://www.w3.org/XML/1998/namespace";
+    pub(crate) const XMLNS_URI: &'static str = "http://www.w3.org/2000/xmlns/";
+
     pub(crate) fn uri(&self) -> &str {
         match self {
             Self::XLink => "http://www.w3.org/1999/xlink",
-            Self::Xml => "http://www.w3.org/XML/1998/namespace",
-            Self::Xmlns => "http://www.w3.org/2000/xmlns/",
+            Self::Xml => Self::XML_URI,
+            Self::Xmlns => Self::XMLNS_URI,
             Self::Other(uri) => uri,
         }
     }
@@ -40,8 +43,8 @@ impl AttributeNamespace {
     pub(crate) fn from_uri(uri: &str) -> Self {
         match uri {
             "http://www.w3.org/1999/xlink" => Self::XLink,
-            "http://www.w3.org/XML/1998/namespace" => Self::Xml,
-            "http://www.w3.org/2000/xmlns/" => Self::Xmlns,
+            Self::XML_URI => Self::Xml,
+            Self::XMLNS_URI => Self::Xmlns,
             _ => Self::Other(uri.to_owned()),
         }
     }
@@ -323,7 +326,10 @@ impl<'a> Tokenizer<'a> {
         }
         self.skip_whitespace();
         let data = self.take_while(|byte| byte != b'>');
-        let data = data.strip_suffix('?').unwrap_or(data).to_string();
+        let data = data
+            .strip_suffix('?')
+            .unwrap_or(data)
+            .replace('\0', "\u{fffd}");
         if self.byte(self.offset).is_none() {
             return None;
         }

@@ -5,6 +5,109 @@ fn position(text: &str, n: usize) -> usize {
     text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)
 }
 
+// Preserve the column in whole graphemes, then convert back to a form offset.
+fn adjacent_column(prefix: &str, line: &str) -> usize {
+    if prefix.is_empty() || line.is_empty() {
+        return 0;
+    }
+    let column = if prefix.is_ascii() {
+        prefix.len()
+    } else {
+        crate::raster::grapheme_ends(prefix).len()
+    };
+    if line.is_ascii() {
+        return column.min(line.len());
+    }
+    let end = crate::raster::grapheme_ends(line)
+        .get(column - 1)
+        .copied()
+        .unwrap_or(line.len());
+    line[..end].chars().count()
+}
+
+pub(super) fn field_caret(
+    layout: &LayoutPage,
+    measure: &mut RasterMeasurer,
+    id: NodeId,
+    value: &str,
+    point: (f64, f64),
+) -> Option<usize> {
+    let (node, [mut x, mut y], hit) = layout.content_hit_at(point.0, point.1)?;
+    if node != id {
+        // A click on an associated label can also focus the field.
+        return None;
+    }
+    // The hit can be on a row or in the surrounding padding. Both need
+    // coordinates in the control box, even when an ancestor is transformed.
+    if matches!(hit.kind, FragmentKind::Text(_)) {
+        x += hit.rect.x;
+        y += hit.rect.y;
+    }
+    let rows = layout.fragments().filter_map(|(_, fragment)| {
+        if fragment.node == Some(id)
+            && let FragmentKind::Text(text) = &fragment.kind
+        {
+            Some((fragment.rect, text))
+        } else {
+            None
+        }
+    });
+    let mut start = 0;
+    let mut rows = value.split('\n').zip(rows).peekable();
+    while let Some((line, (rect, paint))) = rows.next() {
+        let len = line.chars().count();
+        if y < rect.bottom() || rows.peek().is_none() {
+            if len == 0 {
+                return Some(start);
+            }
+            // Hit-test what was painted (including password masks), then
+            // translate Pango's UTF-8 offset to the form's character index.
+            let byte = measure.text_offset(&paint.font, &paint.text, x - rect.x);
+            return Some(start + paint.text[..byte].chars().count().min(len));
+        }
+        start += len + 1;
+    }
+    Some(0)
+}
+
+// Form carets count Unicode scalars. Pango's selection helpers use UTF-8 bytes.
+// Moving and deleting must agree on the same boundaries.
+fn edit_range(text: &str, cursor: usize, backward: bool, word: bool) -> std::ops::Range<usize> {
+    let offset = position(text, cursor);
+    if (backward && offset == 0) || (!backward && offset == text.len()) {
+        return cursor..cursor;
+    }
+    if word {
+        // Skip spaces up to the next word, but treat a line break as its own step.
+        let space = |ch: char| ch != '\n' && ch.is_whitespace();
+        if backward {
+            let left = text[..offset].trim_end_matches(space);
+            let start = left
+                .len()
+                .checked_sub(1)
+                .and_then(|byte| crate::raster::word_at(left, byte))
+                .map_or(0, |range| range.start);
+            return left[..start].chars().count()..cursor;
+        }
+        let right = text[offset..].trim_start_matches(space);
+        let end = crate::raster::word_at(right, 0).map_or(0, |range| range.end);
+        return cursor..text[..text.len() - right.len() + end].chars().count();
+    }
+    if text.is_ascii() {
+        return if backward {
+            cursor.saturating_sub(1)..cursor
+        } else {
+            cursor..(cursor + 1).min(text.len())
+        };
+    }
+    let ends = crate::raster::grapheme_ends(text);
+    let i = ends.partition_point(|&end| end < offset || (!backward && end == offset));
+    let start = i.checked_sub(1).map_or(0, |i| ends[i]);
+    let end = ends.get(i).copied().unwrap_or(text.len());
+    let first = text[..start].chars().count();
+    first..first + text[start..end].chars().count()
+}
+
 impl Session {
     pub(super) fn keyboard(
         &mut self,
@@ -198,22 +301,24 @@ impl Session {
         }
         let left = &value[..position(&value, cursor)];
         let right = &value[left.len()..];
-        let line_start = cursor - left.rsplit('\n').next().unwrap().chars().count();
+        let prefix = left.rsplit('\n').next().unwrap();
+        let line_start = cursor - prefix.chars().count();
         let line_end = cursor + right.split('\n').next().unwrap().chars().count();
         let next = match key {
             "ArrowLeft" if !shift && start < end => Some(start),
             "ArrowRight" if !shift && start < end => Some(end),
-            "ArrowLeft" => Some(cursor.saturating_sub(1)),
-            "ArrowRight" => Some((cursor + 1).min(len)),
+            "ArrowLeft" => Some(edit_range(&value, cursor, true, ctrl).start),
+            "ArrowRight" => Some(edit_range(&value, cursor, false, ctrl).end),
             "Home" => Some(if ctrl { 0 } else { line_start }),
             "End" => Some(if ctrl { len } else { line_end }),
             "ArrowUp" if kind == Input::Textarea => {
-                let previous = left.rsplit('\n').nth(1).map_or(0, |s| s.chars().count());
-                Some(line_start.saturating_sub(previous + 1) + (cursor - line_start).min(previous))
+                let previous = left.rsplit('\n').nth(1).unwrap_or("");
+                let start = line_start.saturating_sub(previous.chars().count() + 1);
+                Some(start + adjacent_column(prefix, previous))
             }
             "ArrowDown" if kind == Input::Textarea => {
-                let next = right.split('\n').nth(1).map_or(0, |s| s.chars().count());
-                Some((line_end + 1 + (cursor - line_start).min(next)).min(len))
+                let next = right.split('\n').nth(1).unwrap_or("");
+                Some((line_end + 1 + adjacent_column(prefix, next)).min(len))
             }
             _ => None,
         };
@@ -224,17 +329,20 @@ impl Session {
             return;
         }
         let (action, mut insert) = match key {
-            "Backspace" => {
+            "Backspace" | "Delete" => {
+                let backward = key == "Backspace";
+                let word = ctrl && start == end;
                 if start == end {
-                    start = start.saturating_sub(1)
+                    let range = edit_range(&value, cursor, backward, word);
+                    (start, end) = (range.start, range.end);
                 }
-                ("deleteContentBackward", String::new())
-            }
-            "Delete" => {
-                if start == end {
-                    end = (end + 1).min(len)
-                }
-                ("deleteContentForward", String::new())
+                let action = match (backward, word) {
+                    (true, true) => "deleteWordBackward",
+                    (false, true) => "deleteWordForward",
+                    (true, false) => "deleteContentBackward",
+                    (false, false) => "deleteContentForward",
+                };
+                (action, String::new())
             }
             "Enter" if kind == Input::Textarea => ("insertLineBreak", "\n".into()),
             _ if cut => ("deleteByCut", String::new()),
@@ -252,7 +360,14 @@ impl Session {
                 )
             }
         };
+        if kind == Input::Textarea && insert.contains('\r') {
+            insert = insert.replace("\r\n", "\n").replace('\r', "\n");
+        }
         insert.retain(|c| c != '\0' && c != '\r' && (kind == Input::Textarea || c != '\n'));
+        if insert.is_empty() && (start == end || matches!(action, "insertText" | "insertFromPaste"))
+        {
+            return;
+        }
         let mut result = value.clone();
         result.replace_range(position(&value, start)..position(&value, end), "");
         let limit = page
@@ -277,7 +392,9 @@ impl Session {
             return;
         }
         result.insert_str(position(&value, start), &text);
-        if result.len() > 65536 || result == value {
+        // Retyping selected text still completes the replacement and collapses
+        // the selection, even when the resulting value is unchanged.
+        if result.len() > 65536 {
             return;
         }
         let data = (!text.is_empty() && action != "insertLineBreak").then_some(text.as_str());
@@ -299,6 +416,185 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_clicks_follow_glyph_widths_and_empty_rows() {
+        use crate::layout::TextMeasurer;
+
+        let value = "one\n\nWiiiiii\n\nlast";
+        let doc = crate::html::parse(&format!(
+            "<style>textarea{{font:20px/30px sans-serif;width:300px;height:180px}}</style>
+             <div style='transform:translate(100px,30px)'><textarea id=t>{value}</textarea></div>"
+        ));
+        let id = doc.element_by_id("t").unwrap();
+        let mut measure = RasterMeasurer::new().unwrap();
+        let layout = crate::layout::layout(&doc, Viewport::default(), &mut measure);
+        let (rect, text) = layout
+            .fragments()
+            .find_map(|(rect, f)| match &f.kind {
+                FragmentKind::Text(text) if text.text == "Wiiiiii" => Some((rect, text)),
+                _ => None,
+            })
+            .unwrap();
+        let x = rect.x + measure.measure(&text.font, "W").advance * 0.9;
+        let y = rect.y + rect.height / 2.;
+        assert_eq!(
+            field_caret(&layout, &mut measure, id, value, (0., 0.)),
+            None
+        );
+        let mut click =
+            |x, y| field_caret(&layout, &mut measure, id, value, (x + 100., y + 30.)).unwrap();
+        assert_eq!(click(x, y - rect.height), 4);
+        assert_eq!(click(x, y), 6);
+        assert_eq!(click(rect.right() + 30., y), 12);
+        assert_eq!(click(x, y + rect.height), 13);
+        assert_eq!(click(rect.right() + 30., y + rect.height * 3.), 18);
+    }
+
+    #[test]
+    fn edit_steps_keep_combining_marks_and_joined_emoji_together() {
+        for unit in ["か\u{3099}", "e\u{301}", "👩🏽‍💻", "🇯🇵", "猫", "a"] {
+            let text = format!("A{unit}B");
+            let end = 1 + unit.chars().count();
+            assert_eq!(edit_range(&text, 1, false, false), 1..end, "{unit}");
+            assert_eq!(edit_range(&text, end, true, false), 1..end, "{unit}");
+            assert_eq!(edit_range(&text, 0, true, false), 0..0);
+            assert_eq!(edit_range(&text, end + 1, false, false), end + 1..end + 1);
+            assert_eq!(adjacent_column("ab", &text), end);
+            assert_eq!(adjacent_column(unit, "abc"), 1);
+        }
+        assert_eq!(adjacent_column("abc", ""), 0);
+        assert_eq!(adjacent_column("abc", "猫"), 1);
+    }
+
+    #[test]
+    fn word_steps_skip_spaces_and_stop_at_line_breaks() {
+        let text = "one  café\n英語";
+        assert_eq!(edit_range(text, 3, false, true), 3..9);
+        assert_eq!(edit_range(text, 5, true, true), 0..5);
+        assert_eq!(edit_range(text, 7, true, true), 5..7);
+        assert_eq!(edit_range(text, 7, false, true), 7..9);
+        assert_eq!(edit_range(text, 9, false, true), 9..10);
+        assert_eq!(edit_range(text, 10, true, true), 9..10);
+        assert_eq!(edit_range("a 👩🏽‍💻", 6, true, true), 2..6);
+        assert_eq!(edit_range("  ", 0, false, true), 0..2);
+    }
+
+    fn editing_session(script: &str) -> Session {
+        let (sender, _views) = mpsc::channel();
+        let mut s = Session::new(sender, Network::default(), 100);
+        let mut page = s
+            .network
+            .load(Url::parse("hayate:home").unwrap(), &AtomicBool::new(false))
+            .unwrap();
+        page.scripts().evaluate(script).unwrap();
+        s.page = Some(page);
+        s.loading = false;
+        s
+    }
+
+    #[test]
+    fn word_editing_respects_selections_and_cancelled_beforeinput() {
+        let mut s = editing_session(
+            r#"
+            document.body.innerHTML='<input id=q value="one two three">';
+            const field=document.getElementById("q"), seen=[];
+            field.addEventListener("beforeinput", e=>{
+                seen.push(e.inputType);
+                if(e.inputType === "deleteWordForward") e.preventDefault();
+            });
+            field.focus();
+            "#,
+        );
+        let page = s.page.as_mut().unwrap();
+        let id = page.document().element_by_id("q").unwrap();
+        page.scripts().set_caret(id, 13, 13);
+        let press = |s: &mut Session, key: &str, shift: bool| {
+            s.keyboard(
+                s.document,
+                Some(id),
+                KeyboardInput {
+                    key: key.into(),
+                    modifiers: EnterKey {
+                        control: true,
+                        shift,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                0.,
+            );
+        };
+        press(&mut s, "ArrowLeft", true);
+        assert_eq!(s.page.as_ref().unwrap().forms().caret, Some((id, 13, 8)));
+        press(&mut s, "Backspace", false);
+        assert_eq!(
+            s.page.as_ref().unwrap().editable_value(id).unwrap().0,
+            "one two "
+        );
+        press(&mut s, "Backspace", false);
+        press(&mut s, "Home", false);
+        press(&mut s, "Delete", false);
+        let page = s.page.as_mut().unwrap();
+        assert_eq!(page.editable_value(id).unwrap().0, "one ");
+        assert_eq!(page.forms().caret, Some((id, 0, 0)));
+        assert_eq!(
+            page.scripts().evaluate("seen.join(',')").unwrap(),
+            crate::js::Value::String(
+                "deleteContentBackward,deleteWordBackward,deleteWordForward".into()
+            )
+        );
+    }
+
+    #[test]
+    fn paste_preserves_textarea_lines_and_skips_empty_single_line_replacements() {
+        let mut s = editing_session(
+            r#"document.body.innerHTML='<input id=q value="keep"><textarea id=t></textarea>';"#,
+        );
+        let page = s.page.as_mut().unwrap();
+        let [q, t] = ["q", "t"].map(|name| page.document().element_by_id(name).unwrap());
+        page.scripts().set_caret(q, 0, 4);
+        for (id, text, expected) in [(q, "\r\n", "keep"), (t, "A\r\nB\rC\nD", "A\nB\nC\nD")] {
+            s.field_key(
+                id,
+                &KeyboardInput {
+                    key: "v".into(),
+                    modifiers: EnterKey {
+                        control: true,
+                        ..Default::default()
+                    },
+                    text: Some(text.into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                s.page.as_ref().unwrap().editable_value(id).unwrap().0,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn retyping_selected_character_advances_the_caret() {
+        let mut s = editing_session(r#"document.body.innerHTML='<input id=q value="a">';"#);
+        let page = s.page.as_mut().unwrap();
+        let id = page.document().element_by_id("q").unwrap();
+        page.scripts().set_caret(id, 0, 1);
+        for text in ["a", "b"] {
+            s.field_key(
+                id,
+                &KeyboardInput {
+                    key: text.into(),
+                    text: Some(text.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let page = s.page.as_ref().unwrap();
+        assert_eq!(page.editable_value(id).unwrap().0, "ab");
+        assert_eq!(page.forms().caret, Some((id, 2, 2)));
+    }
+
     #[test]
     fn user_input_dispatches_dom_events_and_respects_cancellation() {
         let (sender, _views) = mpsc::channel();

@@ -47,6 +47,12 @@ impl Descriptors {
         self.install(&CTOR);
     }
 
+    pub(super) fn regexp_index(&mut self) {
+        static INDEX: LazyLock<Descriptors> =
+            LazyLock::new(|| Descriptors::template(&["lastIndex"], true, false));
+        self.install(&INDEX);
+    }
+
     pub(super) fn writable_prototype(&mut self) {
         static PROTO: LazyLock<Descriptors> =
             LazyLock::new(|| Descriptors::template(&["prototype"], true, false));

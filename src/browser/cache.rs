@@ -95,24 +95,47 @@ struct Entries {
 
 impl Entries {
     fn trim_to(&mut self, limit: usize) {
-        while self.bytes > limit {
-            let oldest = self
-                .rows
-                .iter()
-                .flat_map(|(key, rows)| {
-                    rows.iter()
-                        .enumerate()
-                        .map(move |(index, row)| (key, index, row.used))
-                })
-                .min_by_key(|(_, _, used)| *used);
-            let Some((key, index, _)) = oldest else { break };
-            let key = key.clone();
-            let rows = self.rows.get_mut(&key).unwrap();
-            let removed = rows.remove(index).size;
-            if rows.is_empty() {
-                self.rows.remove(&key);
+        if self.bytes <= limit {
+            return;
+        }
+        if limit == 0 {
+            *self = Self::default();
+            return;
+        }
+        // A normal insertion usually needs just one eviction. For a bulk
+        // trim, find the LRU cutoff once instead of rescanning all variants
+        // for each row while holding the cache lock.
+        let ages = || self.rows.values().flatten().map(|row| (row.used, row.size));
+        let Some((oldest, size)) = ages().min_by_key(|&(used, _)| used) else {
+            return;
+        };
+        let mut cutoff = oldest;
+        let bulk = self.bytes - size > limit;
+        if bulk {
+            let mut ordered: Vec<_> = ages().collect();
+            ordered.sort_unstable_by_key(|&(used, _)| used);
+            let mut remaining = self.bytes;
+            for (used, size) in ordered {
+                remaining -= size;
+                cutoff = used;
+                if remaining <= limit {
+                    break;
+                }
             }
-            self.bytes -= removed;
+        }
+        self.rows.retain(|_, rows| {
+            rows.retain(|row| {
+                if row.used <= cutoff {
+                    self.bytes -= row.size;
+                    false
+                } else {
+                    true
+                }
+            });
+            !rows.is_empty()
+        });
+        if bulk && self.rows.len() < self.rows.capacity() / 2 {
+            self.rows.shrink_to_fit();
         }
     }
 }
@@ -262,6 +285,17 @@ impl HttpCache {
     }
 
     pub(super) fn store(&self, request: &Request, status: u16, headers: &HeaderMap, body: &[u8]) {
+        self.store_body(request, status, headers, body.len(), || Arc::from(body));
+    }
+
+    fn store_body(
+        &self,
+        request: &Request,
+        status: u16,
+        headers: &HeaderMap,
+        len: usize,
+        body: impl FnOnce() -> Arc<[u8]>,
+    ) {
         if !request.eligible || !matches!(status, 200 | 301 | 308) {
             return;
         }
@@ -301,7 +335,7 @@ impl HttpCache {
         }
         vary.sort_by(|a, b| a.0.cmp(&b.0));
         vary.dedup_by(|a, b| a.0 == b.0);
-        let size = body.len()
+        let size = len
             + headers
                 .iter()
                 .map(|(k, v)| k.as_str().len() + v.as_bytes().len())
@@ -319,13 +353,13 @@ impl HttpCache {
         // Bodies are stored after ureq's decompression, so never decode twice.
         headers.remove("content-encoding");
         headers.remove("transfer-encoding");
-        headers.insert("content-length", body.len().to_string().parse().unwrap());
+        headers.insert("content-length", len.to_string().parse().unwrap());
         entries.sequence = entries.sequence.wrapping_add(1);
         let row = Cached {
             status: ureq::http::StatusCode::from_u16(status).expect("supported cache status"),
             fresh_until: Instant::now() + lifetime,
             headers,
-            body: Arc::from(body),
+            body: body(),
             vary,
             size,
             used: entries.sequence,
@@ -369,7 +403,13 @@ impl HttpCache {
                 }
             }
         }
-        self.store(request, cached.status.as_u16(), &merged, &cached.body);
+        self.store_body(
+            request,
+            cached.status.as_u16(),
+            &merged,
+            cached.body.len(),
+            || Arc::clone(&cached.body),
+        );
         let mut response = cached.response();
         *response.headers_mut() = merged;
         response
@@ -469,7 +509,36 @@ mod tests {
         headers.insert("cache-control", "max-age=60".parse().unwrap());
         let mut response = cache.revalidated(&request, &cached, &headers);
         assert_eq!(response.body_mut().read_to_string().unwrap(), "body");
-        assert!(matches!(cache.lookup(&request), Lookup::Fresh(_)));
+        let Lookup::Fresh(updated) = cache.lookup(&request) else {
+            panic!("revalidated response should be fresh")
+        };
+        assert!(Arc::ptr_eq(&cached.body, &updated.body));
+    }
+
+    #[test]
+    fn bulk_trim_preserves_recent_variants_and_byte_accounting() {
+        let cache = HttpCache::default();
+        let mut headers = HeaderMap::new();
+        headers.insert("cache-control", "max-age=60".parse().unwrap());
+        headers.insert("vary", "accept-language".parse().unwrap());
+        for lang in ["ja", "fr", "en", "es", "de", "it"] {
+            cache.store(&request(false, lang), 200, &headers, lang.as_bytes());
+        }
+        let Lookup::Fresh(ja) = cache.lookup(&request(false, "ja")) else {
+            panic!()
+        };
+        cache.trim_to(2 * ja.size);
+        assert_eq!(cache.0.lock().unwrap().bytes, 2 * ja.size);
+        for lang in ["ja", "it"] {
+            assert!(matches!(
+                cache.lookup(&request(false, lang)),
+                Lookup::Fresh(_)
+            ));
+        }
+        assert!(matches!(cache.lookup(&request(false, "de")), Lookup::Miss));
+        cache.trim_to(0);
+        assert!(cache.0.lock().unwrap().rows.is_empty());
+        assert_eq!(&*ja.body, b"ja");
     }
 
     #[test]
