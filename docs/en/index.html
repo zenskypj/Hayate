@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Truly Simple. — Hayate Browser v0.5.1 Alpha</title>
-  <meta name="description" content="Hayate Browser v0.5.1 fixes repeated AI Overview loading bars in Google Search on Windows and Linux.">
+  <title>Truly Simple. — Hayate Browser v0.5.2 Alpha</title>
+  <meta name="description" content="Hayate Browser v0.5.2 improves find, text editing and workspace shortcuts on Windows and Linux, and adds a searchable DOM tree.">
   <meta name="theme-color" content="#040508">
   <link rel="icon" type="image/png" href="../assets/hayate-icon.png">
   <link rel="stylesheet" href="../assets/site.css?v=moon2">
@@ -35,11 +35,11 @@
     </nav>
   </header>
   <div class="premiere" id="main">
-    <div class="kicker">HAYATE BROWSER &nbsp; v0.5.1 ALPHA</div>
+    <div class="kicker">HAYATE BROWSER &nbsp; v0.5.2 ALPHA</div>
     <h1>Truly <span>Simple.</span></h1>
     <p class="tagline">Choose what you use.</p>
     <p class="concept">Open the Module Store in Settings to pick your features.<br>Start with just one page and a single toolbar.</p>
-    <a class="textlink" href="#news">See what’s new in v0.5.1 ↓</a>
+    <a class="textlink" href="#news">See what’s new in v0.5.2 ↓</a>
     <div class="orbit">
       <div id="demo">
         <div class="settings" role="group" aria-label="Try turning features on and off">
@@ -135,10 +135,11 @@
     <a class="textlink" href="#demo">Try a combination ↑</a>
   </section>
   <section class="wrap" id="news">
-    <p class="eyebrow">NEW IN 0.5.1</p>
-    <h2>Keep Google search results in view</h2>
-    <p>On Windows and Linux, repeated loading bars for AI Overviews could push search results far down the page. Hayate now keeps just the first set of bars and displays the overview when it arrives.</p>
-    <a class="textlink" href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.1">Read the v0.5.1 release notes ↗</a>
+    <p class="eyebrow">NEW IN 0.5.2</p>
+    <h2>Find the words you select</h2>
+    <p>Select text and press Ctrl+F to find it on the page. Press Esc to close the search bar and keep reading with the arrow keys.</p>
+    <p>Editing now keeps emoji and combining marks together. Tab shortcuts stay within the current workspace. Press F12 to explore the DOM tree and find elements by CSS selector.</p>
+    <a class="textlink" href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.2">Read the v0.5.2 release notes ↗</a>
   </section>
   <section class="wrap" id="language">
     <p class="eyebrow">INTERFACE LANGUAGE</p>
@@ -287,7 +288,7 @@
   <section class="wrap" id="history">
     <p class="eyebrow">RELEASE HISTORY</p>
     <h2>Hayate release history</h2>
-    <p>From v0.3.0 to v0.5.1</p>
+    <p>From v0.3.0 to v0.5.2</p>
     <ol class="timeline">
       <li>
         <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.3.0">v0.3.0 ↗</a></div>
@@ -351,27 +352,31 @@
         <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.1">v0.5.1 ↗</a></div>
         <div><h3>Google Search on desktop</h3><p>Collapsed duplicate AI Overview loading bars so the results below stay within reach.</p></div>
       </li>
+      <li>
+        <div><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.2">v0.5.2 ↗</a></div>
+        <div><h3>Find, edit and inspect</h3><p>Search selected text, navigate tabs by workspace and inspect page elements with F12.</p></div>
+      </li>
     </ol>
   </section>
 
   <section id="download">
     <div class="wrap">
-      <p class="eyebrow">HAYATE BROWSER &nbsp; / &nbsp; v0.5.1 ALPHA</p>
+      <p class="eyebrow">HAYATE BROWSER &nbsp; / &nbsp; v0.5.2 ALPHA</p>
       <h2>Download</h2>
       <p>Windows and Linux offer English and Japanese.</p>
       <div class="release-panel">
         <ul class="grid packages">
-          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/HayateBrowser-0.5.1-Windows-x64.exe">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/HayateBrowser-0.5.2-Windows-x64.exe">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg>
             <strong>Windows</strong><small>Installer · x64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
-          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/HayateBrowser-0.5.1-x86_64.AppImage">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/HayateBrowser-0.5.2-x86_64.AppImage">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7 5l9 5"/></svg>
             <strong>Linux</strong><small>AppImage · x86-64</small>
             <span aria-hidden="true">↓</span>
           </a></li>
-          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/hayate-browser_0.5.1_amd64.deb">
+          <li><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/hayate-browser_0.5.2_amd64.deb">
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
             <strong>Debian 13 / Ubuntu 24.04</strong><small>.deb · amd64</small>
             <span aria-hidden="true">↓</span>
@@ -384,7 +389,7 @@
         </ul>
       </div>
       <p class="note">Windows is unsigned. Linux requires Landlock.</p>
-      <div class="refs"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.1">Release notes ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/SHA256SUMS">Desktop checksums ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs/getting-started.md">Installation instructions ↗</a></div>
+      <div class="refs"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.2">Release notes ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/SHA256SUMS">Desktop checksums ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs/getting-started.md">Installation instructions ↗</a></div>
     </div>
   </section>
   <section id="guide" class="wrap">

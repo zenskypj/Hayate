@@ -2,7 +2,8 @@
 <html lang="ja">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hayate v0.5.1 — Super Fast!</title>
+<meta name="description" content="Hayate Browser v0.5.2 の Windows・Linux 版。選択した語句の検索、文字入力、タブ操作を改善し、F12 に DOM ツリーを追加しました。">
+<title>Hayate v0.5.2 — Super Fast!</title>
 <link rel="icon" href="assets/v050/mark.png">
 <link rel="stylesheet" href="assets/v040/contact.css">
 <style>
@@ -229,17 +230,18 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 <header class="wrap"><a class="brand" href="#"><img src="assets/v050/mark.png" alt="">Hayate</a>
 <nav><a href="#speed">速度比較</a><a href="#pv">PV</a><a href="#memory">メモリ</a><a href="#layout">互換性</a><a href="#contact">ご意見</a><a class="pill" href="#download">ダウンロード ↓</a></nav></header>
 <div class="wrap hero">
-<div class="version">Hayate Browser　v0.5.1</div>
+<div class="version">Hayate Browser　v0.5.2</div>
 <div class="headline"><img class="bird" src="assets/v050/mark.png" alt=""><h1>Super <i>Fast!</i></h1></div>
 <div class="lead">シンプルさはそのままに、もっと速く。</div>
 <div class="actions"><a class="pill" href="#speed">速さを比べる <span>↓</span></a><button class="play" id="watch">PVを見る（46秒）</button></div>
 </div></div>
 <main>
 <section class="tint" aria-labelledby="search-update"><div class="wrap">
-<div class="label">Windows・Linux　v0.5.1</div>
-<h2 id="search-update">Google 検索の結果を、すぐ下に。</h2>
-<p>「AI による概要」の読み込み表示が何度も縦に並び、検索結果が画面のずっと下に押し出される問題を修正しました。重複する表示は先頭の1組にまとめ、概要の本文が届くと通常どおり表示します。</p>
-<a class="pill" href="#download">PC 版 v0.5.1 をダウンロード ↓</a>
+<div class="label">Windows・Linux　v0.5.2</div>
+<h2 id="search-update">選んだ言葉を、そのまま検索。</h2>
+<p>本文を選んで Ctrl+F を押すと、その言葉をページ内で探せます。Esc で検索欄を閉じたら、矢印キーですぐに続きを読めます。</p>
+<p>濁点や絵文字を含む文字の編集と、ワークスペース内のタブ移動も改善しました。F12 で開く開発者ツールでは、CSS セレクターで要素を検索できます。</p>
+<a class="pill" href="#download">PC 版 v0.5.2 をダウンロード ↓</a>
 </div></section>
 <section class="wrap" id="speed">
 <div class="row"><div><div class="label">v0.4.0 → v0.5.0</div><h2>表示まで、何秒？</h2></div>
@@ -296,12 +298,12 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 </div></section>
 <section class="end" id="download"><div class="wrap">
 <div class="label">Hayate Browser</div><h2>ダウンロード</h2>
-<p id="availability" aria-live="polite">PC 版 v0.5.1 ／ Android 版 v0.5.0-mobile.4</p>
+<p id="availability" aria-live="polite">PC 版 v0.5.2 ／ Android 版 v0.5.0-mobile.4</p>
 <div class="release-panel">
 <div class="downloads">
-<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/HayateBrowser-0.5.1-Windows-x64.exe"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg><b>Windows</b><span>v0.5.1 · インストーラー · x64</span></a>
-<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/HayateBrowser-0.5.1-x86_64.AppImage"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 1C9 1 10 8 9 11 7 15 2 19 5 24l2-2c1-6 5-8 5-10q4 3 8 0c0 2 4 4 5 10l2 2c3-5-2-9-4-13-1-3 0-10-7-10M10 26q6 3 12 0l1 3q-7 3-14 0Z"/><path d="M6 22c-1 2-5 1-4 4 1 2-2 3 2 3l6 2c5 0-1-10-4-9m20 0c1 2 5 1 4 4-1 2 2 3-2 3l-6 2c-5 0 1-10 4-9"/><g fill="white"><ellipse cx="13.5" cy="8" rx="1.7" ry="2.4"/><ellipse cx="18.5" cy="8" rx="1.7" ry="2.4"/><path d="M12 11q4-4 8 0l-4 2Z"/></g><circle cx="14" cy="8" r=".9"/><circle cx="18" cy="8" r=".9"/></svg><b>Linux</b><span>v0.5.1 · AppImage · x86-64</span></a>
-<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/hayate-browser_0.5.1_amd64.deb"><svg aria-hidden="true" viewBox="0 0 32 32"><defs><mask id="ubuntu-gaps"><rect width="32" height="32" fill="white"/><g transform="rotate(0 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(120 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(240 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g></mask></defs><circle cx="16" cy="16" r="10.5" stroke="currentColor" stroke-width="5" fill="none" mask="url(#ubuntu-gaps)"/><circle cx="3" cy="16" r="2.9"/><circle cx="22.5" cy="4.74" r="2.9"/><circle cx="22.5" cy="27.26" r="2.9"/></svg><b>Ubuntu 24.04 / Debian 13</b><span>v0.5.1 · .deb · amd64</span></a>
+<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/HayateBrowser-0.5.2-Windows-x64.exe"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 4 11 3v8H2zm10-1 10-1v9H12zM2 12h9v9l-9-1zm10 0h10v10l-10-1z"/></svg><b>Windows</b><span>v0.5.2 · インストーラー · x64</span></a>
+<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/HayateBrowser-0.5.2-x86_64.AppImage"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 1C9 1 10 8 9 11 7 15 2 19 5 24l2-2c1-6 5-8 5-10q4 3 8 0c0 2 4 4 5 10l2 2c3-5-2-9-4-13-1-3 0-10-7-10M10 26q6 3 12 0l1 3q-7 3-14 0Z"/><path d="M6 22c-1 2-5 1-4 4 1 2-2 3 2 3l6 2c5 0-1-10-4-9m20 0c1 2 5 1 4 4-1 2 2 3-2 3l-6 2c-5 0 1-10 4-9"/><g fill="white"><ellipse cx="13.5" cy="8" rx="1.7" ry="2.4"/><ellipse cx="18.5" cy="8" rx="1.7" ry="2.4"/><path d="M12 11q4-4 8 0l-4 2Z"/></g><circle cx="14" cy="8" r=".9"/><circle cx="18" cy="8" r=".9"/></svg><b>Linux</b><span>v0.5.2 · AppImage · x86-64</span></a>
+<a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/hayate-browser_0.5.2_amd64.deb"><svg aria-hidden="true" viewBox="0 0 32 32"><defs><mask id="ubuntu-gaps"><rect width="32" height="32" fill="white"/><g transform="rotate(0 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(120 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g><g transform="rotate(240 16 16)"><circle cx="3" cy="16" r="4.1" fill="black"/><path d="M16 16h15" stroke="black" stroke-width="1.5"/></g></mask></defs><circle cx="16" cy="16" r="10.5" stroke="currentColor" stroke-width="5" fill="none" mask="url(#ubuntu-gaps)"/><circle cx="3" cy="16" r="2.9"/><circle cx="22.5" cy="4.74" r="2.9"/><circle cx="22.5" cy="27.26" r="2.9"/></svg><b>Ubuntu 24.04 / Debian 13</b><span>v0.5.2 · .deb · amd64</span></a>
 <a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/HayateBrowser-0.5.0-mobile.4-Android-debug.apk"><svg aria-hidden="true" viewBox="0 0 32 32"><path fill-rule="evenodd" d="M1 23a15 15 0 0 1 30 0Zm7-6a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0m13 0a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0-3.2 0"/><path stroke="currentColor" stroke-linecap="round" stroke-width="1.8" d="M9 11 5 4m18 7 4-7"/></svg><b>Android 8.0+</b><span>v0.5.0-mobile.4 · デバッグ APK · <wbr>arm64 / x86_64</span></a>
 </div>
 </div>
@@ -311,7 +313,7 @@ h1{font-size:min(13vw,19dvh,185px);margin-block:min(2.6dvh,26px) min(3.8dvh,38px
 </div>
 <noscript><a href="https://github.com/zenskypj/Hayate/releases">GitHub で配布ファイルを見る ↗</a></noscript>
 <p>Windows 版は未署名です。Linux 版の実行には Landlock が必要です。</p>
-<div class="links"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.1">リリースノート ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.1/SHA256SUMS">PC 版 SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
+<div class="links"><a href="https://github.com/zenskypj/Hayate/releases/tag/v0.5.2">リリースノート ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.2/SHA256SUMS">PC 版 SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/releases/download/v0.5.0/SHA256SUMS-Android-mobile.4.txt">APK SHA-256 ↗</a><a href="https://github.com/zenskypj/Hayate/blob/main/docs-ja/getting-started.md">インストール方法 ↗</a></div>
 </div></section>
   <section id="contact" class="wrap" aria-labelledby="contact-title">
     <div class="label">Hayate Browser</div>
